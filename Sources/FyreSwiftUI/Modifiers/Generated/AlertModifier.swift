@@ -73,21 +73,25 @@ private struct AlertModifierBody: View {
     let modifier: AlertModifier
     let content: AlertModifier.Content
     
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     
     var body: some View {
-        switch modifier {
-        case .titleIsPresentedActions(let title, let isPresented, let actions):
-            content.alert(title, isPresented: isPresented.binding(node: node, session: session)) {
-                actions
+        if let node, let session {
+            switch modifier {
+            case .titleIsPresentedActions(let title, let isPresented, let actions):
+                content.alert(title, isPresented: isPresented.binding(node: node, session: session)) {
+                    actions
+                }
+            case .titleIsPresentedActionsMessage(let title, let isPresented, let actions, let message):
+                content.alert(title, isPresented: isPresented.binding(node: node, session: session)) {
+                    actions
+                } message: {
+                    message
+                }
             }
-        case .titleIsPresentedActionsMessage(let title, let isPresented, let actions, let message):
-            content.alert(title, isPresented: isPresented.binding(node: node, session: session)) {
-                actions
-            } message: {
-                message
-            }
+        } else {
+            content
         }
     }
 }

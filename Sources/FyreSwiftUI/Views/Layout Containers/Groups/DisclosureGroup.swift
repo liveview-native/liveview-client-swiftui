@@ -10,7 +10,7 @@ import SwiftUI
 struct DisclosureGroup: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @State private var localExpanded: Bool = false
 
     private var authoritativeExpanded: Bool? {
@@ -28,7 +28,7 @@ struct DisclosureGroup: View {
             get: { authoritativeExpanded ?? localExpanded },
             set: { newValue in
                 localExpanded = newValue
-                session.editControl(node.id, state: .checked(newValue))
+                session?.editControl(node.id, state: .checked(newValue))
             }
         )
     }

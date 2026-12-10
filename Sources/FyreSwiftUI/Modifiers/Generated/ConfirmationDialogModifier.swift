@@ -55,21 +55,25 @@ private struct ConfirmationDialogModifierBody: View {
     let modifier: ConfirmationDialogModifier
     let content: ConfirmationDialogModifier.Content
     
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     
     var body: some View {
-        switch modifier {
-        case .titleIsPresentedActions(let title, let isPresented, let actions):
-            content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
-                actions
+        if let node, let session {
+            switch modifier {
+            case .titleIsPresentedActions(let title, let isPresented, let actions):
+                content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
+                    actions
+                }
+            case .titleIsPresentedActionsMessage(let title, let isPresented, let actions, let message):
+                content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
+                    actions
+                } message: {
+                    message
+                }
             }
-        case .titleIsPresentedActionsMessage(let title, let isPresented, let actions, let message):
-            content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
-                actions
-            } message: {
-                message
-            }
+        } else {
+            content
         }
     }
 }

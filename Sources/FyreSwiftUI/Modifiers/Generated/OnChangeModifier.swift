@@ -37,15 +37,16 @@ private struct OnChangeModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var observedValue: String? {
-        node.attributeValue(for: attributeName)
+        node?.attributeValue(for: attributeName)
     }
 
     var body: some View {
         content.onChange(of: observedValue, initial: initial) { oldValue, newValue in
+            guard let node, let session else { return }
             session.dispatchCustomEvent(
                 node.id,
                 name: eventName,

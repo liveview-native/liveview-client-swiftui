@@ -14,7 +14,7 @@ import FyreBridge
 struct ColorPicker: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var supportsOpacity: Bool {
         guard node.attributeValue(for: "supportsOpacity") != nil else {
@@ -39,7 +39,7 @@ struct ColorPicker: View {
             },
             set: { newValue in
                 let cssValue = FyreCSSColor.cssValue(from: newValue, supportsOpacity: supportsOpacity)
-                session.editControl(node.id, state: .color(cssValue: cssValue))
+                session?.editControl(node.id, state: .color(cssValue: cssValue))
             }
         )
     }

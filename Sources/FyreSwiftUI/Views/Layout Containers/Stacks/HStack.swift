@@ -14,7 +14,7 @@ struct HStack: View {
     }
 
     private var spacing: CGFloat? {
-        node.attributeValue(for: "spacing").flatMap(Double.init).map { CGFloat($0) }
+        FyreNumberParsing.parseFiniteCGFloat(node.attributeValue(for: "spacing"))
     }
 
     var body: some View {

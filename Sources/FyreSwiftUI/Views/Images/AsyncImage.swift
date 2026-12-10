@@ -21,7 +21,7 @@ import FyreBridge
 struct AsyncImage: View {
     let node: FyreNode
 
-    @Environment(ModifierParser.self) private var modifierParser
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(\.asyncImagePhase) private var phase
 
     init(node: FyreNode) {
@@ -33,7 +33,11 @@ struct AsyncImage: View {
     }
 
     private var scale: CGFloat {
-        CGFloat(FyreNumberParsing.parseDouble(node.attributeValue(for: "scale")) ?? 1.0)
+        guard let parsed = FyreNumberParsing.parseDouble(node.attributeValue(for: "scale")),
+              parsed > 0 else {
+            return 1.0
+        }
+        return CGFloat(parsed)
     }
 
     private var isImagePlaceholder: Bool {
@@ -60,7 +64,7 @@ struct AsyncImage: View {
 
     @ViewBuilder
     private func applyModifiers(to image: SwiftUI.Image) -> some View {
-        if let style = node.style, !style.isEmpty {
+        if let style = node.style, !style.isEmpty, let modifierParser {
             let parsed = modifierParser.parse(style)
             let (modifiedImage, viewModifiers) = parsed.applyToImage(image)
             modifiedImage.modifier(viewModifiers)

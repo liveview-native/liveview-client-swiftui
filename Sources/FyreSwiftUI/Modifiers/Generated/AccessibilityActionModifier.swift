@@ -53,11 +53,12 @@ private struct AccessibilityActionKindBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.accessibilityAction(kind) {
+            guard let node, let session else { return }
             session.dispatchCustomEvent(node.id, name: eventName, detailJSON: "{}")
         }
     }
@@ -68,11 +69,12 @@ private struct AccessibilityActionNamedBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.accessibilityAction(named: name) {
+            guard let node, let session else { return }
             session.dispatchCustomEvent(node.id, name: eventName, detail: ["name": name])
         }
     }

@@ -41,22 +41,26 @@ private struct FileMoverModifierBody: View {
     let modifier: FileMoverModifier
     let content: FileMoverModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .fileMover(let isPresented, let file, let onCompletion):
-            content.fileMover(
-                isPresented: isPresented.binding(node: node, session: session),
-                file: file
-            ) { result in
-                dispatchCompletionEvent(result: result, eventName: onCompletion)
+        if let node, let session {
+            switch modifier {
+            case .fileMover(let isPresented, let file, let onCompletion):
+                content.fileMover(
+                    isPresented: isPresented.binding(node: node, session: session),
+                    file: file
+                ) { result in
+                    dispatchCompletionEvent(result: result, eventName: onCompletion, node: node, session: session)
+                }
             }
+        } else {
+            content
         }
     }
 
-    private func dispatchCompletionEvent(result: Result<URL, Error>, eventName: String) {
+    private func dispatchCompletionEvent(result: Result<URL, Error>, eventName: String, node: FyreNode, session: FyreTabSession) {
         switch result {
         case .success(let url):
             session.dispatchCustomEvent(

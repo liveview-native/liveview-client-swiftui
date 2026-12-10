@@ -15,7 +15,7 @@ import FyreBridge
 struct Link: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var rawDestination: String? {
         node.attributeValue(for: "destination") ?? node.attributeValue(for: "href")
@@ -50,7 +50,7 @@ struct Link: View {
                 }
             } else {
                 SwiftUI.Button {
-                    session.navigate(to: url)
+                    session?.navigate(to: url)
                 } label: {
                     node.childrenViews()
                 }
@@ -58,7 +58,7 @@ struct Link: View {
         } else {
             node.childrenViews()
                 .onAppear {
-                    session.recordDiagnostic(
+                    session?.recordDiagnostic(
                         "Missing or invalid `destination` on <Link>",
                         category: "Link"
                     )

@@ -14,7 +14,7 @@ import SwiftUI
 struct Table: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @State private var localSingleSelection: String?
     @State private var localMultiSelection: Set<String> = []
 
@@ -60,7 +60,7 @@ struct Table: View {
             get: { authoritativeValues?.first ?? localSingleSelection },
             set: { newValue in
                 localSingleSelection = newValue
-                session.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
+                session?.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
             }
         )
     }
@@ -75,7 +75,7 @@ struct Table: View {
             },
             set: { newValue in
                 localMultiSelection = newValue
-                session.editControl(node.id, state: .selection(values: newValue.sorted()))
+                session?.editControl(node.id, state: .selection(values: newValue.sorted()))
             }
         )
     }
@@ -126,6 +126,8 @@ struct Table: View {
         columns: [SwiftUI.TableColumn<FyreTableRowItem, Never, FyreTableCellView, SwiftUI.Text>]
     ) -> some View {
         switch columns.count {
+        case 0:
+            EmptyView()
         case 1:
             SwiftUI.Table(rows) { columns[0] }
         case 2:
@@ -144,7 +146,7 @@ struct Table: View {
             SwiftUI.Table(rows) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7] }
         case 9:
             SwiftUI.Table(rows) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7]; columns[8] }
-        case 10:
+        case 10...:
             SwiftUI.Table(rows) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7]; columns[8]; columns[9] }
         default:
             EmptyView()
@@ -157,6 +159,8 @@ struct Table: View {
         columns: [SwiftUI.TableColumn<FyreTableRowItem, Never, FyreTableCellView, SwiftUI.Text>]
     ) -> some View {
         switch columns.count {
+        case 0:
+            EmptyView()
         case 1:
             SwiftUI.Table(rows, selection: singleSelectionBinding) { columns[0] }
         case 2:
@@ -175,7 +179,7 @@ struct Table: View {
             SwiftUI.Table(rows, selection: singleSelectionBinding) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7] }
         case 9:
             SwiftUI.Table(rows, selection: singleSelectionBinding) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7]; columns[8] }
-        case 10:
+        case 10...:
             SwiftUI.Table(rows, selection: singleSelectionBinding) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7]; columns[8]; columns[9] }
         default:
             EmptyView()
@@ -188,6 +192,8 @@ struct Table: View {
         columns: [SwiftUI.TableColumn<FyreTableRowItem, Never, FyreTableCellView, SwiftUI.Text>]
     ) -> some View {
         switch columns.count {
+        case 0:
+            EmptyView()
         case 1:
             SwiftUI.Table(rows, selection: multiSelectionBinding) { columns[0] }
         case 2:
@@ -206,7 +212,7 @@ struct Table: View {
             SwiftUI.Table(rows, selection: multiSelectionBinding) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7] }
         case 9:
             SwiftUI.Table(rows, selection: multiSelectionBinding) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7]; columns[8] }
-        case 10:
+        case 10...:
             SwiftUI.Table(rows, selection: multiSelectionBinding) { columns[0]; columns[1]; columns[2]; columns[3]; columns[4]; columns[5]; columns[6]; columns[7]; columns[8]; columns[9] }
         default:
             EmptyView()
@@ -238,12 +244,26 @@ struct Table: View {
                 FyreTableCellView(rowNode: row.node, columnIndex: index)
             }
 
-            if let fixedWidth = columnNode.attributeValue(for: "width").flatMap(Double.init).map({ CGFloat($0) }) {
+            if let fixedWidth = FyreNumberParsing.parseNonNegativeCGFloat(columnNode.attributeValue(for: "width")) {
                 column = column.width(fixedWidth)
             } else {
-                let minWidth = columnNode.attributeValue(for: "minWidth").flatMap(Double.init).map({ CGFloat($0) })
-                let idealWidth = columnNode.attributeValue(for: "idealWidth").flatMap(Double.init).map({ CGFloat($0) })
-                let maxWidth = columnNode.attributeValue(for: "maxWidth").flatMap(Double.init).map({ CGFloat($0) })
+                var minWidth = FyreNumberParsing.parseNonNegativeCGFloat(columnNode.attributeValue(for: "minWidth"))
+                var idealWidth = FyreNumberParsing.parseNonNegativeCGFloat(columnNode.attributeValue(for: "idealWidth"))
+                var maxWidth = FyreNumberParsing.parseNonNegativeCGFloat(columnNode.attributeValue(for: "maxWidth"))
+                if let lo = minWidth, let hi = maxWidth, lo > hi {
+                    minWidth = hi
+                    maxWidth = lo
+                }
+                if let ideal = idealWidth {
+                    var clampedIdeal = ideal
+                    if let lo = minWidth {
+                        clampedIdeal = max(clampedIdeal, lo)
+                    }
+                    if let hi = maxWidth {
+                        clampedIdeal = min(clampedIdeal, hi)
+                    }
+                    idealWidth = clampedIdeal
+                }
                 if minWidth != nil || idealWidth != nil || maxWidth != nil {
                     column = column.width(min: minWidth, ideal: idealWidth, max: maxWidth)
                 }

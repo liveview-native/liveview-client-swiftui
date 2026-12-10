@@ -43,8 +43,8 @@ private struct TabViewCustomizationModifierBody: View {
     let modifier: TabViewCustomizationModifier
     let content: TabViewCustomizationModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     @State private var customization = TabViewCustomization()
 
@@ -54,6 +54,7 @@ private struct TabViewCustomizationModifierBody: View {
             content
                 .tabViewCustomization($customization)
                 .onChange(of: customization) { _, _ in
+                    guard let node, let session else { return }
                     session.dispatchCustomEvent(
                         node.id,
                         name: nodeBinding.eventName,
@@ -75,5 +76,13 @@ extension NodeBinding where Value == TabViewCustomizationState {
             get: { TabViewCustomizationState() },
             set: { _ in }
         )
+    }
+
+    @MainActor
+    public func binding(node: FyreNode?, session: FyreTabSession?) -> Binding<TabViewCustomizationState> {
+        guard let node, let session else {
+            return .constant(TabViewCustomizationState())
+        }
+        return binding(node: node, session: session)
     }
 }

@@ -71,11 +71,15 @@ private struct SensoryFeedbackModifierBody<Content: View>: View {
     let attributeName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
+    @Environment(FyreNode.self) private var node: FyreNode?
 
     var body: some View {
-        // Read the attribute value to use as the feedback trigger
-        let value = node.attributes[attributeName] ?? ""
-        content.sensoryFeedback(feedback, trigger: value)
+        if let node {
+            // Read the attribute value to use as the feedback trigger
+            let value = node.attributes[attributeName] ?? ""
+            content.sensoryFeedback(feedback, trigger: value)
+        } else {
+            content
+        }
     }
 }

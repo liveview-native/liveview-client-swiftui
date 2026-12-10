@@ -26,8 +26,8 @@ extension FrameModifier: RuntimeViewModifier {
         
         // If width/height are present (and not min/max/ideal variants), use the simple frame
         if hasWidth || hasHeight {
-            let width: CoreFoundation.CGFloat? = syntax.argument(named: "width").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
-            let height: CoreFoundation.CGFloat? = syntax.argument(named: "height").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let width: CoreFoundation.CGFloat? = Self.sanitizeFixedDimension(syntax.argument(named: "width").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }))
+            let height: CoreFoundation.CGFloat? = Self.sanitizeFixedDimension(syntax.argument(named: "height").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }))
             let alignment: SwiftUICore.Alignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.Alignment(syntax: $0.expression) }) ?? .center
             self = .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(width: width, height: height, alignment: alignment)
             return
@@ -35,29 +35,66 @@ extension FrameModifier: RuntimeViewModifier {
         
         // If min/max/ideal variants are present, use the flexible frame
         if hasMinWidth || hasMaxWidth || hasMinHeight || hasMaxHeight || hasIdealWidth || hasIdealHeight {
-            let minWidth: CoreFoundation.CGFloat? = syntax.argument(named: "minWidth").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
-            let idealWidth: CoreFoundation.CGFloat? = syntax.argument(named: "idealWidth").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
-            let maxWidth: CoreFoundation.CGFloat? = syntax.argument(named: "maxWidth").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
-            let minHeight: CoreFoundation.CGFloat? = syntax.argument(named: "minHeight").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
-            let idealHeight: CoreFoundation.CGFloat? = syntax.argument(named: "idealHeight").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
-            let maxHeight: CoreFoundation.CGFloat? = syntax.argument(named: "maxHeight").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let rawMinWidth: CoreFoundation.CGFloat? = syntax.argument(named: "minWidth").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let rawIdealWidth: CoreFoundation.CGFloat? = syntax.argument(named: "idealWidth").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let rawMaxWidth: CoreFoundation.CGFloat? = syntax.argument(named: "maxWidth").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let rawMinHeight: CoreFoundation.CGFloat? = syntax.argument(named: "minHeight").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let rawIdealHeight: CoreFoundation.CGFloat? = syntax.argument(named: "idealHeight").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let rawMaxHeight: CoreFoundation.CGFloat? = syntax.argument(named: "maxHeight").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) })
+            let widthAxis = Self.sanitizeFlexibleAxis(min: rawMinWidth, ideal: rawIdealWidth, max: rawMaxWidth)
+            let heightAxis = Self.sanitizeFlexibleAxis(min: rawMinHeight, ideal: rawIdealHeight, max: rawMaxHeight)
             let alignment: SwiftUICore.Alignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.Alignment(syntax: $0.expression) }) ?? .center
-            self = .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(minWidth: minWidth, idealWidth: idealWidth, maxWidth: maxWidth, minHeight: minHeight, idealHeight: idealHeight, maxHeight: maxHeight, alignment: alignment)
+            self = .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(minWidth: widthAxis.min, idealWidth: widthAxis.ideal, maxWidth: widthAxis.max, minHeight: heightAxis.min, idealHeight: heightAxis.ideal, maxHeight: heightAxis.max, alignment: alignment)
             return
         }
         
         // No arguments - empty frame
         self = .frame
     }
+
+    private static func sanitizeFixedDimension(_ value: CoreFoundation.CGFloat?) -> CoreFoundation.CGFloat? {
+        guard let value, value.isFinite else { return nil }
+        return Swift.max(0, value)
+    }
+
+    private static func sanitizeFlexibleAxis(
+        min minVal: CoreFoundation.CGFloat?,
+        ideal idealVal: CoreFoundation.CGFloat?,
+        max maxVal: CoreFoundation.CGFloat?
+    ) -> (min: CoreFoundation.CGFloat?, ideal: CoreFoundation.CGFloat?, max: CoreFoundation.CGFloat?) {
+        let sMin: CoreFoundation.CGFloat? = minVal.flatMap { $0.isFinite ? Swift.max(0, $0) : nil }
+        var sIdeal: CoreFoundation.CGFloat? = idealVal.flatMap { $0.isFinite ? Swift.max(0, $0) : nil }
+        var sMax: CoreFoundation.CGFloat? = maxVal.flatMap { value in
+            if value == .infinity { return .infinity }
+            return value.isFinite ? Swift.max(0, value) : nil
+        }
+        if let lo = sMin, let hi = sMax, lo > hi {
+            sMax = lo
+        }
+        if let ideal = sIdeal {
+            var clamped = ideal
+            if let lo = sMin { clamped = Swift.max(clamped, lo) }
+            if let hi = sMax { clamped = Swift.min(clamped, hi) }
+            sIdeal = clamped
+        }
+        return (sMin, sIdeal, sMax)
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(width: let width, height: let height, alignment: let alignment):
-            _content.frame(width: width, height: height, alignment: alignment)
+            _content.frame(
+                width: Self.sanitizeFixedDimension(width),
+                height: Self.sanitizeFixedDimension(height),
+                alignment: alignment
+            )
         case .frame:
             _content.frame()
         case .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(minWidth: let minWidth, idealWidth: let idealWidth, maxWidth: let maxWidth, minHeight: let minHeight, idealHeight: let idealHeight, maxHeight: let maxHeight, alignment: let alignment):
-            _content.frame(minWidth: minWidth, idealWidth: idealWidth, maxWidth: maxWidth, minHeight: minHeight, idealHeight: idealHeight, maxHeight: maxHeight, alignment: alignment)
+            let w = Self.sanitizeFlexibleAxis(min: minWidth, ideal: idealWidth, max: maxWidth)
+            let h = Self.sanitizeFlexibleAxis(min: minHeight, ideal: idealHeight, max: maxHeight)
+            _content.frame(minWidth: w.min, idealWidth: w.ideal, maxWidth: w.max, minHeight: h.min, idealHeight: h.ideal, maxHeight: h.max, alignment: alignment)
         }
     }
 }

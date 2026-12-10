@@ -48,36 +48,40 @@ private struct DefaultFocusBody<Content: View>: View {
     let priority: DefaultFocusEvaluationPriority
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @FocusState private var focusedField: String?
 
     var body: some View {
-        content
-            .defaultFocus($focusedField, value, priority: priority)
-            .onAppear {
-                if let attrValue = node.attributeValue(for: binding.attributeName) {
-                    focusedField = attrValue
+        if let node, let session {
+            content
+                .defaultFocus($focusedField, value, priority: priority)
+                .onAppear {
+                    if let attrValue = node.attributeValue(for: binding.attributeName) {
+                        focusedField = attrValue
+                    }
                 }
-            }
-            .onChange(of: focusedField) { _, newValue in
-                session.setFocus(newValue == value ? node.id : nil)
-                let detailJSON: String
-                if let newValue,
-                   let encoded = try? JSONEncoder().encode(newValue),
-                   let json = String(data: encoded, encoding: .utf8) {
-                    detailJSON = #"{"value":\#(json)}"#
-                } else {
-                    detailJSON = #"{"value":null}"#
+                .onChange(of: focusedField) { _, newValue in
+                    session.setFocus(newValue == value ? node.id : nil)
+                    let detailJSON: String
+                    if let newValue,
+                       let encoded = try? JSONEncoder().encode(newValue),
+                       let json = String(data: encoded, encoding: .utf8) {
+                        detailJSON = #"{"value":\#(json)}"#
+                    } else {
+                        detailJSON = #"{"value":null}"#
+                    }
+                    session.updateBinding(
+                        node.id,
+                        attributeName: binding.attributeName,
+                        value: newValue,
+                        eventName: binding.eventName,
+                        detailJSON: detailJSON
+                    )
                 }
-                session.updateBinding(
-                    node.id,
-                    attributeName: binding.attributeName,
-                    value: newValue,
-                    eventName: binding.eventName,
-                    detailJSON: detailJSON
-                )
-            }
+        } else {
+            content
+        }
     }
 }
 

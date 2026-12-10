@@ -51,10 +51,14 @@ private struct SearchModifierBody<Content: View>: View {
     let text: NodeBinding<String>
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        content.searchable(text: text.binding(node: node, session: session))
+        if let node, let session {
+            content.searchable(text: text.binding(node: node, session: session))
+        } else {
+            content
+        }
     }
 }

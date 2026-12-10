@@ -36,11 +36,12 @@ private struct ImportableFromServicesModifierBody<Content: View>: View {
     let actionEvent: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.importableFromServices(for: String.self) { items in
+            guard let node, let session else { return false }
             session.dispatchCustomEvent(
                 node.id,
                 name: actionEvent,

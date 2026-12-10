@@ -11,7 +11,7 @@ import SwiftUI
 struct List: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @State private var localSingleSelection: String?
     @State private var localMultiSelection: Set<String> = []
 
@@ -57,7 +57,7 @@ struct List: View {
             get: { authoritativeValues?.first ?? localSingleSelection },
             set: { newValue in
                 localSingleSelection = newValue
-                session.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
+                session?.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
             }
         )
     }
@@ -72,7 +72,7 @@ struct List: View {
             },
             set: { newValue in
                 localMultiSelection = newValue
-                session.editControl(node.id, state: .selection(values: newValue.sorted()))
+                session?.editControl(node.id, state: .selection(values: newValue.sorted()))
             }
         )
     }

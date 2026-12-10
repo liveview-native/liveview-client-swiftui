@@ -34,14 +34,15 @@ extension OnPencilSqueezeModifier: RuntimeViewModifier {
 
 #if os(iOS)
 private struct OnPencilSqueezeBody<Content: View>: View {
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     let content: Content
     let eventName: String
 
     var body: some View {
         content.onPencilSqueeze { phase in
+            guard let node, let session else { return }
             let payload = PencilSqueezeGesturePhaseValue(phase)
             let detailJSON = (try? JSONEncoder().encode(payload))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"

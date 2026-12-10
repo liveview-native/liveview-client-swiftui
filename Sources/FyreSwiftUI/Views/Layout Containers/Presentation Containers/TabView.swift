@@ -13,7 +13,7 @@ import SwiftUI
 struct TabView: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @State private var localSelection: String = ""
 
     private var tabNodes: [FyreNode] {
@@ -47,7 +47,7 @@ struct TabView: View {
             },
             set: { newValue in
                 localSelection = newValue
-                session.editControl(node.id, state: .selection(values: [newValue]))
+                session?.editControl(node.id, state: .selection(values: [newValue]))
             }
         )
     }

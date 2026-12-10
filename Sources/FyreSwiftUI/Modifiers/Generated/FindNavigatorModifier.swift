@@ -50,17 +50,21 @@ private struct FindNavigatorModifierBody: View {
     let modifier: FindNavigatorModifier
     let content: FindNavigatorModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .findNavigator(let isPresented):
-            if #available(iOS 16.0, macOS 26.0, *) {
-                content.findNavigator(isPresented: isPresented.binding(node: node, session: session))
-            } else {
-                content
+        if let node, let session {
+            switch modifier {
+            case .findNavigator(let isPresented):
+                if #available(iOS 16.0, macOS 26.0, *) {
+                    content.findNavigator(isPresented: isPresented.binding(node: node, session: session))
+                } else {
+                    content
+                }
             }
+        } else {
+            content
         }
     }
 }

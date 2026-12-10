@@ -34,6 +34,7 @@ struct FyrePreviewApp: App {
             PreviewRootView(controller: controller)
                 .environment(controller.engine)
                 .environment(controller.engine.modifierParser)
+                .environment(\.fyreContext, FyreRenderContext(session: nil, engine: controller.engine))
                 #if os(macOS)
                 .frame(minWidth: 840, minHeight: 560)
                 #endif

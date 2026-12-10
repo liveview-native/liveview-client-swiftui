@@ -21,10 +21,10 @@ import FyreBridge
 struct Slider: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
-    private var lowerBound: Double {
-        if case let .numeric(_, minVal?, _, _) = node.controlState {
+    private var rawLowerBound: Double {
+        if case let .numeric(_, minVal?, _, _) = node.controlState, minVal.isFinite {
             return minVal
         }
         return FyreNumberParsing.parseDouble(
@@ -32,13 +32,29 @@ struct Slider: View {
         ) ?? 0.0
     }
 
-    private var upperBound: Double {
-        if case let .numeric(_, _, maxVal?, _) = node.controlState {
+    private var rawUpperBound: Double {
+        if case let .numeric(_, _, maxVal?, _) = node.controlState, maxVal.isFinite {
             return maxVal
         }
         return FyreNumberParsing.parseDouble(
             node.attributeValue(for: "upperBound") ?? node.attributeValue(for: "max")
         ) ?? 1.0
+    }
+
+    private var safeBounds: ClosedRange<Double> {
+        let low = min(rawLowerBound, rawUpperBound)
+        let high = max(rawLowerBound, rawUpperBound)
+        guard low.isFinite, high.isFinite else {
+            return 0.0...1.0
+        }
+        if low < high, (high - low).isFinite {
+            return low...high
+        }
+        let widenedHigh = low + 1.0
+        if widenedHigh.isFinite, widenedHigh > low, (widenedHigh - low).isFinite {
+            return low...widenedHigh
+        }
+        return 0.0...1.0
     }
 
     private var step: Double? {
@@ -48,27 +64,35 @@ struct Slider: View {
         } else {
             rawStep = FyreNumberParsing.parseDouble(node.attributeValue(for: "step"))
         }
-        guard let rawStep, rawStep > 0 else { return nil }
+        guard let rawStep, rawStep.isFinite, rawStep > 0 else { return nil }
         return rawStep
     }
 
     private var currentValue: Double {
-        if case let .numeric(val, _, _, _) = node.controlState {
-            return val
+        let bounds = safeBounds
+        let raw: Double
+        if case let .numeric(val, _, _, _) = node.controlState, val.isFinite {
+            raw = val
+        } else {
+            raw = FyreNumberParsing.parseDouble(node.attributeValue(for: "value")) ?? bounds.lowerBound
         }
-        return FyreNumberParsing.parseDouble(node.attributeValue(for: "value")) ?? lowerBound
+        guard raw.isFinite else { return bounds.lowerBound }
+        return min(max(raw, bounds.lowerBound), bounds.upperBound)
     }
 
     private var value: Binding<Double> {
         Binding(
             get: { currentValue },
             set: { newValue in
-                session.editControl(
+                guard newValue.isFinite else { return }
+                let bounds = safeBounds
+                let clamped = min(max(newValue, bounds.lowerBound), bounds.upperBound)
+                session?.editControl(
                     node.id,
                     state: .numeric(
-                        value: newValue,
-                        min: lowerBound,
-                        max: upperBound,
+                        value: clamped,
+                        min: bounds.lowerBound,
+                        max: bounds.upperBound,
                         step: step
                     )
                 )
@@ -77,7 +101,7 @@ struct Slider: View {
     }
 
     private func handleEditingChanged(_ isEditing: Bool) {
-        session.dispatchCustomEvent(
+        session?.dispatchCustomEvent(
             node.id,
             name: "editingChanged",
             detail: ["editing": isEditing]
@@ -86,7 +110,7 @@ struct Slider: View {
 
     var body: some View {
         #if !os(tvOS)
-        let bounds = min(lowerBound, upperBound)...max(lowerBound, upperBound)
+        let bounds = safeBounds
         let hasBoundaryLabels = node.hasTemplate("minimumValueLabel") || node.hasTemplate("maximumValueLabel")
 
         SwiftUI.Group {

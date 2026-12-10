@@ -15,7 +15,7 @@ import SwiftUI
 struct NavigationLink: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreNamespace) private var fyreNamespace
 
     private var destinationURLString: String? {
@@ -29,7 +29,7 @@ struct NavigationLink: View {
     var body: some View {
         if let destinationURLString, let targetURL = resolveURL(destinationURLString) {
             SwiftUI.Button {
-                session.navigate(to: targetURL)
+                session?.navigate(to: targetURL)
             } label: {
                 labelView
             }
@@ -39,8 +39,12 @@ struct NavigationLink: View {
             }
         } else if node.hasTemplate("destination") {
             SwiftUI.NavigationLink {
-                node.childrenViews(in: "destination")
-                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                if let session {
+                    node.childrenViews(in: "destination")
+                        .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                } else {
+                    node.childrenViews(in: "destination")
+                }
             } label: {
                 labelView
             }
@@ -65,7 +69,7 @@ struct NavigationLink: View {
     }
 
     private func resolveURL(_ raw: String) -> URL? {
-        let baseURL = session.navigation.path.last?.url ?? session.navigation.rootEntry?.url
+        let baseURL = session?.navigation.path.last?.url ?? session?.navigation.rootEntry?.url
         if let baseURL, let resolved = URL(string: raw, relativeTo: baseURL)?.absoluteURL {
             return resolved
         }

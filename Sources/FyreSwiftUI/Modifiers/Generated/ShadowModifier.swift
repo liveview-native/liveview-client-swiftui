@@ -17,20 +17,29 @@ extension ShadowModifier: RuntimeViewModifier {
             guard let radius = syntax.argument(named: "radius").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "ShadowModifier", argument: "radius")
             }
-            let x: CoreFoundation.CGFloat = syntax.argument(named: "x").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? 0
-            let y: CoreFoundation.CGFloat = syntax.argument(named: "y").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? 0
-            self = .shadow(color: color, radius: radius, x: x, y: y)
+            let x: CoreFoundation.CGFloat = Self.sanitizeOffset(syntax.argument(named: "x").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? 0)
+            let y: CoreFoundation.CGFloat = Self.sanitizeOffset(syntax.argument(named: "y").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? 0)
+            self = .shadow(color: color, radius: Self.sanitizeRadius(radius), x: x, y: y)
             return
         } catch {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "ShadowModifier", errors: errors)
     }
+
+    private static func sanitizeRadius(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? Swift.max(0, value) : 0
+    }
+
+    private static func sanitizeOffset(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? value : 0
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .shadow(color: let color, radius: let radius, x: let x, y: let y):
-            _content.shadow(color: color, radius: radius, x: x, y: y)
+            _content.shadow(color: color, radius: Self.sanitizeRadius(radius), x: Self.sanitizeOffset(x), y: Self.sanitizeOffset(y))
         }
     }
 }

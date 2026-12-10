@@ -80,21 +80,25 @@ private struct ActionSheetModifierBody: View {
     let modifier: ActionSheetModifier
     let content: ActionSheetModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .titleIsPresentedButtons(let title, let isPresented, let buttons):
-            content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
-                buttons
+        if let node, let session {
+            switch modifier {
+            case .titleIsPresentedButtons(let title, let isPresented, let buttons):
+                content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
+                    buttons
+                }
+            case .titleIsPresentedMessageButtons(let title, let isPresented, let message, let buttons):
+                content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
+                    buttons
+                } message: {
+                    SwiftUI.Text(message)
+                }
             }
-        case .titleIsPresentedMessageButtons(let title, let isPresented, let message, let buttons):
-            content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
-                buttons
-            } message: {
-                SwiftUI.Text(message)
-            }
+        } else {
+            content
         }
     }
 }

@@ -44,15 +44,19 @@ private struct InspectorModifierBody: View {
     let modifier: InspectorModifier
     let content: InspectorModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .isPresented(let isPresented, let inspectorContent):
-            content.inspector(isPresented: isPresented.binding(node: node, session: session)) {
-                inspectorContent
+        if let node, let session {
+            switch modifier {
+            case .isPresented(let isPresented, let inspectorContent):
+                content.inspector(isPresented: isPresented.binding(node: node, session: session)) {
+                    inspectorContent
+                }
             }
+        } else {
+            content
         }
     }
 }

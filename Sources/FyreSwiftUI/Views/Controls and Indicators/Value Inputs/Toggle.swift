@@ -13,7 +13,7 @@ import FyreBridge
 struct Toggle: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var currentIsOn: Bool {
         if case let .checked(value) = node.controlState {
@@ -26,7 +26,7 @@ struct Toggle: View {
         Binding(
             get: { currentIsOn },
             set: { newValue in
-                session.editControl(node.id, state: .checked(newValue))
+                session?.editControl(node.id, state: .checked(newValue))
             }
         )
     }

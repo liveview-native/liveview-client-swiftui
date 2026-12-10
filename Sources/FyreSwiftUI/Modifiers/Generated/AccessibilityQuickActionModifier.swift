@@ -77,8 +77,8 @@ private struct AccessibilityQuickActionModifierBody: View {
     let modifier: AccessibilityQuickActionModifier
     let content: AccessibilityQuickActionModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         switch modifier {
@@ -87,8 +87,12 @@ private struct AccessibilityQuickActionModifierBody: View {
                 contentView
             }
         case .styleIsActiveContent(let style, let isActive, let contentView):
-            content.accessibilityQuickAction(style: style, isActive: isActive.binding(node: node, session: session)) {
-                contentView
+            if let node, let session {
+                content.accessibilityQuickAction(style: style, isActive: isActive.binding(node: node, session: session)) {
+                    contentView
+                }
+            } else {
+                content
             }
         }
     }

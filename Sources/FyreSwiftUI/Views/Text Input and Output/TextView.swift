@@ -22,7 +22,7 @@ import FyreBridge
 struct TextView: View {
     let node: FyreNode
 
-    @Environment(ModifierParser.self) private var modifierParser
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
 
     private let isNested: Bool
 
@@ -84,7 +84,7 @@ struct TextView: View {
 
     var body: some View {
         let baseText = buildText(using: modifierParser)
-        if let style = node.style, !style.isEmpty {
+        if let style = node.style, !style.isEmpty, let modifierParser {
             let parsed = modifierParser.parse(style)
             let (modifiedText, viewModifiers) = parsed.applyToText(baseText)
             modifiedText.modifier(viewModifiers)

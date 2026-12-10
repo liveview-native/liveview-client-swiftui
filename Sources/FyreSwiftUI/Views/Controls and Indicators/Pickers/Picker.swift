@@ -17,7 +17,7 @@ import FyreBridge
 struct Picker: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var selectedValue: String {
         if case let .selection(values) = node.controlState {
@@ -32,7 +32,7 @@ struct Picker: View {
         Binding(
             get: { selectedValue },
             set: { newValue in
-                session.editControl(node.id, state: .selection(values: [newValue]))
+                session?.editControl(node.id, state: .selection(values: [newValue]))
             }
         )
     }

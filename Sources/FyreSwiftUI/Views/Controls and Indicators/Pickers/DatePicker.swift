@@ -16,7 +16,7 @@ import FyreBridge
 struct DatePicker: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var currentDate: Date {
         if case let .date(iso8601) = node.controlState,
@@ -35,19 +35,27 @@ struct DatePicker: View {
             get: { currentDate },
             set: { newValue in
                 let isoString = FyreDateParsing.formatISO8601DateTime(newValue)
-                session.editControl(node.id, state: .date(iso8601: isoString))
+                session?.editControl(node.id, state: .date(iso8601: isoString))
             }
         )
     }
 
     private var start: Date? {
         let raw = node.attributeValue(for: "start") ?? node.attributeValue(for: "min")
-        return raw.flatMap(FyreDateParsing.parseISO8601DateTime)
+        guard let date = raw.flatMap(FyreDateParsing.parseISO8601DateTime),
+              date.timeIntervalSinceReferenceDate.isFinite else {
+            return nil
+        }
+        return date
     }
 
     private var end: Date? {
         let raw = node.attributeValue(for: "end") ?? node.attributeValue(for: "max")
-        return raw.flatMap(FyreDateParsing.parseISO8601DateTime)
+        guard let date = raw.flatMap(FyreDateParsing.parseISO8601DateTime),
+              date.timeIntervalSinceReferenceDate.isFinite else {
+            return nil
+        }
+        return date
     }
 
     private var displayedComponents: String? {
@@ -76,8 +84,10 @@ struct DatePicker: View {
     var body: some View {
         #if os(iOS) || os(macOS)
         SwiftUI.Group {
-            if let start, let end, start <= end {
-                SwiftUI.DatePicker(selection: selection, in: start...end, displayedComponents: datePickerComponents) {
+            if let start, let end {
+                let lower = min(start, end)
+                let upper = max(start, end)
+                SwiftUI.DatePicker(selection: selection, in: lower...upper, displayedComponents: datePickerComponents) {
                     node.childrenViews()
                 }
             } else if let start {

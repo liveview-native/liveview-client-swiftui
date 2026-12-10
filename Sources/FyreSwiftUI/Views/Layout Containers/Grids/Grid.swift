@@ -14,11 +14,11 @@ struct Grid: View {
     }
 
     private var horizontalSpacing: CGFloat? {
-        node.attributeValue(for: "horizontalSpacing").flatMap(Double.init).map { CGFloat($0) }
+        FyreNumberParsing.parseFiniteCGFloat(node.attributeValue(for: "horizontalSpacing"))
     }
 
     private var verticalSpacing: CGFloat? {
-        node.attributeValue(for: "verticalSpacing").flatMap(Double.init).map { CGFloat($0) }
+        FyreNumberParsing.parseFiniteCGFloat(node.attributeValue(for: "verticalSpacing"))
     }
 
     var body: some View {

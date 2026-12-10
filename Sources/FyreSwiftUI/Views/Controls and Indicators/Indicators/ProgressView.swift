@@ -39,20 +39,26 @@ struct ProgressView: View {
 
     private var value: Double? {
         if case let .numeric(val, _, _, _) = node.controlState {
-            return val
+            return val.isFinite ? val : nil
         }
         return FyreNumberParsing.parseDouble(node.attributeValue(for: "value"))
     }
 
     private var total: Double {
-        let parsed = FyreNumberParsing.parseDouble(node.attributeValue(for: "total")) ?? 1.0
-        return parsed > 0 ? parsed : 1.0
+        guard let parsed = FyreNumberParsing.parseDouble(node.attributeValue(for: "total")),
+              parsed.isFinite,
+              parsed > 0 else {
+            return 1.0
+        }
+        return parsed
     }
 
     var body: some View {
         SwiftUI.Group {
             if let timerIntervalStart,
                let timerIntervalEnd,
+               timerIntervalStart.timeIntervalSinceReferenceDate.isFinite,
+               timerIntervalEnd.timeIntervalSinceReferenceDate.isFinite,
                timerIntervalStart <= timerIntervalEnd
             {
                 if node.hasTemplate("currentValueLabel") {
@@ -72,12 +78,13 @@ struct ProgressView: View {
                         node.childrenViews(in: "label", default: true)
                     }
                 }
-            } else if let value {
-                let clampedValue = min(max(value, 0), total)
+            } else if let value, value.isFinite {
+                let safeTotal = (total.isFinite && total > 0) ? total : 1.0
+                let clampedValue = min(max(value, 0), safeTotal)
                 if node.hasTemplate("currentValueLabel") {
                     SwiftUI.ProgressView(
                         value: clampedValue,
-                        total: total
+                        total: safeTotal
                     ) {
                         node.childrenViews(in: "label", default: true)
                     } currentValueLabel: {
@@ -86,7 +93,7 @@ struct ProgressView: View {
                 } else {
                     SwiftUI.ProgressView(
                         value: clampedValue,
-                        total: total
+                        total: safeTotal
                     ) {
                         node.childrenViews(in: "label", default: true)
                     }

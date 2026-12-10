@@ -17,7 +17,7 @@ import FyreBridge
 struct ShareLink: View {
     let node: FyreNode
 
-    @Environment(ModifierParser.self) private var modifierParser
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
 
     private var subject: String? {
         node.attributeValue(for: "subject")

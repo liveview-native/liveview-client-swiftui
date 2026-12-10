@@ -21,7 +21,7 @@ extension CornerRadiusModifier: RuntimeViewModifier {
                     throw ModifierParseError.missingRequiredArgument(modifier: "CornerRadiusModifier", argument: "radius")
                 }
                 let antialiased: Swift.Bool = syntax.argument(named: "antialiased").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
-                self = .cornerRadius(value0, antialiased: antialiased)
+                self = .cornerRadius(Self.sanitizeRadius(value0), antialiased: antialiased)
                 return
             } catch {
                 errors.append(error)
@@ -30,6 +30,11 @@ extension CornerRadiusModifier: RuntimeViewModifier {
         #endif
         throw ModifierParseError.noMatchingVariant(modifier: "CornerRadiusModifier", errors: errors)
     }
+
+    private static func sanitizeRadius(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? Swift.max(0, value) : 0
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
@@ -37,10 +42,10 @@ extension CornerRadiusModifier: RuntimeViewModifier {
         case .cornerRadius(let value0Any, antialiased: let antialiasedAny):
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
                 if let value0 = value0Any as? CoreFoundation.CGFloat, let antialiased = antialiasedAny as? Swift.Bool {
-        _content.cornerRadius(value0, antialiased: antialiased)
-    } else {
-        _content
-    }
+                    _content.cornerRadius(Self.sanitizeRadius(value0), antialiased: antialiased)
+                } else {
+                    _content
+                }
             } else {
                 _content
             }

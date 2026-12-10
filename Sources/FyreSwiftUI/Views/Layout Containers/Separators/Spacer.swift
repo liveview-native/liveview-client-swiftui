@@ -10,7 +10,7 @@ struct Spacer: View {
     let node: FyreNode
 
     private var minLength: CGFloat? {
-        node.attributeValue(for: "minLength").flatMap(Double.init).map { CGFloat($0) }
+        FyreNumberParsing.parseNonNegativeCGFloat(node.attributeValue(for: "minLength"))
     }
 
     var body: some View {

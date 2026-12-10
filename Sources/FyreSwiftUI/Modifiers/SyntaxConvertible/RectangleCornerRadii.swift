@@ -12,10 +12,10 @@ extension RectangleCornerRadii: SyntaxConvertible {
             if let functionCall = syntax.as(FunctionCallExprSyntax.self),
                let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self),
                declRef.baseName.text == "RectangleCornerRadii" {
-                let topLeading: CGFloat = functionCall.argument(named: "topLeading") ?? 0
-                let bottomLeading: CGFloat = functionCall.argument(named: "bottomLeading") ?? 0
-                let bottomTrailing: CGFloat = functionCall.argument(named: "bottomTrailing") ?? 0
-                let topTrailing: CGFloat = functionCall.argument(named: "topTrailing") ?? 0
+                let topLeading = Self.sanitizeCornerRadius(functionCall.argument(named: "topLeading") ?? 0)
+                let bottomLeading = Self.sanitizeCornerRadius(functionCall.argument(named: "bottomLeading") ?? 0)
+                let bottomTrailing = Self.sanitizeCornerRadius(functionCall.argument(named: "bottomTrailing") ?? 0)
+                let topTrailing = Self.sanitizeCornerRadius(functionCall.argument(named: "topTrailing") ?? 0)
                 
                 self.init(
                     topLeading: topLeading,
@@ -28,10 +28,10 @@ extension RectangleCornerRadii: SyntaxConvertible {
             return nil
         }
         
-        let topLeading: CGFloat = functionCall.argument(named: "topLeading") ?? 0
-        let bottomLeading: CGFloat = functionCall.argument(named: "bottomLeading") ?? 0
-        let bottomTrailing: CGFloat = functionCall.argument(named: "bottomTrailing") ?? 0
-        let topTrailing: CGFloat = functionCall.argument(named: "topTrailing") ?? 0
+        let topLeading = Self.sanitizeCornerRadius(functionCall.argument(named: "topLeading") ?? 0)
+        let bottomLeading = Self.sanitizeCornerRadius(functionCall.argument(named: "bottomLeading") ?? 0)
+        let bottomTrailing = Self.sanitizeCornerRadius(functionCall.argument(named: "bottomTrailing") ?? 0)
+        let topTrailing = Self.sanitizeCornerRadius(functionCall.argument(named: "topTrailing") ?? 0)
         
         self.init(
             topLeading: topLeading,
@@ -39,5 +39,9 @@ extension RectangleCornerRadii: SyntaxConvertible {
             bottomTrailing: bottomTrailing,
             topTrailing: topTrailing
         )
+    }
+
+    private static func sanitizeCornerRadius(_ value: CGFloat) -> CGFloat {
+        value.isFinite ? max(0, value) : 0
     }
 }

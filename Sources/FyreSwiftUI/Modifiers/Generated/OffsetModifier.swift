@@ -32,13 +32,22 @@ extension OffsetModifier: RuntimeViewModifier {
         }
         throw ModifierParseError.noMatchingVariant(modifier: "OffsetModifier", errors: errors)
     }
+    private static func sanitizeOffset(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? value : 0
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .offsetWithCoreFoundationCGSize(let value0):
-            _content.offset(value0)
+            _content.offset(
+                CoreFoundation.CGSize(
+                    width: Self.sanitizeOffset(value0.width),
+                    height: Self.sanitizeOffset(value0.height)
+                )
+            )
         case .offsetWithCoreFoundationCGFloatCoreFoundationCGFloat(x: let x, y: let y):
-            _content.offset(x: x, y: y)
+            _content.offset(x: Self.sanitizeOffset(x), y: Self.sanitizeOffset(y))
         }
     }
 }

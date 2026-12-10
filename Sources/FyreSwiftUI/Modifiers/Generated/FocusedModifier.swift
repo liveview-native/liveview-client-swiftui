@@ -49,29 +49,33 @@ private struct FocusedBoolBody<Content: View>: View {
     let binding: NodeBinding<Bool>
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        content
-            .focused($isFocused)
-            .onChange(of: isFocused) { _, newValue in
-                session.setFocus(newValue ? node.id : nil)
-                session.updateBinding(
-                    node.id,
-                    attributeName: binding.attributeName,
-                    value: newValue ? "true" : nil,
-                    eventName: binding.eventName,
-                    detailJSON: #"{"value":\#(newValue ? "true" : "false")}"#
-                )
-            }
-            .onAppear {
-                isFocused = node.boolAttribute(binding.attributeName)
-            }
-            .onChange(of: node.attributes[binding.attributeName]) { _, _ in
-                isFocused = node.boolAttribute(binding.attributeName)
-            }
+        if let node, let session {
+            content
+                .focused($isFocused)
+                .onChange(of: isFocused) { _, newValue in
+                    session.setFocus(newValue ? node.id : nil)
+                    session.updateBinding(
+                        node.id,
+                        attributeName: binding.attributeName,
+                        value: newValue ? "true" : nil,
+                        eventName: binding.eventName,
+                        detailJSON: #"{"value":\#(newValue ? "true" : "false")}"#
+                    )
+                }
+                .onAppear {
+                    isFocused = node.boolAttribute(binding.attributeName)
+                }
+                .onChange(of: node.attributes[binding.attributeName]) { _, _ in
+                    isFocused = node.boolAttribute(binding.attributeName)
+                }
+        } else {
+            content
+        }
     }
 }
 
@@ -82,42 +86,46 @@ private struct FocusedEqualsBody<Content: View>: View {
     let equals: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @FocusState private var focusedField: String?
 
     var body: some View {
-        content
-            .focused($focusedField, equals: equals)
-            .onChange(of: focusedField) { _, newValue in
-                session.setFocus(newValue == equals ? node.id : nil)
-                let detailJSON: String
-                if let value = newValue,
-                   let encoded = try? JSONEncoder().encode(value),
-                   let json = String(data: encoded, encoding: .utf8) {
-                    detailJSON = #"{"value":\#(json)}"#
-                } else {
-                    detailJSON = #"{"value":null}"#
+        if let node, let session {
+            content
+                .focused($focusedField, equals: equals)
+                .onChange(of: focusedField) { _, newValue in
+                    session.setFocus(newValue == equals ? node.id : nil)
+                    let detailJSON: String
+                    if let value = newValue,
+                       let encoded = try? JSONEncoder().encode(value),
+                       let json = String(data: encoded, encoding: .utf8) {
+                        detailJSON = #"{"value":\#(json)}"#
+                    } else {
+                        detailJSON = #"{"value":null}"#
+                    }
+                    session.updateBinding(
+                        node.id,
+                        attributeName: binding.attributeName,
+                        value: newValue,
+                        eventName: binding.eventName,
+                        detailJSON: detailJSON
+                    )
                 }
-                session.updateBinding(
-                    node.id,
-                    attributeName: binding.attributeName,
-                    value: newValue,
-                    eventName: binding.eventName,
-                    detailJSON: detailJSON
-                )
-            }
-            .onAppear {
-                if node.attributeValue(for: binding.attributeName) == equals {
-                    focusedField = equals
+                .onAppear {
+                    if node.attributeValue(for: binding.attributeName) == equals {
+                        focusedField = equals
+                    }
                 }
-            }
-            .onChange(of: node.attributes[binding.attributeName]) { _, newValue in
-                if newValue == equals {
-                    focusedField = equals
-                } else if focusedField == equals {
-                    focusedField = nil
+                .onChange(of: node.attributes[binding.attributeName]) { _, newValue in
+                    if newValue == equals {
+                        focusedField = equals
+                    } else if focusedField == equals {
+                        focusedField = nil
+                    }
                 }
-            }
+        } else {
+            content
+        }
     }
 }

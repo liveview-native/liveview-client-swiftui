@@ -19,7 +19,7 @@ struct LazyHGrid: View {
     }
 
     private var spacing: CGFloat? {
-        node.attributeValue(for: "spacing").flatMap(Double.init).map { CGFloat($0) }
+        FyreNumberParsing.parseFiniteCGFloat(node.attributeValue(for: "spacing"))
     }
 
     private var pinnedViews: PinnedScrollableViews {
@@ -62,15 +62,15 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
                     return GridItem(.flexible(), spacing: spacing, alignment: alignment)
                 }
             } else if let sizeDict = size as? [String: Any] {
-                if let fixed = Self.cgFloatValue(sizeDict["fixed"]) {
+                if let fixed = Self.positiveCGFloatValue(sizeDict["fixed"]) {
                     return GridItem(.fixed(fixed), spacing: spacing, alignment: alignment)
                 } else if let flexibleDict = sizeDict["flexible"] as? [String: Any] {
-                    let minimum = Self.cgFloatValue(flexibleDict["minimum"]) ?? 10
-                    let maximum = Self.cgFloatValue(flexibleDict["maximum"]) ?? .infinity
+                    let minimum = Self.positiveCGFloatValue(flexibleDict["minimum"]) ?? 10
+                    let maximum = Self.safeMaxCGFloatValue(flexibleDict["maximum"], minimum: minimum)
                     return GridItem(.flexible(minimum: minimum, maximum: maximum), spacing: spacing, alignment: alignment)
                 } else if let adaptiveDict = sizeDict["adaptive"] as? [String: Any] {
-                    let minimum = Self.cgFloatValue(adaptiveDict["minimum"]) ?? 10
-                    let maximum = Self.cgFloatValue(adaptiveDict["maximum"]) ?? .infinity
+                    let minimum = Self.positiveCGFloatValue(adaptiveDict["minimum"]) ?? 10
+                    let maximum = Self.safeMaxCGFloatValue(adaptiveDict["maximum"], minimum: minimum)
                     return GridItem(.adaptive(minimum: minimum, maximum: maximum), spacing: spacing, alignment: alignment)
                 }
             }
@@ -89,22 +89,26 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
                 return GridItem(.flexible())
             } else if item.hasPrefix("fixed("), item.hasSuffix(")") {
                 let numberString = item.dropFirst(6).dropLast().trimmingCharacters(in: .whitespaces)
-                if let size = Double(numberString) {
+                if let size = FyreNumberParsing.parseDouble(numberString), size > 0 {
                     return GridItem(.fixed(CGFloat(size)))
                 }
             } else if item.hasPrefix("flexible("), item.hasSuffix(")") {
                 let params = item.dropFirst(9).dropLast()
                 let parts = params.split(separator: ":").map { $0.trimmingCharacters(in: .whitespaces) }
-                if let first = parts.first, let min = Double(first) {
-                    let max = parts.count >= 2 ? (Double(parts[1]) ?? .infinity) : .infinity
-                    return GridItem(.flexible(minimum: CGFloat(min), maximum: CGFloat(max)))
+                if let first = parts.first, let minVal = FyreNumberParsing.parseDouble(first), minVal > 0 {
+                    let maximum = parts.count >= 2
+                        ? Self.parseMaxToken(parts[1], minimum: CGFloat(minVal))
+                        : .infinity
+                    return GridItem(.flexible(minimum: CGFloat(minVal), maximum: maximum))
                 }
             } else if item.hasPrefix("adaptive("), item.hasSuffix(")") {
                 let params = item.dropFirst(9).dropLast()
                 let parts = params.split(separator: ":").map { $0.trimmingCharacters(in: .whitespaces) }
-                if let first = parts.first, let min = Double(first) {
-                    let max = parts.count >= 2 ? (Double(parts[1]) ?? .infinity) : .infinity
-                    return GridItem(.adaptive(minimum: CGFloat(min), maximum: CGFloat(max)))
+                if let first = parts.first, let minVal = FyreNumberParsing.parseDouble(first), minVal > 0 {
+                    let maximum = parts.count >= 2
+                        ? Self.parseMaxToken(parts[1], minimum: CGFloat(minVal))
+                        : .infinity
+                    return GridItem(.adaptive(minimum: CGFloat(minVal), maximum: maximum))
                 }
             }
 
@@ -118,15 +122,36 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
     }
 
     private static func cgFloatValue(_ raw: Any?) -> CGFloat? {
+        let parsed: Double?
         if let value = raw as? Double {
-            return CGFloat(value)
+            parsed = value
+        } else if let value = raw as? Int {
+            parsed = Double(value)
+        } else if let value = raw as? NSNumber {
+            parsed = value.doubleValue
+        } else {
+            parsed = nil
         }
-        if let value = raw as? Int {
-            return CGFloat(value)
+        guard let parsed, parsed.isFinite else { return nil }
+        return CGFloat(parsed)
+    }
+
+    private static func positiveCGFloatValue(_ raw: Any?) -> CGFloat? {
+        guard let value = cgFloatValue(raw), value > 0 else { return nil }
+        return value
+    }
+
+    private static func safeMaxCGFloatValue(_ raw: Any?, minimum: CGFloat) -> CGFloat {
+        guard let value = cgFloatValue(raw) else { return .infinity }
+        return max(minimum, value)
+    }
+
+    private static func parseMaxToken(_ token: String, minimum: CGFloat) -> CGFloat {
+        let lower = token.lowercased()
+        if lower == "inf" || lower == "infinity" || lower == ".infinity" {
+            return .infinity
         }
-        if let value = raw as? NSNumber {
-            return CGFloat(value.doubleValue)
-        }
-        return nil
+        guard let parsed = FyreNumberParsing.parseDouble(token) else { return .infinity }
+        return max(minimum, CGFloat(parsed))
     }
 }

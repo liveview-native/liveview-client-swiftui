@@ -13,7 +13,7 @@ import SwiftUI
 struct ScrollView: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var axes: Axis.Set {
         node.attributeValue(for: "axes", strategy: AxisSetParseStrategy()) ?? .vertical
@@ -40,17 +40,21 @@ struct ScrollView: View {
                 node.childrenViews()
             }
             .onScrollGeometryChange(for: FyreScrollMetrics.self) { geometry in
-                FyreScrollMetrics(
-                    offsetX: Double(geometry.contentOffset.x),
-                    offsetY: Double(geometry.contentOffset.y),
-                    contentWidth: Double(geometry.contentSize.width),
-                    contentHeight: Double(geometry.contentSize.height),
-                    viewportWidth: Double(geometry.visibleRect.size.width),
-                    viewportHeight: Double(geometry.visibleRect.size.height)
+                func finite(_ value: CGFloat) -> Double {
+                    let converted = Double(value)
+                    return converted.isFinite ? converted : 0
+                }
+                return FyreScrollMetrics(
+                    offsetX: finite(geometry.contentOffset.x),
+                    offsetY: finite(geometry.contentOffset.y),
+                    contentWidth: finite(geometry.contentSize.width),
+                    contentHeight: finite(geometry.contentSize.height),
+                    viewportWidth: finite(geometry.visibleRect.size.width),
+                    viewportHeight: finite(geometry.visibleRect.size.height)
                 )
             } action: { _, newMetrics in
-                session.geometry.updateScroll(node.id, metrics: newMetrics)
-                session.notifyLayoutUpdated()
+                session?.geometry.updateScroll(node.id, metrics: newMetrics)
+                session?.notifyLayoutUpdated()
             }
             .onAppear {
                 guard let scrollPosition else { return }

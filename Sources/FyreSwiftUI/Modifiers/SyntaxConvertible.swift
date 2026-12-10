@@ -74,19 +74,27 @@ extension Double: SyntaxConvertible {
            prefixExpr.operator.text == "-" {
             if let memberAccess = prefixExpr.expression.as(MemberAccessExprSyntax.self),
                memberAccess.declName.baseName.text == "infinity" {
-                self = -.infinity
-                return
+                let baseName = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
+                if baseName == nil || baseName == "Double" || baseName == "CGFloat" {
+                    self = -.infinity
+                    return
+                }
             }
             if let value = prefixExpr.expression.as(FloatLiteralExprSyntax.self)?.representedLiteralValue {
-                self = -value
+                let negated = -value
+                guard !negated.isNaN else { return nil }
+                self = negated
                 return
             } else if let value = prefixExpr.expression.as(IntegerLiteralExprSyntax.self)?.representedLiteralValue {
-                self = -Double(value)
+                let negated = -Double(value)
+                guard !negated.isNaN else { return nil }
+                self = negated
                 return
             }
         }
         guard let value = syntax.as(FloatLiteralExprSyntax.self)?.representedLiteralValue
-            ?? Int(syntax: syntax).flatMap(Double.init)
+            ?? Int(syntax: syntax).flatMap(Double.init),
+            !value.isNaN
         else { return nil }
         self = value
     }
@@ -95,8 +103,10 @@ extension Double: SyntaxConvertible {
 extension CGFloat: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         // Handle negative numbers via Double which already handles PrefixOperatorExpr
-        if let value = Double(syntax: syntax) {
-            self = CGFloat(value)
+        if let value = Double(syntax: syntax), !value.isNaN {
+            let cgValue = CGFloat(value)
+            guard !cgValue.isNaN else { return nil }
+            self = cgValue
             return
         }
         return nil

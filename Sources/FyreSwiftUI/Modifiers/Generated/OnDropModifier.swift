@@ -43,13 +43,14 @@ private struct OnDropModifierBody<Content: View>: View {
     let isTargetedEvent: String?
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     @State private var isTargeted = false
 
     var body: some View {
         content.onDrop(of: supportedTypes, isTargeted: isTargetedBinding) { providers, location in
+            guard let node, let session else { return false }
             session.dispatchCustomEvent(
                 node.id,
                 name: performEvent,
@@ -68,7 +69,7 @@ private struct OnDropModifierBody<Content: View>: View {
             get: { isTargeted },
             set: { newValue in
                 isTargeted = newValue
-                guard let isTargetedEvent else { return }
+                guard let isTargetedEvent, let node, let session else { return }
                 session.dispatchCustomEvent(
                     node.id,
                     name: isTargetedEvent,

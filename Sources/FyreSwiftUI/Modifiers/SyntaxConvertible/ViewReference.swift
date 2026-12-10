@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftSyntax
 
 public struct ViewReference: View, @preconcurrency SyntaxConvertible {
-    @Environment(FyreNode.self) private var node
+    @Environment(FyreNode.self) private var node: FyreNode?
 
     let reference: String?
 
@@ -18,8 +18,10 @@ public struct ViewReference: View, @preconcurrency SyntaxConvertible {
     }
 
     public var body: some View {
-        if let reference {
+        if let reference, let node {
             node.childrenViews(in: reference, default: false)
+        } else {
+            EmptyView()
         }
     }
 }

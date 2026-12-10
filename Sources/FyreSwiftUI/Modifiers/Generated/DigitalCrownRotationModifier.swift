@@ -55,13 +55,17 @@ private struct DigitalCrownRotationModifierBody: View {
     let modifier: DigitalCrownRotationModifier
     let content: DigitalCrownRotationModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .binding(let nodeBinding):
-            content.digitalCrownRotation(nodeBinding.binding(node: node, session: session))
+        if let node, let session {
+            switch modifier {
+            case .binding(let nodeBinding):
+                content.digitalCrownRotation(nodeBinding.binding(node: node, session: session))
+            }
+        } else {
+            content
         }
     }
 }

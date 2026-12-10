@@ -49,26 +49,24 @@ public struct FyreView: View {
             if let session = activeSession {
                 sessionContent(for: session)
             } else if let startupError {
-                SwiftUI.ContentUnavailableView(
-                    "Unable to Load Page",
-                    systemImage: "exclamationmark.triangle",
-                    description: SwiftUI.Text(startupError)
-                )
+                SwiftUI.ContentUnavailableView {
+                    SwiftUI.Label("Unable to Load Page", systemImage: "exclamationmark.triangle")
+                } description: {
+                    SwiftUI.Text(startupError)
+                } actions: {
+                    SwiftUI.Button("Retry") {
+                        Task {
+                            await openOwnedTab()
+                        }
+                    }
+                }
             } else {
                 SwiftUI.ProgressView()
             }
         }
         .task {
             guard externalSession == nil, ownedSession == nil else { return }
-            do {
-                let opened = try await engine.openTab(url: initialURL)
-                ownedSession = opened
-                startupError = nil
-            } catch {
-                let description = error.localizedDescription
-                Self.logger.error("Failed to open tab: \(description, privacy: .public)")
-                startupError = description
-            }
+            await openOwnedTab()
         }
         .onDisappear {
             guard externalSession == nil, let sessionToClose = ownedSession else { return }
@@ -139,19 +137,77 @@ public struct FyreView: View {
             #endif
     }
 
+    private func openOwnedTab() async {
+        do {
+            let opened = try await engine.openTab(url: initialURL)
+            ownedSession = opened
+            startupError = nil
+        } catch {
+            let description = error.localizedDescription
+            Self.logger.error("Failed to open tab: \(description, privacy: .public)")
+            startupError = description
+        }
+    }
+
     @ViewBuilder
     private func rootDocumentView(for session: FyreTabSession) -> some View {
         if let root = session.store.root {
             NodeView(node: root)
+                .overlay(alignment: .top) {
+                    if let error = session.lastNavigationError {
+                        navigationErrorBanner(error: error, session: session)
+                            .padding(.top, 10)
+                            .padding(.horizontal, 14)
+                    }
+                }
         } else if let error = session.lastNavigationError {
-            SwiftUI.ContentUnavailableView(
-                "Navigation Failed",
-                systemImage: "wifi.exclamationmark",
-                description: SwiftUI.Text(error)
-            )
+            SwiftUI.ContentUnavailableView {
+                SwiftUI.Label("Unable to Load Page", systemImage: "wifi.exclamationmark")
+            } description: {
+                SwiftUI.Text(error)
+            } actions: {
+                SwiftUI.Button("Retry") {
+                    session.reload()
+                }
+                if !session.navigation.path.isEmpty {
+                    SwiftUI.Button("Go Back") {
+                        session.goBack()
+                    }
+                }
+            }
         } else {
             SwiftUI.Color.clear
         }
+    }
+
+    @ViewBuilder
+    private func navigationErrorBanner(error: String, session: FyreTabSession) -> some View {
+        SwiftUI.HStack(spacing: 10) {
+            SwiftUI.Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            SwiftUI.Text(error)
+                .font(.caption)
+                .lineLimit(2)
+                .foregroundStyle(.primary)
+            SwiftUI.Spacer(minLength: 8)
+            SwiftUI.Button("Retry") {
+                session.reload()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            SwiftUI.Button {
+                session.clearNavigationError()
+            } label: {
+                SwiftUI.Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss navigation error")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: SwiftUI.RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .shadow(radius: 4)
     }
 
     // MARK: - Preferences

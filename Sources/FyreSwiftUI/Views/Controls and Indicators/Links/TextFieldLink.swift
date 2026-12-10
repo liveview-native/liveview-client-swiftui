@@ -14,7 +14,7 @@ import FyreBridge
 struct TextFieldLink: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     #if !os(watchOS)
     @State private var isPresentingInput = false
@@ -39,7 +39,7 @@ struct TextFieldLink: View {
         ) {
             node.childrenViews()
         } onSubmit: { newValue in
-            session.editControl(node.id, state: .text(value: newValue))
+            session?.editControl(node.id, state: .text(value: newValue))
         }
         #else
         SwiftUI.Button {
@@ -51,7 +51,7 @@ struct TextFieldLink: View {
         .alert(prompt ?? "", isPresented: $isPresentingInput) {
             SwiftUI.TextField(prompt ?? "", text: $draftText)
             SwiftUI.Button("OK") {
-                session.editControl(node.id, state: .text(value: draftText))
+                session?.editControl(node.id, state: .text(value: draftText))
             }
             SwiftUI.Button("Cancel", role: .cancel) {}
         }

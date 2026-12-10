@@ -32,14 +32,15 @@ extension AccessibilityScrollActionModifier: RuntimeViewModifier {
 }
 
 private struct AccessibilityScrollActionBody<Content: View>: View {
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     let content: Content
     let eventName: String
 
     var body: some View {
         content.accessibilityScrollAction { edge in
+            guard let node, let session else { return }
             let edgeValue: String
             switch edge {
             case .top:

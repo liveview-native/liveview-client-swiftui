@@ -90,6 +90,16 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
         )
     }
 
+    /// Creates a SwiftUI `Binding<Bool>` connected to `node`'s attribute and `session`,
+    /// or returns a safe no-op binding defaulting to `false` if either is `nil`.
+    @MainActor
+    public func binding(node: FyreNode?, session: FyreTabSession?) -> Binding<Value> where Value == Bool {
+        guard let node, let session else {
+            return .constant(false)
+        }
+        return binding(node: node, session: session)
+    }
+
     /// Creates a SwiftUI `Binding<String>` connected to `node`'s attribute and `session`.
     @MainActor
     public func binding(node: FyreNode, session: FyreTabSession) -> Binding<Value> where Value == String {
@@ -113,6 +123,16 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 )
             }
         )
+    }
+
+    /// Creates a SwiftUI `Binding<String>` connected to `node`'s attribute and `session`,
+    /// or returns a safe no-op binding defaulting to `""` if either is `nil`.
+    @MainActor
+    public func binding(node: FyreNode?, session: FyreTabSession?) -> Binding<Value> where Value == String {
+        guard let node, let session else {
+            return .constant("")
+        }
+        return binding(node: node, session: session)
     }
 
     /// Creates a SwiftUI `Binding<String?>` connected to `node`'s attribute and `session`.
@@ -140,6 +160,16 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
         )
     }
 
+    /// Creates a SwiftUI `Binding<String?>` connected to `node`'s attribute and `session`,
+    /// or returns a safe no-op binding defaulting to `nil` if either is `nil`.
+    @MainActor
+    public func binding(node: FyreNode?, session: FyreTabSession?) -> Binding<Value> where Value == String? {
+        guard let node, let session else {
+            return .constant(nil)
+        }
+        return binding(node: node, session: session)
+    }
+
     /// Creates a SwiftUI `Binding<Double>` connected to `node`'s attribute and `session`.
     @MainActor
     public func binding(node: FyreNode, session: FyreTabSession) -> Binding<Value> where Value == Double {
@@ -150,9 +180,15 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
 
         return Binding(
             get: {
-                node.attributeValue(for: attributeName).flatMap(Double.init) ?? 0
+                guard let raw = node.attributeValue(for: attributeName),
+                      let parsed = Double(raw),
+                      !parsed.isNaN else {
+                    return 0
+                }
+                return parsed
             },
             set: { newValue in
+                guard !newValue.isNaN else { return }
                 let detailJSON = Self.encodeDetailJSON(value: newValue)
                 session.updateBinding(
                     node.id,
@@ -163,6 +199,16 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 )
             }
         )
+    }
+
+    /// Creates a SwiftUI `Binding<Double>` connected to `node`'s attribute and `session`,
+    /// or returns a safe no-op binding defaulting to `0` if either is `nil`.
+    @MainActor
+    public func binding(node: FyreNode?, session: FyreTabSession?) -> Binding<Value> where Value == Double {
+        guard let node, let session else {
+            return .constant(0)
+        }
+        return binding(node: node, session: session)
     }
 
     /// Creates a SwiftUI `Binding<Int>` connected to `node`'s attribute and `session`.
@@ -188,5 +234,15 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 )
             }
         )
+    }
+
+    /// Creates a SwiftUI `Binding<Int>` connected to `node`'s attribute and `session`,
+    /// or returns a safe no-op binding defaulting to `0` if either is `nil`.
+    @MainActor
+    public func binding(node: FyreNode?, session: FyreTabSession?) -> Binding<Value> where Value == Int {
+        guard let node, let session else {
+            return .constant(0)
+        }
+        return binding(node: node, session: session)
     }
 }

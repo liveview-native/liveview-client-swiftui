@@ -67,15 +67,19 @@ private struct ScrollPositionModifierBody: View {
     let modifier: ScrollPositionModifier
     let content: ScrollPositionModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .idOnly(let id):
-            content.scrollPosition(id: id.binding(node: node, session: session))
-        case .idAnchor(let id, let anchor):
-            content.scrollPosition(id: id.binding(node: node, session: session), anchor: anchor)
+        if let node, let session {
+            switch modifier {
+            case .idOnly(let id):
+                content.scrollPosition(id: id.binding(node: node, session: session))
+            case .idAnchor(let id, let anchor):
+                content.scrollPosition(id: id.binding(node: node, session: session), anchor: anchor)
+            }
+        } else {
+            content
         }
     }
 }

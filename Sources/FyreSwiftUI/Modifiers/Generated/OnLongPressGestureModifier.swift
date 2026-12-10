@@ -12,8 +12,10 @@ extension OnLongPressGestureModifier: RuntimeViewModifier {
     public static var baseName: String { "onLongPressGesture" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
-        let minimumDuration = syntax.argument(named: "minimumDuration").flatMap({ Double(syntax: $0.expression) }) ?? 0.5
-        let maximumDistance = syntax.argument(named: "maximumDistance").flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
+        let rawDuration = syntax.argument(named: "minimumDuration").flatMap({ Double(syntax: $0.expression) }) ?? 0.5
+        let minimumDuration = rawDuration.isFinite ? max(0, rawDuration) : 0.5
+        let rawDistance = syntax.argument(named: "maximumDistance").flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
+        let maximumDistance = rawDistance.isFinite ? max(0, rawDistance) : 10
         let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "longPress"
         self = .onLongPressGesture(minimumDuration: minimumDuration, maximumDistance: maximumDistance, perform: perform)
     }
@@ -23,8 +25,8 @@ extension OnLongPressGestureModifier: RuntimeViewModifier {
         switch self {
         case .onLongPressGesture(let minimumDuration, let maximumDistance, let perform):
             OnLongPressGestureModifierBody(
-                minimumDuration: minimumDuration,
-                maximumDistance: maximumDistance,
+                minimumDuration: minimumDuration.isFinite ? max(0, minimumDuration) : 0.5,
+                maximumDistance: maximumDistance.isFinite ? max(0, maximumDistance) : 10,
                 eventName: perform,
                 content: _content
             )
@@ -38,11 +40,12 @@ private struct OnLongPressGestureModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.onLongPressGesture(minimumDuration: minimumDuration, maximumDistance: maximumDistance) {
+            guard let node, let session else { return }
             session.dispatchCustomEvent(
                 node.id,
                 name: eventName,

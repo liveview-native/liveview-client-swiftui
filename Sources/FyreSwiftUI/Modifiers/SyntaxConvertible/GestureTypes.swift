@@ -201,15 +201,17 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
 
         switch calledExpr.baseName.text {
         case "DragGesture":
-            let minimumDistance = functionCall.argument(named: "minimumDistance")
+            let rawMinDistance = functionCall.argument(named: "minimumDistance")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
+            let minimumDistance = rawMinDistance.isFinite ? max(0, rawMinDistance) : 10
             let coordinateSpace = functionCall.argument(named: "coordinateSpace")
                 .flatMap({ ParsedCoordinateSpace(syntax: $0.expression) }) ?? .local
             self = .drag(minimumDistance: minimumDistance, coordinateSpace: coordinateSpace)
 
         case "MagnificationGesture", "MagnifyGesture":
-            let delta = functionCall.argument(named: "minimumScaleDelta")
+            let rawDelta = functionCall.argument(named: "minimumScaleDelta")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 0.01
+            let delta = rawDelta.isFinite ? max(0, rawDelta) : 0.01
             self = .magnification(minimumScaleDelta: delta)
 
         case "RotationGesture", "RotateGesture":
@@ -218,15 +220,18 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
             self = .rotation(minimumAngleDelta: delta)
 
         case "LongPressGesture":
-            let duration = functionCall.argument(named: "minimumDuration")
+            let rawDuration = functionCall.argument(named: "minimumDuration")
                 .flatMap({ Double(syntax: $0.expression) }) ?? 0.5
-            let maxDistance = functionCall.argument(named: "maximumDistance")
+            let duration = rawDuration.isFinite ? max(0, rawDuration) : 0.5
+            let rawMaxDistance = functionCall.argument(named: "maximumDistance")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
+            let maxDistance = rawMaxDistance.isFinite ? max(0, rawMaxDistance) : 10
             self = .longPress(minimumDuration: duration, maximumDistance: maxDistance)
 
         case "TapGesture":
-            let count = functionCall.argument(named: "count")
+            let rawCount = functionCall.argument(named: "count")
                 .flatMap({ Int(syntax: $0.expression) }) ?? 1
+            let count = max(1, rawCount)
             self = .tap(count: count)
 
         default:

@@ -21,7 +21,7 @@ struct ImageView: View {
 
     private let source: Source
 
-    @Environment(ModifierParser.self) private var modifierParser
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
 
     init(node: FyreNode) {
         self.source = .node(node)
@@ -42,8 +42,11 @@ struct ImageView: View {
     }
 
     private var variableValue: Double? {
-        guard case let .node(node) = source else { return nil }
-        return FyreNumberParsing.parseDouble(node.attributeValue(for: "variableValue"))
+        guard case let .node(node) = source,
+              let parsed = FyreNumberParsing.parseDouble(node.attributeValue(for: "variableValue")) else {
+            return nil
+        }
+        return min(max(parsed, 0.0), 1.0)
     }
 
     private var isDecorative: Bool {
@@ -56,7 +59,7 @@ struct ImageView: View {
         if let baseImage = resolvedImage(using: modifierParser) {
             switch source {
             case let .node(node):
-                if let style = node.style, !style.isEmpty {
+                if let style = node.style, !style.isEmpty, let modifierParser {
                     let parsed = modifierParser.parse(style)
                     let (modifiedImage, viewModifiers) = parsed.applyToImage(baseImage)
                     modifiedImage.modifier(viewModifiers)

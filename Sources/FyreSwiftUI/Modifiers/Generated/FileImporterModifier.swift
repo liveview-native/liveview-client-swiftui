@@ -82,31 +82,35 @@ private struct FileImporterModifierBody: View {
     let modifier: FileImporterModifier
     let content: FileImporterModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .singleSelection(let isPresented, let allowedContentTypes, let onCompletion):
-            content.fileImporter(
-                isPresented: isPresented.binding(node: node, session: session),
-                allowedContentTypes: allowedContentTypes
-            ) { result in
-                dispatchCompletionEvent(result: result.map { [$0] }, eventName: onCompletion, isSingleSelection: true)
-            }
+        if let node, let session {
+            switch modifier {
+            case .singleSelection(let isPresented, let allowedContentTypes, let onCompletion):
+                content.fileImporter(
+                    isPresented: isPresented.binding(node: node, session: session),
+                    allowedContentTypes: allowedContentTypes
+                ) { result in
+                    dispatchCompletionEvent(result: result.map { [$0] }, eventName: onCompletion, isSingleSelection: true, node: node, session: session)
+                }
 
-        case .multipleSelection(let isPresented, let allowedContentTypes, let allowsMultipleSelection, let onCompletion):
-            content.fileImporter(
-                isPresented: isPresented.binding(node: node, session: session),
-                allowedContentTypes: allowedContentTypes,
-                allowsMultipleSelection: allowsMultipleSelection
-            ) { result in
-                dispatchCompletionEvent(result: result, eventName: onCompletion, isSingleSelection: !allowsMultipleSelection)
+            case .multipleSelection(let isPresented, let allowedContentTypes, let allowsMultipleSelection, let onCompletion):
+                content.fileImporter(
+                    isPresented: isPresented.binding(node: node, session: session),
+                    allowedContentTypes: allowedContentTypes,
+                    allowsMultipleSelection: allowsMultipleSelection
+                ) { result in
+                    dispatchCompletionEvent(result: result, eventName: onCompletion, isSingleSelection: !allowsMultipleSelection, node: node, session: session)
+                }
             }
+        } else {
+            content
         }
     }
 
-    private func dispatchCompletionEvent(result: Result<[URL], Error>, eventName: String, isSingleSelection: Bool) {
+    private func dispatchCompletionEvent(result: Result<[URL], Error>, eventName: String, isSingleSelection: Bool, node: FyreNode, session: FyreTabSession) {
         switch result {
         case .success(let urls):
             let urlStrings = urls.map(\.absoluteString)

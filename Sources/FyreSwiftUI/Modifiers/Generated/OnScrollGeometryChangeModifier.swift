@@ -31,8 +31,8 @@ private struct OnScrollGeometryChangeModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.onScrollGeometryChange(for: ScrollGeometryData.self) { geometry in
@@ -53,6 +53,7 @@ private struct OnScrollGeometryChangeModifierBody<Content: View>: View {
                 contentInsetsTrailing: geometry.contentInsets.trailing
             )
         } action: { oldValue, newValue in
+            guard let node, let session else { return }
             var detail = newValue.dictionary
             detail["oldValue"] = oldValue.dictionary
             session.dispatchCustomEvent(node.id, name: eventName, detail: detail)

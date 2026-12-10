@@ -8,9 +8,9 @@ extension EnvironmentValues {
 
 extension View {
     /// Injects the full Fyre session environment (`FyreTabSession`, `FyreEngine`,
-    /// `ModifierParser`, and optional `fyreNamespace`) so presentation boundaries
-    /// such as `NavigationStack` destinations, `.sheet`, `.fullScreenCover`, and
-    /// `.popover` always have complete environment access across platforms.
+    /// `ModifierParser`, `fyreNamespace`, and unified non-trapping `fyreContext`)
+    /// so presentation boundaries such as `NavigationStack` destinations, `.sheet`,
+    /// `.fullScreenCover`, and `.popover` always have complete environment access across platforms.
     @MainActor
     func fyreSessionEnvironment(
         _ session: FyreTabSession,
@@ -21,6 +21,7 @@ extension View {
             .environment(session.engine)
             .environment(session.engine.modifierParser)
             .environment(\.fyreNamespace, namespace)
+            .environment(\.fyreContext, FyreRenderContext(session: session, namespace: namespace))
     }
 }
 
@@ -42,21 +43,48 @@ public struct NodeView: View {
 
     public let node: FyreNode
 
-    @Environment(FyreEngine.self) private var engine
-    @Environment(FyreTabSession.self) private var session
-    @Environment(ModifierParser.self) private var modifierParser
+    @Environment(FyreEngine.self) private var engine: FyreEngine?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(\.fyreContext) private var fyreContext
 
-    /// Non-observable box holding the last reported frame for `.onDisappear`
-    /// so updating it inside `.onGeometryChange` never triggers a redundant
-    /// SwiftUI view-body invalidation.
-    private final class GeometryFrameBox {
+    /// Non-observable box holding the last reported frame and deduplicated diagnostic
+    /// keys so updating them inside `.onGeometryChange` or `body` never triggers a
+    /// redundant SwiftUI view-body invalidation.
+    private final class RenderStateBox {
         var lastFrame: FyreRect = .zero
+        var reportedDiagnostics: Set<String> = []
     }
 
-    @State private var frameBox = GeometryFrameBox()
+    @State private var stateBox = RenderStateBox()
 
     public init(node: FyreNode) {
         self.node = node
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var activeEngine: FyreEngine? {
+        engine ?? fyreContext.engine ?? activeSession?.engine
+    }
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser ?? activeEngine?.modifierParser
+    }
+
+    private var nodeContext: FyreRenderContext {
+        if fyreContext.isAttached {
+            return fyreContext.withNode(node)
+        }
+        return FyreRenderContext(
+            session: activeSession,
+            engine: activeEngine,
+            modifierParser: activeModifierParser,
+            node: node,
+            namespace: fyreContext.namespace
+        )
     }
 
     public var body: some View {
@@ -85,25 +113,20 @@ public struct NodeView: View {
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .global)
                     } action: { newFrame in
-                        let rect = FyreRect(
-                            x: Double(newFrame.origin.x),
-                            y: Double(newFrame.origin.y),
-                            width: Double(newFrame.size.width),
-                            height: Double(newFrame.size.height)
-                        )
-                        frameBox.lastFrame = rect
-                        session.geometry.updateNode(
+                        guard let rect = Self.sanitizedRect(from: newFrame) else { return }
+                        stateBox.lastFrame = rect
+                        activeSession?.geometry.updateNode(
                             node.id,
                             frame: rect,
                             isRendered: true,
                             renderedText: nil
                         )
-                        session.notifyLayoutUpdated()
+                        activeSession?.notifyLayoutUpdated()
                     }
                     .onDisappear {
-                        session.geometry.updateNode(
+                        activeSession?.geometry.updateNode(
                             node.id,
-                            frame: frameBox.lastFrame,
+                            frame: stateBox.lastFrame,
                             isRendered: false,
                             renderedText: nil
                         )
@@ -114,31 +137,45 @@ public struct NodeView: View {
 
     @ViewBuilder
     private var resolvedElementView: some View {
-        if let rendered = engine.registry.renderView(for: node) {
-            if !engine.registry.isContextSpecificModifierView(node.tagName),
+        let boundContext = nodeContext
+        if let registry = activeEngine?.registry,
+           let rendered = registry.renderView(for: node, onError: { error in
+               reportDiagnosticOnce(
+                   key: "view-error:\(node.id):\(node.tagName)",
+                   message: "<\(node.tagName)> failed to render: \(error.localizedDescription)",
+                   category: "view"
+               )
+           })
+        {
+            if !registry.isContextSpecificModifierView(node.tagName),
                let style = node.style,
-               !style.isEmpty
+               !style.isEmpty,
+               let parser = activeModifierParser
             {
-                let parsed = modifierParser.parse(style)
+                let parsed = parser.parse(style)
+                let _ = reportUnresolvedModifiers(parsed, for: style)
                 rendered
                     .environment(node)
+                    .environment(\.fyreContext, boundContext)
                     .modifier(parsed.allAsViewModifiers)
             } else {
                 rendered
                     .environment(node)
+                    .environment(\.fyreContext, boundContext)
             }
         } else {
-            unknownElementFallback
+            unknownElementFallback(boundContext: boundContext)
         }
     }
 
     @ViewBuilder
-    private var unknownElementFallback: some View {
+    private func unknownElementFallback(boundContext: FyreRenderContext) -> some View {
         let _ = Self.logger.debug("Unknown element tag '\(node.tagName, privacy: .public)'; rendering children fallback")
         SwiftUI.Group {
             node.childrenViews()
         }
         .environment(node)
+        .environment(\.fyreContext, boundContext)
     }
 
     @ViewBuilder
@@ -146,32 +183,64 @@ public struct NodeView: View {
         if !node.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             SwiftUI.Text(node.textValue)
                 .environment(node)
+                .environment(\.fyreContext, nodeContext)
                 .onGeometryChange(for: CGRect.self) { proxy in
                     proxy.frame(in: .global)
                 } action: { newFrame in
-                    let rect = FyreRect(
-                        x: Double(newFrame.origin.x),
-                        y: Double(newFrame.origin.y),
-                        width: Double(newFrame.size.width),
-                        height: Double(newFrame.size.height)
-                    )
-                    frameBox.lastFrame = rect
-                    session.geometry.updateNode(
+                    guard let rect = Self.sanitizedRect(from: newFrame) else { return }
+                    stateBox.lastFrame = rect
+                    activeSession?.geometry.updateNode(
                         node.id,
                         frame: rect,
                         isRendered: true,
                         renderedText: node.textValue
                     )
-                    session.notifyLayoutUpdated()
+                    activeSession?.notifyLayoutUpdated()
                 }
                 .onDisappear {
-                    session.geometry.updateNode(
+                    activeSession?.geometry.updateNode(
                         node.id,
-                        frame: frameBox.lastFrame,
+                        frame: stateBox.lastFrame,
                         isRendered: false,
                         renderedText: nil
                     )
                 }
         }
+    }
+
+    private func reportUnresolvedModifiers(_ parsed: ParsedModifierCollection, for style: String) {
+        let unresolved = parsed.unresolvedModifierNames
+        guard !unresolved.isEmpty else { return }
+        let joined = unresolved.joined(separator: ", ")
+        reportDiagnosticOnce(
+            key: "style:\(node.id):\(style)",
+            message: "Skipped unsupported modifier(s) on <\(node.tagName)>: \(joined)",
+            category: "modifier"
+        )
+    }
+
+    private func reportDiagnosticOnce(key: String, message: String, category: String) {
+        guard stateBox.reportedDiagnostics.insert(key).inserted else { return }
+        if stateBox.reportedDiagnostics.count > 64 {
+            stateBox.reportedDiagnostics.removeAll(keepingCapacity: true)
+            stateBox.reportedDiagnostics.insert(key)
+        }
+        activeSession?.scheduleDiagnostic(message, category: category)
+    }
+
+    private static func sanitizedRect(from frame: CGRect) -> FyreRect? {
+        let x = Double(frame.origin.x)
+        let y = Double(frame.origin.y)
+        let width = Double(frame.size.width)
+        let height = Double(frame.size.height)
+        guard x.isFinite, y.isFinite, width.isFinite, height.isFinite else {
+            return nil
+        }
+        return FyreRect(
+            x: x,
+            y: y,
+            width: max(0, width),
+            height: max(0, height)
+        )
     }
 }

@@ -54,19 +54,23 @@ private struct AccessibilityRotorModifierBody: View {
     let modifier: AccessibilityRotorModifier
     let content: AccessibilityRotorModifier.Content
 
-    @Environment(FyreNode.self) private var node
+    @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(\.namespaces) private var namespaces
 
     var body: some View {
-        switch modifier {
-        case .labelEntries(let label, let entries):
-            content.accessibilityRotor(label) {
-                makeEntries(entries)
+        if let node {
+            switch modifier {
+            case .labelEntries(let label, let entries):
+                content.accessibilityRotor(label) {
+                    makeEntries(entries, node: node)
+                }
+            case .systemRotorEntries(let systemRotor, let entries):
+                content.accessibilityRotor(systemRotor) {
+                    makeEntries(entries, node: node)
+                }
             }
-        case .systemRotorEntries(let systemRotor, let entries):
-            content.accessibilityRotor(systemRotor) {
-                makeEntries(entries)
-            }
+        } else {
+            content
         }
     }
 
@@ -78,7 +82,7 @@ private struct AccessibilityRotorModifierBody: View {
     }
 
     @AccessibilityRotorContentBuilder
-    func makeEntries(_ template: String) -> some AccessibilityRotorContent {
+    func makeEntries(_ template: String, node: FyreNode) -> some AccessibilityRotorContent {
         let resolved: [ResolvedRotorEntry] = node.childNodes(in: template, default: false).compactMap { child in
             guard child.tagName == "AccessibilityRotorEntry",
                   let namespace = namespaces[child.attributeValue(for: "namespace") ?? ""] else {

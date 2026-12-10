@@ -84,11 +84,15 @@ private struct AnimationModifierBody<Content: View>: View {
     let attributeName: String
     let content: Content
     
-    @Environment(FyreNode.self) private var node
+    @Environment(FyreNode.self) private var node: FyreNode?
     
     var body: some View {
-        // Read the attribute value to use as the animation trigger
-        let value = node.attributes[attributeName] ?? ""
-        content.animation(animation, value: value)
+        if let node {
+            // Read the attribute value to use as the animation trigger
+            let value = node.attributes[attributeName] ?? ""
+            content.animation(animation, value: value)
+        } else {
+            content
+        }
     }
 }

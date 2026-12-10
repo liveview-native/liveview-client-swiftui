@@ -29,11 +29,12 @@ private struct OnPlayPauseCommandModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.onPlayPauseCommand {
+            guard let node, let session else { return }
             session.dispatchCustomEvent(node.id, name: eventName, detailJSON: "{}")
         }
     }

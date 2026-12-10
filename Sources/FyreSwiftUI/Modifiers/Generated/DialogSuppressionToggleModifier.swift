@@ -61,15 +61,19 @@ private struct DialogSuppressionToggleModifierBody: View {
     let modifier: DialogSuppressionToggleModifier
     let content: DialogSuppressionToggleModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .titleIsSuppressed(let title, let isSuppressed):
-            content.dialogSuppressionToggle(title, isSuppressed: isSuppressed.binding(node: node, session: session))
-        case .isSuppressed(let isSuppressed):
-            content.dialogSuppressionToggle(isSuppressed: isSuppressed.binding(node: node, session: session))
+        if let node, let session {
+            switch modifier {
+            case .titleIsSuppressed(let title, let isSuppressed):
+                content.dialogSuppressionToggle(title, isSuppressed: isSuppressed.binding(node: node, session: session))
+            case .isSuppressed(let isSuppressed):
+                content.dialogSuppressionToggle(isSuppressed: isSuppressed.binding(node: node, session: session))
+            }
+        } else {
+            content
         }
     }
 }

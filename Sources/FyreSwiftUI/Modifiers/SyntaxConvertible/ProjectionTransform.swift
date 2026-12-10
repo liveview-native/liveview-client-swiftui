@@ -32,8 +32,8 @@ extension ProjectionTransform: SyntaxConvertible {
                 }
 
                 // ProjectionTransform(_ m: CGAffineTransform)
-                if args.count == 1, args.first?.label == nil,
-                   let transform = CGAffineTransform(syntax: args.first!.expression) {
+                if args.count == 1, let firstArg = args.first, firstArg.label == nil,
+                   let transform = CGAffineTransform(syntax: firstArg.expression) {
                     self = ProjectionTransform(transform)
                     return
                 }

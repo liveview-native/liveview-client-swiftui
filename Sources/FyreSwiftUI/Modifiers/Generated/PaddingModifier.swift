@@ -18,7 +18,7 @@ extension PaddingModifier: RuntimeViewModifier {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.EdgeInsets(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "PaddingModifier", argument: "insets")
             }
-            self = .paddingWithSwiftUICoreEdgeInsets(value0)
+            self = .paddingWithSwiftUICoreEdgeInsets(Self.sanitizeEdgeInsets(value0))
             return
         } catch {
             errors.append(error)
@@ -27,14 +27,14 @@ extension PaddingModifier: RuntimeViewModifier {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "PaddingModifier", argument: "length")
             }
-            self = .paddingWithCoreFoundationCGFloat(value0)
+            self = .paddingWithCoreFoundationCGFloat(Self.sanitizePadding(value0))
             return
         } catch {
             errors.append(error)
         }
         do {
             let value0: SwiftUICore.Edge.Set = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.Edge.Set(syntax: $0.expression) }) ?? .all
-            let value1: CoreFoundation.CGFloat? = (syntax.arguments.count > 1 ? syntax.arguments[1] : nil).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
+            let value1: CoreFoundation.CGFloat? = Self.sanitizeOptionalPadding((syntax.arguments.count > 1 ? syntax.arguments[1] : nil).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil)
             self = .paddingWithSwiftUICoreEdgeSetCoreFoundationCGFloatOptional(value0, value1)
             return
         } catch {
@@ -42,15 +42,34 @@ extension PaddingModifier: RuntimeViewModifier {
         }
         throw ModifierParseError.noMatchingVariant(modifier: "PaddingModifier", errors: errors)
     }
+
+    private static func sanitizePadding(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? Swift.max(0, value) : 0
+    }
+
+    private static func sanitizeOptionalPadding(_ value: CoreFoundation.CGFloat?) -> CoreFoundation.CGFloat? {
+        guard let value else { return nil }
+        return value.isFinite ? Swift.max(0, value) : 0
+    }
+
+    private static func sanitizeEdgeInsets(_ insets: SwiftUICore.EdgeInsets) -> SwiftUICore.EdgeInsets {
+        SwiftUICore.EdgeInsets(
+            top: sanitizePadding(insets.top),
+            leading: sanitizePadding(insets.leading),
+            bottom: sanitizePadding(insets.bottom),
+            trailing: sanitizePadding(insets.trailing)
+        )
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .paddingWithSwiftUICoreEdgeInsets(let value0):
-            _content.padding(value0)
+            _content.padding(Self.sanitizeEdgeInsets(value0))
         case .paddingWithSwiftUICoreEdgeSetCoreFoundationCGFloatOptional(let value0, let value1):
-            _content.padding(value0, value1)
+            _content.padding(value0, Self.sanitizeOptionalPadding(value1))
         case .paddingWithCoreFoundationCGFloat(let value0):
-            _content.padding(value0)
+            _content.padding(Self.sanitizePadding(value0))
         }
     }
 }

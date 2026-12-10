@@ -23,29 +23,35 @@ extension OnDeleteModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .onDelete(let perform):
-            OnDeleteModifierBody(eventName: perform)
+            OnDeleteModifierBody(eventName: perform, content: _content)
         }
     }
 }
 
 /// Helper view that creates a `ForEach` with `onDelete` support.
 /// Since `onDelete` only applies to `DynamicViewContent`, we render a `ForEach` over the node's children.
-private struct OnDeleteModifierBody: View {
+private struct OnDeleteModifierBody<Content: View>: View {
     let eventName: String
+    let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        ForEach(node.nonTemplateChildren()) { child in
-            NodeView(node: child)
-        }
-        .onDelete { indexSet in
-            session.dispatchCustomEvent(
-                node.id,
-                name: eventName,
-                detail: ["indices": Array(indexSet)]
-            )
+        if let node {
+            ForEach(node.nonTemplateChildren()) { child in
+                NodeView(node: child)
+            }
+            .onDelete { indexSet in
+                guard let session else { return }
+                session.dispatchCustomEvent(
+                    node.id,
+                    name: eventName,
+                    detail: ["indices": Array(indexSet)]
+                )
+            }
+        } else {
+            content
         }
     }
 }

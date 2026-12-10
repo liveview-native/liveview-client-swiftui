@@ -45,15 +45,25 @@ extension ScaleEffectModifier: RuntimeViewModifier {
         }
         throw ModifierParseError.noMatchingVariant(modifier: "ScaleEffectModifier", errors: errors)
     }
+    private static func sanitizeScale(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? value : 1.0
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .scaleEffectWithCoreFoundationCGSizeSwiftUICoreUnitPoint(let value0, anchor: let anchor):
-            _content.scaleEffect(value0, anchor: anchor)
+            _content.scaleEffect(
+                CoreFoundation.CGSize(
+                    width: Self.sanitizeScale(value0.width),
+                    height: Self.sanitizeScale(value0.height)
+                ),
+                anchor: anchor
+            )
         case .scaleEffectWithCoreFoundationCGFloatSwiftUICoreUnitPoint(let value0, anchor: let anchor):
-            _content.scaleEffect(value0, anchor: anchor)
+            _content.scaleEffect(Self.sanitizeScale(value0), anchor: anchor)
         case .scaleEffectWithCoreFoundationCGFloatCoreFoundationCGFloatSwiftUICoreUnitPoint(x: let x, y: let y, anchor: let anchor):
-            _content.scaleEffect(x: x, y: y, anchor: anchor)
+            _content.scaleEffect(x: Self.sanitizeScale(x), y: Self.sanitizeScale(y), anchor: anchor)
         }
     }
 }

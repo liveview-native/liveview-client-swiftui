@@ -162,9 +162,13 @@ extension Shader.Argument: SyntaxConvertible {
 
 extension Float: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        guard let doubleValue = Double(syntax: syntax) else {
+        guard let doubleValue = Double(syntax: syntax), !doubleValue.isNaN else {
             return nil
         }
-        self = Float(doubleValue)
+        let floatValue = Float(doubleValue)
+        guard !floatValue.isNaN else {
+            return nil
+        }
+        self = floatValue
     }
 }

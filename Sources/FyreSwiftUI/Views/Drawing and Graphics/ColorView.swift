@@ -13,7 +13,7 @@ struct ColorView: View {
     let node: FyreNode
 
     private var opacity: Double {
-        node.attributeValue(for: "opacity").flatMap(Double.init) ?? 1
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "opacity")) ?? 1
     }
 
     private var name: String? {
@@ -21,31 +21,31 @@ struct ColorView: View {
     }
 
     private var red: Double? {
-        node.attributeValue(for: "red").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "red"))
     }
 
     private var green: Double? {
-        node.attributeValue(for: "green").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "green"))
     }
 
     private var blue: Double? {
-        node.attributeValue(for: "blue").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "blue"))
     }
 
     private var white: Double? {
-        node.attributeValue(for: "white").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "white"))
     }
 
     private var hue: Double? {
-        node.attributeValue(for: "hue").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "hue"))
     }
 
     private var saturation: Double? {
-        node.attributeValue(for: "saturation").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "saturation"))
     }
 
     private var brightness: Double? {
-        node.attributeValue(for: "brightness").flatMap(Double.init)
+        FyreNumberParsing.parseDouble(node.attributeValue(for: "brightness"))
     }
 
     private var colorSpace: SwiftUI.Color.RGBColorSpace {
@@ -131,14 +131,17 @@ extension SwiftUI.Color: @retroactive Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
         if let rgbColorSpace = try container.decodeIfPresent(SwiftUI.Color.RGBColorSpace.self, forKey: .rgbColorSpace) {
-            let opacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1
+            let rawOpacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1
+            let opacity = rawOpacity.isFinite ? rawOpacity : 1
 
             if let red = try container.decodeIfPresent(Double.self, forKey: .red),
                let green = try container.decodeIfPresent(Double.self, forKey: .green),
-               let blue = try container.decodeIfPresent(Double.self, forKey: .blue)
+               let blue = try container.decodeIfPresent(Double.self, forKey: .blue),
+               red.isFinite, green.isFinite, blue.isFinite
             {
                 self = SwiftUI.Color(rgbColorSpace, red: red, green: green, blue: blue, opacity: opacity)
-            } else if let white = try container.decodeIfPresent(Double.self, forKey: .white) {
+            } else if let white = try container.decodeIfPresent(Double.self, forKey: .white),
+                      white.isFinite {
                 self = SwiftUI.Color(rgbColorSpace, white: white, opacity: opacity)
             } else {
                 throw DecodingError.dataCorrupted(
@@ -264,19 +267,19 @@ extension SwiftUI.Color: @retroactive Decodable {
 
     private static func parseRGBChannel(_ token: String) -> Double? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast()) else { return nil }
+            guard let pct = Double(token.dropLast()), pct.isFinite else { return nil }
             return min(max(pct / 100.0, 0), 1)
         }
-        guard let value = Double(token) else { return nil }
+        guard let value = Double(token), value.isFinite else { return nil }
         return min(max(value / 255.0, 0), 1)
     }
 
     private static func parseAlphaChannel(_ token: String) -> Double? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast()) else { return nil }
+            guard let pct = Double(token.dropLast()), pct.isFinite else { return nil }
             return min(max(pct / 100.0, 0), 1)
         }
-        guard let value = Double(token) else { return nil }
+        guard let value = Double(token), value.isFinite else { return nil }
         return min(max(value, 0), 1)
     }
 

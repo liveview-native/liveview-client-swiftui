@@ -13,7 +13,8 @@ extension OnScrollTargetVisibilityChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onScrollTargetVisibilityChange" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
-        let threshold = syntax.argument(named: "threshold").flatMap({ Double(syntax: $0.expression) }) ?? 0.5
+        let rawThreshold = syntax.argument(named: "threshold").flatMap({ Double(syntax: $0.expression) }) ?? 0.5
+        let threshold = rawThreshold.isFinite ? min(1, max(0, rawThreshold)) : 0.5
         let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "scrollTargetVisibilityChange"
         self = .onScrollTargetVisibilityChange(threshold: threshold, action: action)
     }
@@ -22,7 +23,11 @@ extension OnScrollTargetVisibilityChangeModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .onScrollTargetVisibilityChange(let threshold, let action):
-            OnScrollTargetVisibilityChangeModifierBody(threshold: threshold, eventName: action, content: _content)
+            OnScrollTargetVisibilityChangeModifierBody(
+                threshold: threshold.isFinite ? min(1, max(0, threshold)) : 0.5,
+                eventName: action,
+                content: _content
+            )
         }
     }
 }
@@ -33,11 +38,12 @@ private struct OnScrollTargetVisibilityChangeModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.onScrollTargetVisibilityChange(idType: String.self, threshold: threshold) { visibleIds in
+            guard let node, let session else { return }
             session.dispatchCustomEvent(
                 node.id,
                 name: eventName,

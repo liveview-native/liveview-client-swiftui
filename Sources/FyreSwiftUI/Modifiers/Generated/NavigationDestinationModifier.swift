@@ -94,18 +94,22 @@ private struct NavigationDestinationForValueBody<Content: View>: View {
     let destination: ViewReference
     let content: Content
     
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreNamespace) private var fyreNamespace
     
     var body: some View {
-        // Use String as the navigation value type
-        content.navigationDestination(for: String.self) { value in
-            // Set the navigation value on the destination's environment
-            destination
-                .environment(node)
-                .fyreSessionEnvironment(session, namespace: fyreNamespace)
-                .environment(\.navigationValue, value)
+        if let node, let session {
+            // Use String as the navigation value type
+            content.navigationDestination(for: String.self) { value in
+                // Set the navigation value on the destination's environment
+                destination
+                    .environment(node)
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                    .environment(\.navigationValue, value)
+            }
+        } else {
+            content
         }
     }
 }
@@ -116,15 +120,19 @@ private struct NavigationDestinationIsPresentedBody<Content: View>: View {
     let destination: ViewReference
     let content: Content
     
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreNamespace) private var fyreNamespace
     
     var body: some View {
-        content.navigationDestination(isPresented: isPresented.binding(node: node, session: session)) {
-            destination
-                .environment(node)
-                .fyreSessionEnvironment(session, namespace: fyreNamespace)
+        if let node, let session {
+            content.navigationDestination(isPresented: isPresented.binding(node: node, session: session)) {
+                destination
+                    .environment(node)
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
+            }
+        } else {
+            content
         }
     }
 }

@@ -17,18 +17,23 @@ extension BlurModifier: RuntimeViewModifier {
                 throw ModifierParseError.missingRequiredArgument(modifier: "BlurModifier", argument: "radius")
             }
             let opaque: Swift.Bool = syntax.argument(named: "opaque").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? false
-            self = .blur(radius: radius, opaque: opaque)
+            self = .blur(radius: Self.sanitizeRadius(radius), opaque: opaque)
             return
         } catch {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "BlurModifier", errors: errors)
     }
+
+    private static func sanitizeRadius(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? Swift.max(0, value) : 0
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .blur(radius: let radius, opaque: let opaque):
-            _content.blur(radius: radius, opaque: opaque)
+            _content.blur(radius: Self.sanitizeRadius(radius), opaque: opaque)
         }
     }
 }

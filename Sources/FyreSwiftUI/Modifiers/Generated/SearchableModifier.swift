@@ -76,15 +76,19 @@ private struct SearchableModifierBody<Content: View>: View {
     let prompt: String?
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        let textBinding = text.binding(node: node, session: session)
-        if let prompt {
-            content.searchable(text: textBinding, placement: placement, prompt: prompt)
+        if let node, let session {
+            let textBinding = text.binding(node: node, session: session)
+            if let prompt {
+                content.searchable(text: textBinding, placement: placement, prompt: prompt)
+            } else {
+                content.searchable(text: textBinding, placement: placement)
+            }
         } else {
-            content.searchable(text: textBinding, placement: placement)
+            content
         }
     }
 }
@@ -105,10 +109,14 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
     let tokenTemplate: ViewReference
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
-    private func parseTokensBinding(_ binding: NodeBinding<String>) -> Binding<[SearchToken]> {
+    private func parseTokensBinding(
+        _ binding: NodeBinding<String>,
+        node: FyreNode,
+        session: FyreTabSession
+    ) -> Binding<[SearchToken]> {
         let _ = node.attributes[binding.attributeName]
         return Binding(
             get: {
@@ -136,51 +144,55 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
     }
 
     var body: some View {
-        let textBinding = text.binding(node: node, session: session)
-        let tokensBinding = parseTokensBinding(tokens)
+        if let node, let session {
+            let textBinding = text.binding(node: node, session: session)
+            let tokensBinding = parseTokensBinding(tokens, node: node, session: session)
 
-        if let suggestedTokens {
-            let suggestedBinding = parseTokensBinding(suggestedTokens)
+            if let suggestedTokens {
+                let suggestedBinding = parseTokensBinding(suggestedTokens, node: node, session: session)
 
-            if let prompt {
-                content.searchable(
-                    text: textBinding,
-                    tokens: tokensBinding,
-                    suggestedTokens: suggestedBinding,
-                    placement: placement,
-                    prompt: prompt
-                ) { token in
-                    SwiftUI.Text(token.label)
+                if let prompt {
+                    content.searchable(
+                        text: textBinding,
+                        tokens: tokensBinding,
+                        suggestedTokens: suggestedBinding,
+                        placement: placement,
+                        prompt: prompt
+                    ) { token in
+                        SwiftUI.Text(token.label)
+                    }
+                } else {
+                    content.searchable(
+                        text: textBinding,
+                        tokens: tokensBinding,
+                        suggestedTokens: suggestedBinding,
+                        placement: placement
+                    ) { token in
+                        SwiftUI.Text(token.label)
+                    }
                 }
             } else {
-                content.searchable(
-                    text: textBinding,
-                    tokens: tokensBinding,
-                    suggestedTokens: suggestedBinding,
-                    placement: placement
-                ) { token in
-                    SwiftUI.Text(token.label)
+                if let prompt {
+                    content.searchable(
+                        text: textBinding,
+                        tokens: tokensBinding,
+                        placement: placement,
+                        prompt: prompt
+                    ) { token in
+                        SwiftUI.Text(token.label)
+                    }
+                } else {
+                    content.searchable(
+                        text: textBinding,
+                        tokens: tokensBinding,
+                        placement: placement
+                    ) { token in
+                        SwiftUI.Text(token.label)
+                    }
                 }
             }
         } else {
-            if let prompt {
-                content.searchable(
-                    text: textBinding,
-                    tokens: tokensBinding,
-                    placement: placement,
-                    prompt: prompt
-                ) { token in
-                    SwiftUI.Text(token.label)
-                }
-            } else {
-                content.searchable(
-                    text: textBinding,
-                    tokens: tokensBinding,
-                    placement: placement
-                ) { token in
-                    SwiftUI.Text(token.label)
-                }
-            }
+            content
         }
     }
 }

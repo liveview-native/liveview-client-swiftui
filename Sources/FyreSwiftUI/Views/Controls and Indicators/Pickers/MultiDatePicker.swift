@@ -15,7 +15,7 @@ import FyreBridge
 struct MultiDatePicker: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var selectedDateStrings: [String] {
         if case let .multiDate(iso8601Values) = node.controlState {
@@ -45,27 +45,45 @@ struct MultiDatePicker: View {
                 let formatted = newValue
                     .compactMap(FyreDateParsing.formatCalendarDate)
                     .sorted()
-                session.editControl(node.id, state: .multiDate(iso8601Values: formatted))
+                session?.editControl(node.id, state: .multiDate(iso8601Values: formatted))
             }
         )
     }
 
     private var start: Date? {
         let raw = node.attributeValue(for: "start") ?? node.attributeValue(for: "min")
-        return raw.flatMap(FyreDateParsing.parseCalendarDate)
+        guard let date = raw.flatMap(FyreDateParsing.parseCalendarDate),
+              date.timeIntervalSinceReferenceDate.isFinite else {
+            return nil
+        }
+        return date
     }
 
     private var end: Date? {
         let raw = node.attributeValue(for: "end") ?? node.attributeValue(for: "max")
-        return raw.flatMap(FyreDateParsing.parseCalendarDate)
+        guard let date = raw.flatMap(FyreDateParsing.parseCalendarDate),
+              date.timeIntervalSinceReferenceDate.isFinite else {
+            return nil
+        }
+        return date
     }
 
     var body: some View {
         #if os(iOS)
         SwiftUI.Group {
-            if let start, let end, start < end {
-                SwiftUI.MultiDatePicker(selection: selection, in: start..<end) {
-                    node.childrenViews()
+            if let start, let end {
+                if start < end {
+                    SwiftUI.MultiDatePicker(selection: selection, in: start..<end) {
+                        node.childrenViews()
+                    }
+                } else if end < start {
+                    SwiftUI.MultiDatePicker(selection: selection, in: end..<start) {
+                        node.childrenViews()
+                    }
+                } else {
+                    SwiftUI.MultiDatePicker(selection: selection) {
+                        node.childrenViews()
+                    }
                 }
             } else if let start {
                 SwiftUI.MultiDatePicker(selection: selection, in: start...) {

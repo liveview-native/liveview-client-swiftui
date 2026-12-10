@@ -32,11 +32,12 @@ private struct OnHoverModifierBody<Content: View>: View {
     let eventName: String?
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.onHover { isHovering in
+            guard let node, let session else { return }
             session.setHover(node.id, isHovering: isHovering)
             if let eventName {
                 session.dispatchCustomEvent(

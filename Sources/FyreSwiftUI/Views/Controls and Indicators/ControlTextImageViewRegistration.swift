@@ -39,8 +39,21 @@ enum FyreNumberParsing {
     static func parseDouble(_ raw: String?) -> Double? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return Double(trimmed)
+        guard !trimmed.isEmpty,
+              let value = Double(trimmed),
+              value.isFinite else {
+            return nil
+        }
+        return value
+    }
+
+    static func parseFiniteCGFloat(_ raw: String?) -> CGFloat? {
+        parseDouble(raw).map { CGFloat($0) }
+    }
+
+    static func parseNonNegativeCGFloat(_ raw: String?) -> CGFloat? {
+        guard let value = parseDouble(raw), value >= 0 else { return nil }
+        return CGFloat(value)
     }
 }
 
@@ -301,24 +314,27 @@ enum FyreCSSColor {
 
     private static func parseChannel(_ token: String) -> CGFloat? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast().trimmingCharacters(in: .whitespaces)) else { return nil }
+            guard let pct = Double(token.dropLast().trimmingCharacters(in: .whitespaces)),
+                  pct.isFinite else { return nil }
             return clamp(CGFloat(pct / 100.0))
         }
-        guard let num = Double(token) else { return nil }
+        guard let num = Double(token), num.isFinite else { return nil }
         return clamp(CGFloat(num / 255.0))
     }
 
     private static func parseAlpha(_ token: String) -> CGFloat? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast().trimmingCharacters(in: .whitespaces)) else { return nil }
+            guard let pct = Double(token.dropLast().trimmingCharacters(in: .whitespaces)),
+                  pct.isFinite else { return nil }
             return clamp(CGFloat(pct / 100.0))
         }
-        guard let num = Double(token) else { return nil }
+        guard let num = Double(token), num.isFinite else { return nil }
         return clamp(CGFloat(num))
     }
 
     private static func clamp(_ value: CGFloat) -> CGFloat {
-        min(max(value, 0.0), 1.0)
+        guard value.isFinite else { return 0.0 }
+        return min(max(value, 0.0), 1.0)
     }
 
     private static let namedColors: [String: (CGFloat, CGFloat, CGFloat, CGFloat)] = [

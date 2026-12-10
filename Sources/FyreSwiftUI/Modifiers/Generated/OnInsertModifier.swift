@@ -30,33 +30,40 @@ extension OnInsertModifier: RuntimeViewModifier {
         case .onInsert(let typeIdentifiers, let perform):
             OnInsertModifierBody(
                 typeIdentifiers: typeIdentifiers,
-                eventName: perform
+                eventName: perform,
+                content: _content
             )
         }
     }
 }
 
 /// Helper view that creates a `ForEach` with `onInsert` support.
-private struct OnInsertModifierBody: View {
+private struct OnInsertModifierBody<Content: View>: View {
     let typeIdentifiers: [String]
     let eventName: String
+    let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        ForEach(node.nonTemplateChildren()) { child in
-            NodeView(node: child)
-        }
-        .onInsert(of: typeIdentifiers) { index, providers in
-            session.dispatchCustomEvent(
-                node.id,
-                name: eventName,
-                detail: [
-                    "index": index,
-                    "providerCount": providers.count
-                ]
-            )
+        if let node {
+            ForEach(node.nonTemplateChildren()) { child in
+                NodeView(node: child)
+            }
+            .onInsert(of: typeIdentifiers) { index, providers in
+                guard let session else { return }
+                session.dispatchCustomEvent(
+                    node.id,
+                    name: eventName,
+                    detail: [
+                        "index": index,
+                        "providerCount": providers.count
+                    ]
+                )
+            }
+        } else {
+            content
         }
     }
 }

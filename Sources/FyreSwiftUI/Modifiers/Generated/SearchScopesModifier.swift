@@ -81,27 +81,31 @@ private struct SearchScopesModifierBody: View {
     let modifier: SearchScopesModifier
     let content: SearchScopesModifier.Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        switch modifier {
-        case .searchScopes(let selection, let scopes):
-            if #available(iOS 16.0, macOS 13.0, tvOS 16.4, *) {
-                content.searchScopes(selection.binding(node: node, session: session)) {
-                    scopes
+        if let node, let session {
+            switch modifier {
+            case .searchScopes(let selection, let scopes):
+                if #available(iOS 16.0, macOS 13.0, tvOS 16.4, *) {
+                    content.searchScopes(selection.binding(node: node, session: session)) {
+                        scopes
+                    }
+                } else {
+                    content
                 }
-            } else {
-                content
-            }
-        case .searchScopesWithActivation(let selection, let activation, let scopes):
-            if #available(iOS 16.4, macOS 13.3, tvOS 16.4, *) {
-                content.searchScopes(selection.binding(node: node, session: session), activation: activation) {
-                    scopes
+            case .searchScopesWithActivation(let selection, let activation, let scopes):
+                if #available(iOS 16.4, macOS 13.3, tvOS 16.4, *) {
+                    content.searchScopes(selection.binding(node: node, session: session), activation: activation) {
+                        scopes
+                    }
+                } else {
+                    content
                 }
-            } else {
-                content
             }
+        } else {
+            content
         }
     }
 }

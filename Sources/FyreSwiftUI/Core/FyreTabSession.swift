@@ -334,6 +334,19 @@ public final class FyreTabSession: Identifiable {
         debugDiagnostics.removeAll()
     }
 
+    /// Clears ``lastNavigationError`` (for example, when the user dismisses an inline error banner).
+    public func clearNavigationError() {
+        lastNavigationError = nil
+    }
+
+    /// Schedules ``recordDiagnostic(_:category:)`` asynchronously on the main actor so
+    /// callers inside a SwiftUI `View.body` never mutate `@Observable` state during a view update.
+    public func scheduleDiagnostic(_ message: String, category: String = "resiliency") {
+        Task { @MainActor [weak self] in
+            self?.recordDiagnostic(message, category: category)
+        }
+    }
+
     // MARK: - Private Helpers
 
     private func dispatchInput(_ event: FyreInputEvent) {

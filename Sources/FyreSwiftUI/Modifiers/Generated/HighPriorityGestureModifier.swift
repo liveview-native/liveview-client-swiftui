@@ -65,11 +65,11 @@ private struct HighPriorityGestureModifierBody<Content: View>: View {
     let isEnabled: Bool
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
-        if isEnabled {
+        if isEnabled, let node, let session {
             content.highPriorityGesture(
                 gesture.makeGesture(node: node, session: session),
                 including: including

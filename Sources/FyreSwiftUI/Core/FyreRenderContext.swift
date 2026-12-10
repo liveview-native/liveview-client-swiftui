@@ -1,0 +1,147 @@
+import Foundation
+import os
+import SwiftUI
+import FyreBridge
+
+/// Unified, non-trapping SwiftUI environment context for Fyre views and modifiers.
+///
+/// Unlike `@Environment(FyreTabSession.self)` (which traps with a fatal error if a view
+/// is ever rendered outside a `FyreView` presentation hierarchy), `@Environment(\.fyreContext)`
+/// always resolves to a valid value and safely degrades to `.detached` when absent.
+public struct FyreRenderContext: @unchecked Sendable {
+    private static let logger = Logger(subsystem: "FyreSwiftUI", category: "Resiliency")
+
+    /// The active tab session, if attached.
+    public let session: FyreTabSession?
+
+    /// The active engine, if attached.
+    public let engine: FyreEngine?
+
+    /// The active modifier parser, if attached.
+    public let modifierParser: ModifierParser?
+
+    /// The nearest enclosing `FyreNode`, if attached.
+    public let node: FyreNode?
+
+    /// The active matched-geometry namespace, if attached.
+    public let namespace: Namespace.ID?
+
+    /// Safe fallback context when a view or modifier is rendered outside a live `FyreView`.
+    public static let detached = FyreRenderContext()
+
+    private init() {
+        self.session = nil
+        self.engine = nil
+        self.modifierParser = nil
+        self.node = nil
+        self.namespace = nil
+    }
+
+    @MainActor
+    public init(
+        session: FyreTabSession?,
+        engine: FyreEngine? = nil,
+        modifierParser: ModifierParser? = nil,
+        node: FyreNode? = nil,
+        namespace: Namespace.ID? = nil
+    ) {
+        self.session = session
+        self.engine = engine ?? session?.engine
+        self.modifierParser = modifierParser ?? (engine ?? session?.engine)?.modifierParser
+        self.node = node
+        self.namespace = namespace
+    }
+
+    /// Returns a copy of this context bound to `node`.
+    @MainActor
+    public func withNode(_ node: FyreNode) -> FyreRenderContext {
+        FyreRenderContext(
+            session: session,
+            engine: engine,
+            modifierParser: modifierParser,
+            node: node,
+            namespace: namespace
+        )
+    }
+
+    /// Whether this context is connected to a live `FyreTabSession`.
+    public var isAttached: Bool {
+        session != nil
+    }
+
+    // MARK: - Safe Non-Trapping Dispatch Helpers
+
+    @MainActor
+    public func activate(_ nodeID: FyreNodeID) {
+        guard let session else {
+            Self.logger.debug("Ignored activate(\(nodeID)) in detached FyreRenderContext")
+            return
+        }
+        session.activate(nodeID)
+    }
+
+    @MainActor
+    public func editControl(_ nodeID: FyreNodeID, state: FyreControlState) {
+        guard let session else {
+            Self.logger.debug("Ignored editControl(\(nodeID)) in detached FyreRenderContext")
+            return
+        }
+        session.editControl(nodeID, state: state)
+    }
+
+    @MainActor
+    public func setFocus(_ nodeID: FyreNodeID?) {
+        session?.setFocus(nodeID)
+    }
+
+    @MainActor
+    public func setHover(_ nodeID: FyreNodeID, isHovering: Bool) {
+        session?.setHover(nodeID, isHovering: isHovering)
+    }
+
+    @MainActor
+    public func dispatchCustomEvent(_ nodeID: FyreNodeID, name: String, detailJSON: String? = nil) {
+        session?.dispatchCustomEvent(nodeID, name: name, detailJSON: detailJSON)
+    }
+
+    @MainActor
+    public func dispatchCustomEvent(_ nodeID: FyreNodeID, name: String, detail: [String: Any]) {
+        session?.dispatchCustomEvent(nodeID, name: name, detail: detail)
+    }
+
+    @MainActor
+    public func updateBinding(
+        _ nodeID: FyreNodeID,
+        attributeName: String,
+        value: String?,
+        eventName: String,
+        detailJSON: String? = nil
+    ) {
+        session?.updateBinding(
+            nodeID,
+            attributeName: attributeName,
+            value: value,
+            eventName: eventName,
+            detailJSON: detailJSON
+        )
+    }
+
+    @MainActor
+    public func navigate(to url: URL) {
+        session?.navigate(to: url)
+    }
+
+    @MainActor
+    public func recordDiagnostic(_ message: String, category: String = "resiliency") {
+        if let session {
+            session.recordDiagnostic(message, category: category)
+        } else {
+            Self.logger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// Unified, non-trapping Fyre rendering context (defaults to ``FyreRenderContext/detached``).
+    @Entry public var fyreContext: FyreRenderContext = .detached
+}

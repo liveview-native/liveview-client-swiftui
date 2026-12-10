@@ -32,14 +32,15 @@ extension AccessibilityZoomActionModifier: RuntimeViewModifier {
 }
 
 private struct AccessibilityZoomActionBody<Content: View>: View {
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     let content: Content
     let eventName: String
 
     var body: some View {
         content.accessibilityZoomAction { action in
+            guard let node, let session else { return }
             let directionValue: String
             switch action.direction {
             case .zoomIn:

@@ -13,7 +13,7 @@ import FyreBridge
 struct Button: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private var role: ButtonRole? {
         node.attributeValue(for: "role", strategy: .buttonRole)
@@ -21,7 +21,7 @@ struct Button: View {
 
     var body: some View {
         SwiftUI.Button(role: role) {
-            session.activate(node.id)
+            session?.activate(node.id)
         } label: {
             node.childrenViews()
         }

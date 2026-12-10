@@ -18,7 +18,7 @@ import FyreBridge
 struct TextField: View {
     let node: FyreNode
 
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @FocusState private var isFocused: Bool
 
     private var currentText: String {
@@ -54,12 +54,13 @@ struct TextField: View {
         field
             .focused($isFocused)
             .onAppear {
-                let shouldFocus = session.store.focusedNodeID == node.id
+                let shouldFocus = session?.store.focusedNodeID == node.id
                 if isFocused != shouldFocus {
                     isFocused = shouldFocus
                 }
             }
             .onChange(of: isFocused) { _, focused in
+                guard let session else { return }
                 if focused {
                     if session.store.focusedNodeID != node.id {
                         session.setFocus(node.id)
@@ -68,7 +69,7 @@ struct TextField: View {
                     session.setFocus(nil)
                 }
             }
-            .onChange(of: session.store.focusedNodeID) { _, focusedNodeID in
+            .onChange(of: session?.store.focusedNodeID) { _, focusedNodeID in
                 let shouldFocus = focusedNodeID == node.id
                 if isFocused != shouldFocus {
                     isFocused = shouldFocus
@@ -176,7 +177,7 @@ struct TextField: View {
             },
             set: { newValue in
                 let formatted = newValue.map(format.format) ?? ""
-                session.editControl(node.id, state: .text(value: formatted))
+                session?.editControl(node.id, state: .text(value: formatted))
             }
         )
     }
@@ -185,7 +186,7 @@ struct TextField: View {
         Binding(
             get: { currentText },
             set: { newValue in
-                session.editControl(node.id, state: .text(value: newValue))
+                session?.editControl(node.id, state: .text(value: newValue))
             }
         )
     }

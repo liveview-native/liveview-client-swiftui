@@ -16,18 +16,24 @@ extension OpacityModifier: RuntimeViewModifier {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ Swift.Double(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "OpacityModifier", argument: "opacity")
             }
-            self = .opacity(value0)
+            self = .opacity(Self.sanitizeOpacity(value0))
             return
         } catch {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "OpacityModifier", errors: errors)
     }
+
+    private static func sanitizeOpacity(_ value: Swift.Double) -> Swift.Double {
+        guard !value.isNaN else { return 1 }
+        return Swift.min(1, Swift.max(0, value))
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .opacity(let value0):
-            _content.opacity(value0)
+            _content.opacity(Self.sanitizeOpacity(value0))
         }
     }
 }

@@ -291,6 +291,21 @@ public struct ParsedModifierCollection: @unchecked Sendable {
         self.modifiers = modifiers
     }
 
+    /// Names of parsed modifiers that failed to resolve in any modifier domain.
+    public var unresolvedModifierNames: [String] {
+        modifiers.compactMap { modifier in
+            guard !modifier.name.isEmpty,
+                  modifier.textModifier == nil,
+                  modifier.imageModifier == nil,
+                  modifier.shapeModifier == nil,
+                  modifier.viewModifier == nil
+            else {
+                return nil
+            }
+            return modifier.name
+        }
+    }
+
     /// All modifiers that have `RuntimeViewModifier` conformance.
     /// Used for generic views where all modifiers are applied as `ViewModifier`s.
     @MainActor

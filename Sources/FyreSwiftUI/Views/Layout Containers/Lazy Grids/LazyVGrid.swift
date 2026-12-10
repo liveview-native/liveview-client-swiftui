@@ -18,7 +18,7 @@ struct LazyVGrid: View {
     }
 
     private var spacing: CGFloat? {
-        node.attributeValue(for: "spacing").flatMap(Double.init).map { CGFloat($0) }
+        FyreNumberParsing.parseFiniteCGFloat(node.attributeValue(for: "spacing"))
     }
 
     private var pinnedViews: PinnedScrollableViews {

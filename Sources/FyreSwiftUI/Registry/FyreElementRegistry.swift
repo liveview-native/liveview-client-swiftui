@@ -11,13 +11,14 @@ public final class FyreElementRegistry {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "Registry")
 
     public typealias ViewBuilderClosure = @MainActor (FyreNode) -> AnyView
+    public typealias ThrowingViewBuilderClosure = @MainActor (FyreNode) throws -> AnyView
     public typealias ViewModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeViewModifier
     public typealias TextModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeTextModifier
     public typealias ImageModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeImageModifier
     public typealias ShapeModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeShapeModifier
     public typealias NativeFunctionHandler = @MainActor (FyreTabSession, FyreNode, String?) async -> String?
 
-    private var viewBuilders: [String: ViewBuilderClosure] = [:]
+    private var viewBuilders: [String: ThrowingViewBuilderClosure] = [:]
     private var contextSpecificModifierTags: Set<String> = []
     private var viewModifiers: [String: [ViewModifierFactory]] = [:]
     private var textModifiers: [String: [TextModifierFactory]] = [:]
@@ -30,17 +31,42 @@ public final class FyreElementRegistry {
 
     // MARK: - View Registration & Lookup
 
-    /// Registers a view builder closure for an exact case-sensitive tag name.
-    public func registerView(
+    /// Registers a throwing view builder closure for an exact case-sensitive tag name.
+    ///
+    /// Any error thrown during view construction is caught centrally by ``renderView(for:onError:)``
+    /// so malformed markup or add-on errors degrade gracefully without crashing the app.
+    public func registerThrowingView(
         _ tagName: String,
         contextSpecificModifiers: Bool = false,
-        builder: @escaping ViewBuilderClosure
+        builder: @escaping ThrowingViewBuilderClosure
     ) {
         viewBuilders[tagName] = builder
         if contextSpecificModifiers {
             contextSpecificModifierTags.insert(tagName)
         } else {
             contextSpecificModifierTags.remove(tagName)
+        }
+    }
+
+    /// Registers a typed throwing SwiftUI view factory for an exact case-sensitive tag name.
+    public func registerThrowingView<V: View>(
+        _ tagName: String,
+        contextSpecificModifiers: Bool = false,
+        _ make: @escaping @MainActor (FyreNode) throws -> V
+    ) {
+        registerThrowingView(tagName, contextSpecificModifiers: contextSpecificModifiers) { node in
+            AnyView(try make(node))
+        }
+    }
+
+    /// Registers a view builder closure for an exact case-sensitive tag name.
+    public func registerView(
+        _ tagName: String,
+        contextSpecificModifiers: Bool = false,
+        builder: @escaping ViewBuilderClosure
+    ) {
+        registerThrowingView(tagName, contextSpecificModifiers: contextSpecificModifiers) { node in
+            builder(node)
         }
     }
 
@@ -55,9 +81,32 @@ public final class FyreElementRegistry {
         }
     }
 
-    /// Renders a registered view for `node` using exact case-sensitive tag lookup.
-    public func renderView(for node: FyreNode) -> AnyView? {
-        viewBuilders[node.tagName]?(node)
+    /// Renders a registered view for `node` using exact case-sensitive tag lookup
+    /// inside a central error boundary.
+    ///
+    /// - Returns: `nil` when `node.tagName` is not registered. When a registered
+    ///   builder throws, logs the failure, invokes `onError`, and falls back to
+    ///   rendering `node.childrenViews()` so sibling views remain interactive.
+    public func renderView(
+        for node: FyreNode,
+        onError: (@MainActor (any Error) -> Void)? = nil
+    ) -> AnyView? {
+        guard let builder = viewBuilders[node.tagName] else {
+            return nil
+        }
+        do {
+            return try builder(node)
+        } catch {
+            Self.logger.error(
+                "View builder for '<\(node.tagName, privacy: .public)>' threw: \(error.localizedDescription, privacy: .public); falling back to children"
+            )
+            onError?(error)
+            return AnyView(
+                SwiftUI.Group {
+                    node.childrenViews()
+                }
+            )
+        }
     }
 
     /// Returns `true` if a view is registered for the exact case-sensitive `tagName`.

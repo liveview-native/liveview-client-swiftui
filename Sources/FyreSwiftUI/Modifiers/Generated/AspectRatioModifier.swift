@@ -37,13 +37,22 @@ extension AspectRatioModifier: RuntimeViewModifier {
         }
         throw ModifierParseError.noMatchingVariant(modifier: "AspectRatioModifier", errors: errors)
     }
+    private static func sanitizeRatio(_ value: CoreFoundation.CGFloat?) -> CoreFoundation.CGFloat? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .aspectRatioWithCoreFoundationCGFloatOptionalSwiftUICoreContentMode(let value0, contentMode: let contentMode):
-            _content.aspectRatio(value0, contentMode: contentMode)
+            _content.aspectRatio(Self.sanitizeRatio(value0), contentMode: contentMode)
         case .aspectRatioWithCoreFoundationCGSizeSwiftUICoreContentMode(let value0, contentMode: let contentMode):
-            _content.aspectRatio(value0, contentMode: contentMode)
+            if value0.width.isFinite, value0.height.isFinite, value0.width > 0, value0.height > 0 {
+                _content.aspectRatio(value0, contentMode: contentMode)
+            } else {
+                _content.aspectRatio(nil, contentMode: contentMode)
+            }
         }
     }
 }

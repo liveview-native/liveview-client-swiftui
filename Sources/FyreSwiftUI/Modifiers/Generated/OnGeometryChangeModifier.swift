@@ -42,8 +42,8 @@ private struct OnGeometryChangeModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         switch property {
@@ -51,6 +51,7 @@ private struct OnGeometryChangeModifierBody<Content: View>: View {
             content.onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { newValue in
+                guard let node, let session else { return }
                 session.dispatchCustomEvent(
                     node.id,
                     name: eventName,
@@ -64,6 +65,7 @@ private struct OnGeometryChangeModifierBody<Content: View>: View {
             content.onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { newValue in
+                guard let node, let session else { return }
                 session.dispatchCustomEvent(
                     node.id,
                     name: eventName,
@@ -79,6 +81,7 @@ private struct OnGeometryChangeModifierBody<Content: View>: View {
             content.onGeometryChange(for: EdgeInsets.self) { proxy in
                 proxy.safeAreaInsets
             } action: { newValue in
+                guard let node, let session else { return }
                 session.dispatchCustomEvent(
                     node.id,
                     name: eventName,

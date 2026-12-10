@@ -38,11 +38,12 @@ private struct DropDestinationModifierBody<Content: View>: View {
     let isTargetedEvent: String?
     let content: Content
 
-    @Environment(FyreNode.self) private var node
-    @Environment(FyreTabSession.self) private var session
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         content.dropDestination(for: String.self) { items, location in
+            guard let node, let session else { return false }
             session.dispatchCustomEvent(
                 node.id,
                 name: actionEvent,
@@ -53,7 +54,7 @@ private struct DropDestinationModifierBody<Content: View>: View {
             )
             return true
         } isTargeted: { targeted in
-            guard let isTargetedEvent else { return }
+            guard let isTargetedEvent, let node, let session else { return }
             session.dispatchCustomEvent(
                 node.id,
                 name: isTargetedEvent,

@@ -21,15 +21,8 @@ import FyreBridge
 struct Gauge: View {
     let node: FyreNode
 
-    private var value: Double {
-        if case let .numeric(val, _, _, _) = node.controlState {
-            return val
-        }
-        return FyreNumberParsing.parseDouble(node.attributeValue(for: "value")) ?? 0.0
-    }
-
-    private var lowerBound: Double {
-        if case let .numeric(_, minVal?, _, _) = node.controlState {
+    private var rawLowerBound: Double {
+        if case let .numeric(_, minVal?, _, _) = node.controlState, minVal.isFinite {
             return minVal
         }
         return FyreNumberParsing.parseDouble(
@@ -37,8 +30,8 @@ struct Gauge: View {
         ) ?? 0.0
     }
 
-    private var upperBound: Double {
-        if case let .numeric(_, _, maxVal?, _) = node.controlState {
+    private var rawUpperBound: Double {
+        if case let .numeric(_, _, maxVal?, _) = node.controlState, maxVal.isFinite {
             return maxVal
         }
         return FyreNumberParsing.parseDouble(
@@ -46,16 +39,41 @@ struct Gauge: View {
         ) ?? 1.0
     }
 
+    private var safeBounds: ClosedRange<Double> {
+        let low = min(rawLowerBound, rawUpperBound)
+        let high = max(rawLowerBound, rawUpperBound)
+        guard low.isFinite, high.isFinite else {
+            return 0.0...1.0
+        }
+        if low < high, (high - low).isFinite {
+            return low...high
+        }
+        let widenedHigh = low + 1.0
+        if widenedHigh.isFinite, widenedHigh > low, (widenedHigh - low).isFinite {
+            return low...widenedHigh
+        }
+        return 0.0...1.0
+    }
+
+    private var value: Double {
+        let bounds = safeBounds
+        if case let .numeric(val, _, _, _) = node.controlState, val.isFinite {
+            return val
+        }
+        return FyreNumberParsing.parseDouble(node.attributeValue(for: "value")) ?? bounds.lowerBound
+    }
+
     var body: some View {
         #if !os(tvOS)
-        let bounds = min(lowerBound, upperBound)...max(lowerBound, upperBound)
+        let bounds = safeBounds
+        let safeValue = value.isFinite ? value : bounds.lowerBound
         SwiftUI.Group {
             if node.hasTemplate("currentValueLabel") ||
                 node.hasTemplate("minimumValueLabel") ||
                 node.hasTemplate("maximumValueLabel")
             {
                 SwiftUI.Gauge(
-                    value: value,
+                    value: safeValue,
                     in: bounds
                 ) {
                     node.childrenViews(in: "label", default: true)
@@ -68,7 +86,7 @@ struct Gauge: View {
                 }
             } else {
                 SwiftUI.Gauge(
-                    value: value,
+                    value: safeValue,
                     in: bounds
                 ) {
                     node.childrenViews(in: "label", default: true)
