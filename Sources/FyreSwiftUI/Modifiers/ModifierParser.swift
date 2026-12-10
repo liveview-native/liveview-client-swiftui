@@ -91,7 +91,7 @@ public final class ModifierParser {
                 .base?
                 .as(FunctionCallExprSyntax.self)
             {
-                visit(parentModifier)
+                _ = visit(parentModifier)
             }
             functionCalls.append(node)
             return .skipChildren
@@ -198,12 +198,8 @@ public struct ModifierCollection: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        if let first = modifiers.first {
-            content
-                .modifier(first)
-                .modifier(ModifierCollection(modifiers: Array(modifiers.dropFirst())))
-        } else {
-            content
+        modifiers.reduce(AnyView(content)) { view, modifier in
+            AnyView(view.modifier(modifier))
         }
     }
 }
@@ -297,6 +293,7 @@ public struct ParsedModifierCollection: @unchecked Sendable {
 
     /// All modifiers that have `RuntimeViewModifier` conformance.
     /// Used for generic views where all modifiers are applied as `ViewModifier`s.
+    @MainActor
     public var allAsViewModifiers: ModifierCollection {
         ModifierCollection(modifiers: modifiers.compactMap(\.viewModifier))
     }

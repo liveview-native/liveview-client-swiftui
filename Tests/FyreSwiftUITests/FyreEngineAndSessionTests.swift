@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import FyreBridge
@@ -980,5 +981,39 @@ struct FyreEngineAndSessionTests {
 
         await engine.shutdown()
         return refs
+    }
+
+    @Test("SwiftUI ImageRenderer lays out styled VML screens (Form, ScrollView, chained modifiers) without _viewListCount recursion crash")
+    func swiftUIRendererLaysOutStyledVMLWithoutStackOverflow() async throws {
+        let host = LocalVMLMockHost()
+        let styledVML = """
+        <VStack spacing="16" style="padding(24).frame(maxWidth: 480).background(.background, in: .rect(cornerRadius: 12, style: .continuous))">
+            <Text style="font(.title).bold().monospacedDigit()">42</Text>
+            <Form style="formStyle(.grouped)">
+                <Section>
+                    <Text template="header">Settings</Text>
+                    <Button style="buttonStyle(.borderedProminent).controlSize(.large)">
+                        <Text>Increment</Text>
+                    </Button>
+                    <Toggle isOn="true"><Text>Enabled</Text></Toggle>
+                </Section>
+            </Form>
+        </VStack>
+        """
+        host.registerRoute("/render-test", vml: styledVML)
+
+        let engine = FyreEngine(host: host, registry: .standard())
+        let url = try #require(URL(string: "https://fyre.local/render-test"))
+        let session = try await engine.openTab(url: url)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let renderer = ImageRenderer(
+            content: FyreView(session: session)
+                .frame(width: 600, height: 400)
+        )
+        let cgImage = renderer.cgImage
+        #expect(cgImage != nil)
+
+        await engine.shutdown()
     }
 }
