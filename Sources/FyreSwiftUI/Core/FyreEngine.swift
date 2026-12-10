@@ -486,6 +486,14 @@ public final class FyreEngine {
         }
     }
 
+    /// Flushes persistent storage and cookies to disk in strict FIFO order (e.g. on backgrounding).
+    public func flushStorage() {
+        let host = self.host
+        enqueueHostMaintenance {
+            await host.flushStorage()
+        }
+    }
+
     /// Responds to system memory pressure by clearing modifier and image caches, evicting
     /// all frozen navigation snapshots, shrinking node stores, and notifying the host in strict order.
     public func handleMemoryPressure(_ level: FyreMemoryPressureLevel) {

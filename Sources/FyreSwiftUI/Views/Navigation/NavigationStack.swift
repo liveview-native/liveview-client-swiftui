@@ -439,6 +439,8 @@ struct FyreNavigationModalContentView: View {
     @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
 
+    @AccessibilityFocusState private var modalAccessibilityFocus: FyreNodeID?
+
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
     }
@@ -466,9 +468,11 @@ struct FyreNavigationModalContentView: View {
                             .environment(\.fyreStackAxis, nil)
                         }
                         .fyreSessionEnvironment(activeSession, namespace: resolvedNamespace)
+                        .environment(\.fyreAccessibilityFocus, $modalAccessibilityFocus)
                         .environment(\.fyreInsideCoordinatedNavigationStack, false)
                     } else {
                         NodeView(node: root)
+                            .environment(\.fyreAccessibilityFocus, $modalAccessibilityFocus)
                             .environment(\.fyreStackAxis, nil)
                             .environment(\.fyreInsideCoordinatedNavigationStack, false)
                     }
@@ -483,6 +487,21 @@ struct FyreNavigationModalContentView: View {
         }
         .onAppear {
             activeSession?.noteModalMounted(entryID: entry.id)
+            if isTop, let focusID = activeSession?.store.focusedNodeID {
+                modalAccessibilityFocus = focusID
+            }
+        }
+        .onChange(of: activeSession?.store.focusedNodeID) { _, newFocus in
+            guard isTop, activeSession?.activeDialog == nil else { return }
+            if modalAccessibilityFocus != newFocus {
+                modalAccessibilityFocus = newFocus
+            }
+        }
+        .onChange(of: modalAccessibilityFocus) { _, newFocus in
+            guard isTop, let activeSession, activeSession.activeDialog == nil else { return }
+            if newFocus != activeSession.pendingFocusNodeID && newFocus != activeSession.store.focusedNodeID {
+                activeSession.setFocus(newFocus)
+            }
         }
         .onDisappear {
             activeSession?.noteModalUnmounted(entryID: entry.id)

@@ -168,6 +168,7 @@ public struct NodeView: View {
 
     @ViewBuilder
     private var trackedElementView: some View {
+        let isStructural = Self.structuralContainerTags.contains(node.tagName)
         if let registry = activeEngine?.registry {
             let styleAndZOrder = resolveElementStyleAndZOrder(registry: registry)
             let content = resolvedElementView(
@@ -175,7 +176,14 @@ public struct NodeView: View {
                 modifierCollection: styleAndZOrder.modifierCollection,
                 zOrderBase: styleAndZOrder.zOrderBase
             )
-            if isFrozenSnapshot || Self.structuralContainerTags.contains(node.tagName) {
+            .modifier(
+                FyreAccessibilityBridgeModifier(
+                    node: node,
+                    isFrozenSnapshot: isFrozenSnapshot,
+                    isStructuralContainer: isStructural
+                )
+            )
+            if isFrozenSnapshot || isStructural {
                 content
             } else {
                 content
@@ -190,7 +198,14 @@ public struct NodeView: View {
             }
         } else {
             let content = unknownElementFallback(boundContext: nodeContext)
-            if isFrozenSnapshot || Self.structuralContainerTags.contains(node.tagName) {
+                .modifier(
+                    FyreAccessibilityBridgeModifier(
+                        node: node,
+                        isFrozenSnapshot: isFrozenSnapshot,
+                        isStructuralContainer: isStructural
+                    )
+                )
+            if isFrozenSnapshot || isStructural {
                 content
             } else {
                 content

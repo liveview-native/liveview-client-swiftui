@@ -144,6 +144,15 @@ public final class FyreTabSession: Identifiable {
     private var lastSentViewport: FyreViewportMetrics?
 
     @ObservationIgnored
+    private var cssEnvUpdatePending: Bool = false
+
+    @ObservationIgnored
+    private var latestPendingCSSEnv: FyreCSSEnv?
+
+    @ObservationIgnored
+    private var lastSentCSSEnv: FyreCSSEnv?
+
+    @ObservationIgnored
     private var lastHoverStateByNode: [FyreNodeID: Bool] = [:]
 
     @ObservationIgnored
@@ -254,6 +263,9 @@ public final class FyreTabSession: Identifiable {
         viewportUpdatePending = false
         latestPendingViewport = nil
         lastSentViewport = nil
+        cssEnvUpdatePending = false
+        latestPendingCSSEnv = nil
+        lastSentCSSEnv = nil
         lastHoverStateByNode.removeAll(keepingCapacity: false)
         if pendingFocusNodeID != nil {
             pendingFocusNodeID = nil
@@ -894,12 +906,29 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
-    /// Reports CSS environment variables (safe areas, keyboard inset, dynamic type scale).
+    /// Reports CSS environment variables (safe areas, keyboard inset, dynamic type scale),
+    /// coalescing and deduplicating rapid changes on the next main-actor turn.
     public func setCSSEnv(_ env: FyreCSSEnv) {
-        let host = engine.host
-        let tabID = id
-        enqueueOutbound {
-            await host.setCSSEnv(tabID: tabID, env: env)
+        guard !isInvalidated else { return }
+        latestPendingCSSEnv = env
+        guard !cssEnvUpdatePending else { return }
+        cssEnvUpdatePending = true
+
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !self.isInvalidated else { return }
+            self.cssEnvUpdatePending = false
+            guard let latest = self.latestPendingCSSEnv else { return }
+            self.latestPendingCSSEnv = nil
+            if self.lastSentCSSEnv == latest {
+                return
+            }
+            self.lastSentCSSEnv = latest
+            let host = self.engine.host
+            let tabID = self.id
+            self.enqueueOutbound {
+                await host.setCSSEnv(tabID: tabID, env: latest)
+            }
         }
     }
 

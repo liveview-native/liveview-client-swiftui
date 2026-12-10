@@ -4,6 +4,9 @@ import os
 import SwiftUI
 import Synchronization
 import FyreBridge
+#if os(iOS)
+import UIKit
+#endif
 
 /// Reports the layout frame (in global hosting coordinates) of the startup Retry button
 /// when `FyreView` is presenting its startup error fallback.
@@ -81,13 +84,17 @@ public struct FyreView: View {
     @State private var lastAppliedInitialURL: URL?
     @State private var hasAppliedInitialURL: Bool = false
     @State private var lastViewportSize: CGSize = .zero
+    @State private var lastSafeAreaInsets: EdgeInsets = EdgeInsets()
+    @State private var keyboardInsetBottom: Double = 0
     @State private var isContentVisible: Bool = false
 
     @Namespace private var fyreNamespace
+    @AccessibilityFocusState private var accessibilityFocusedNodeID: FyreNodeID?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
 
@@ -165,22 +172,80 @@ public struct FyreView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .fyreSessionEnvironment(session, namespace: fyreNamespace)
+        .environment(\.fyreAccessibilityFocus, $accessibilityFocusedNodeID)
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
             lastViewportSize = newSize
             updateViewport(for: session, size: newSize)
         }
+        .onGeometryChange(for: EdgeInsets.self) { proxy in
+            proxy.safeAreaInsets
+        } action: { newInsets in
+            lastSafeAreaInsets = newInsets
+            syncCSSEnv(for: session, safeArea: newInsets)
+        }
         .onChange(of: displayScale) { _, _ in
             if lastViewportSize.width > 0 || lastViewportSize.height > 0 {
                 updateViewport(for: session, size: lastViewportSize)
             }
         }
+        .onChange(of: dynamicTypeSize) { _, _ in
+            syncCSSEnv(for: session, safeArea: lastSafeAreaInsets)
+        }
+        .onChange(of: session.store.focusedNodeID) { _, newFocus in
+            guard session.navigation.activeSheet == nil,
+                  session.navigation.activeFullScreenCover == nil,
+                  session.activeDialog == nil
+            else {
+                return
+            }
+            if accessibilityFocusedNodeID != newFocus {
+                accessibilityFocusedNodeID = newFocus
+            }
+        }
+        .onChange(of: accessibilityFocusedNodeID) { _, newA11yFocus in
+            guard isContentVisible,
+                  session.navigation.activeSheet == nil,
+                  session.navigation.activeFullScreenCover == nil,
+                  session.activeDialog == nil
+            else {
+                return
+            }
+            if newA11yFocus != session.pendingFocusNodeID && newA11yFocus != session.store.focusedNodeID {
+                session.setFocus(newA11yFocus)
+            }
+        }
+        .onChange(of: session.navigation.activeSheet?.id) { _, activeSheetID in
+            if activeSheetID != nil, accessibilityFocusedNodeID != nil {
+                accessibilityFocusedNodeID = nil
+            } else if activeSheetID == nil, accessibilityFocusedNodeID != session.store.focusedNodeID {
+                accessibilityFocusedNodeID = session.store.focusedNodeID
+            }
+        }
+        .onChange(of: session.navigation.activeFullScreenCover?.id) { _, activeCoverID in
+            if activeCoverID != nil, accessibilityFocusedNodeID != nil {
+                accessibilityFocusedNodeID = nil
+            } else if activeCoverID == nil, accessibilityFocusedNodeID != session.store.focusedNodeID {
+                accessibilityFocusedNodeID = session.store.focusedNodeID
+            }
+        }
+        .onChange(of: session.activeDialog?.id) { _, dialogID in
+            if dialogID != nil, accessibilityFocusedNodeID != nil {
+                accessibilityFocusedNodeID = nil
+            } else if dialogID == nil, accessibilityFocusedNodeID != session.store.focusedNodeID {
+                accessibilityFocusedNodeID = session.store.focusedNodeID
+            }
+        }
         .onAppear {
             isContentVisible = true
             syncPreferences()
+            syncCSSEnv(for: session, safeArea: lastSafeAreaInsets)
             session.noteFyreViewMounted(true)
             session.setVisibility(scenePhase == .active)
+            if accessibilityFocusedNodeID != session.store.focusedNodeID {
+                accessibilityFocusedNodeID = session.store.focusedNodeID
+            }
         }
         .onDisappear {
             isContentVisible = false
@@ -198,7 +263,25 @@ public struct FyreView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             session.setVisibility(isContentVisible && newPhase == .active)
+            if newPhase == .background {
+                engine.flushStorage()
+            }
         }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+            let inset = Self.keyboardBottomInset(from: notification)
+            if keyboardInsetBottom != inset {
+                keyboardInsetBottom = inset
+                syncCSSEnv(for: session, safeArea: lastSafeAreaInsets)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            if keyboardInsetBottom != 0 {
+                keyboardInsetBottom = 0
+                syncCSSEnv(for: session, safeArea: lastSafeAreaInsets)
+            }
+        }
+        #endif
         .modifier(
             FyreDialogPresenter(
                 session: session,
@@ -268,10 +351,42 @@ public struct FyreView: View {
             width: max(0, rawWidth),
             height: max(0, rawHeight),
             scaleFactor: safeScale,
-            refreshRateHz: 60
+            refreshRateHz: FyreDisplayMetrics.currentRefreshRateHz()
         )
         session.setViewport(metrics)
     }
+
+    private func syncCSSEnv(for session: FyreTabSession, safeArea: EdgeInsets) {
+        func safeNonNegative(_ value: CGFloat) -> Double {
+            let d = Double(value)
+            return d.isFinite ? max(0, d) : 0
+        }
+        let env = FyreCSSEnv(
+            safeAreaTop: safeNonNegative(safeArea.top),
+            safeAreaBottom: safeNonNegative(safeArea.bottom),
+            safeAreaLeading: safeNonNegative(safeArea.leading),
+            safeAreaTrailing: safeNonNegative(safeArea.trailing),
+            keyboardInsetBottom: max(0, keyboardInsetBottom),
+            preferredTextScale: FyreDynamicTypeScale.scaleFactor(for: dynamicTypeSize)
+        )
+        session.setCSSEnv(env)
+    }
+
+    #if os(iOS)
+    private static func keyboardBottomInset(from notification: Notification) -> Double {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else {
+            return 0
+        }
+        let activeScene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })
+            ?? UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first
+        let screenHeight = activeScene?.screen.bounds.height ?? 0
+        guard screenHeight > 0 else { return 0 }
+        let overlap = Double(screenHeight - endFrame.origin.y)
+        return overlap.isFinite ? max(0, overlap) : 0
+    }
+    #endif
 
     // MARK: - Preferences
 

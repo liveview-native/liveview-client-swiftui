@@ -100,6 +100,10 @@ public final class FyreNode: Identifiable {
             if isDisabledAttribute != nextDisabled {
                 isDisabledAttribute = nextDisabled
             }
+            let nextAccessibilitySpec = FyreAccessibilitySpec.parse(from: attributes)
+            if accessibilitySpec != nextAccessibilitySpec {
+                accessibilitySpec = nextAccessibilitySpec
+            }
         }
     }
 
@@ -117,6 +121,10 @@ public final class FyreNode: Identifiable {
 
     /// Separately tracked boolean evaluation of the `disabled` attribute.
     public private(set) var isDisabledAttribute: Bool
+
+    /// Separately tracked DOM/ARIA accessibility semantics so nodes without ARIA changes
+    /// do not re-invalidate on unrelated attribute mutations.
+    public private(set) var accessibilitySpec: FyreAccessibilitySpec
 
     public var controlState: FyreControlState
     public var interactionStates: FyreInteractionStates
@@ -225,6 +233,7 @@ public final class FyreNode: Identifiable {
         self.explicitID = attributes["id"]
         self.style = attributes["style"]
         self.isDisabledAttribute = attributes["disabled"].map { $0 != "false" } ?? false
+        self.accessibilitySpec = FyreAccessibilitySpec.parse(from: attributes)
         self.controlState = controlState
         self.interactionStates = interactionStates
         self.rawChildren = children
@@ -303,6 +312,39 @@ public final class FyreNode: Identifiable {
 
     func bumpServerControlSyncRevision() {
         serverControlSyncRevision = Self.allocateServerControlSyncRevision()
+    }
+
+    /// Collects readable announcement text for `aria-live` regions (explicit `aria-label`,
+    /// or flattened non-comment descendant text nodes skipping `aria-hidden="true"` subtrees).
+    var liveRegionAnnouncementText: String {
+        if let label = accessibilitySpec.label {
+            return label
+        }
+        var parts: [String] = []
+        var stack: [FyreNode] = [self]
+        while let current = stack.popLast() {
+            switch current.kind {
+            case .text:
+                let trimmed = current.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    parts.append(trimmed)
+                }
+            case .element, .document, .documentFragment:
+                if current !== self, current.accessibilitySpec.hidden == true {
+                    continue
+                }
+                if let label = current.accessibilitySpec.label, current !== self {
+                    parts.append(label)
+                    continue
+                }
+                for child in current.children.reversed() {
+                    stack.append(child)
+                }
+            case .comment, .template, .documentType:
+                break
+            }
+        }
+        return parts.joined(separator: " ")
     }
 
     // MARK: - Exact Case-Sensitive Attribute Helpers
