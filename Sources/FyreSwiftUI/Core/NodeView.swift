@@ -4,6 +4,7 @@ import FyreBridge
 
 extension EnvironmentValues {
     @Entry public var fyreNamespace: Namespace.ID? = nil
+    @Entry public var fyreIsFrozenSnapshot: Bool = false
 }
 
 extension View {
@@ -47,6 +48,7 @@ public struct NodeView: View {
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     /// Non-observable box holding the last reported frame and deduplicated diagnostic
     /// keys so updating them inside `.onGeometryChange` or `body` never triggers a
@@ -106,7 +108,7 @@ public struct NodeView: View {
         case "head", "script", "style":
             EmptyView()
         default:
-            if Self.structuralContainerTags.contains(node.tagName) {
+            if isFrozenSnapshot || Self.structuralContainerTags.contains(node.tagName) {
                 resolvedElementView
             } else {
                 resolvedElementView
@@ -181,30 +183,36 @@ public struct NodeView: View {
     @ViewBuilder
     private var textBody: some View {
         if !node.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            SwiftUI.Text(node.textValue)
-                .environment(node)
-                .environment(\.fyreContext, nodeContext)
-                .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .global)
-                } action: { newFrame in
-                    guard let rect = Self.sanitizedRect(from: newFrame) else { return }
-                    stateBox.lastFrame = rect
-                    activeSession?.geometry.updateNode(
-                        node.id,
-                        frame: rect,
-                        isRendered: true,
-                        renderedText: node.textValue
-                    )
-                    activeSession?.notifyLayoutUpdated()
-                }
-                .onDisappear {
-                    activeSession?.geometry.updateNode(
-                        node.id,
-                        frame: stateBox.lastFrame,
-                        isRendered: false,
-                        renderedText: nil
-                    )
-                }
+            if isFrozenSnapshot {
+                SwiftUI.Text(node.textValue)
+                    .environment(node)
+                    .environment(\.fyreContext, nodeContext)
+            } else {
+                SwiftUI.Text(node.textValue)
+                    .environment(node)
+                    .environment(\.fyreContext, nodeContext)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .global)
+                    } action: { newFrame in
+                        guard let rect = Self.sanitizedRect(from: newFrame) else { return }
+                        stateBox.lastFrame = rect
+                        activeSession?.geometry.updateNode(
+                            node.id,
+                            frame: rect,
+                            isRendered: true,
+                            renderedText: node.textValue
+                        )
+                        activeSession?.notifyLayoutUpdated()
+                    }
+                    .onDisappear {
+                        activeSession?.geometry.updateNode(
+                            node.id,
+                            frame: stateBox.lastFrame,
+                            isRendered: false,
+                            renderedText: nil
+                        )
+                    }
+            }
         }
     }
 

@@ -79,9 +79,15 @@ public struct FyreView: View {
 
     @ViewBuilder
     private func sessionContent(for session: FyreTabSession) -> some View {
-        rootDocumentView(for: session)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .fyreSessionEnvironment(session, namespace: fyreNamespace)
+        FyreSessionModalHost(
+            session: session,
+            navigation: session.navigation,
+            namespace: fyreNamespace
+        ) {
+            rootDocumentView(for: session)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .fyreSessionEnvironment(session, namespace: fyreNamespace)
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { newFrame in
@@ -317,4 +323,88 @@ public struct FyreView: View {
         .shadow(radius: 4)
     }
     #endif
+}
+
+/// Hosts coordinator-driven modal sheets and full-screen covers at the `FyreView`
+/// level (outside any inner `NavigationStack`) so modal presentation works
+/// identically from root, pushed `NavigationStack` destinations, and pages without
+/// a `<NavigationStack>` across macOS and iOS.
+@MainActor
+private struct FyreSessionModalHost<Content: View>: View {
+    let session: FyreTabSession
+    @Bindable var navigation: NavigationCoordinator
+    let namespace: Namespace.ID
+    let content: Content
+
+    init(
+        session: FyreTabSession,
+        navigation: NavigationCoordinator,
+        namespace: Namespace.ID,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.session = session
+        self.navigation = navigation
+        self.namespace = namespace
+        self.content = content()
+    }
+
+    private var rootSheetBinding: Binding<NavigationCoordinator.StackEntry?> {
+        Binding(
+            get: { navigation.path.isEmpty ? navigation.activeSheet : nil },
+            set: { newValue in
+                if navigation.path.isEmpty {
+                    navigation.activeSheet = newValue
+                }
+            }
+        )
+    }
+
+    private var rootCoverBinding: Binding<NavigationCoordinator.StackEntry?> {
+        Binding(
+            get: { navigation.path.isEmpty ? navigation.activeFullScreenCover : nil },
+            set: { newValue in
+                if navigation.path.isEmpty {
+                    navigation.activeFullScreenCover = newValue
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        // Read observable properties synchronously so SwiftUI tracks changes across macOS/iOS.
+        let _ = navigation.path
+        let _ = navigation.activeSheet
+        let _ = navigation.activeFullScreenCover
+
+        #if os(macOS)
+        content
+            .sheet(item: rootSheetBinding) { entry in
+                FyreNavigationModalContentView(
+                    entry: entry,
+                    isTop: navigation.activeFullScreenCover == nil
+                )
+                .fyreSessionEnvironment(session, namespace: namespace)
+            }
+            .background(
+                SwiftUI.Color.clear
+                    .sheet(item: rootCoverBinding) { entry in
+                        FyreNavigationModalContentView(entry: entry, isTop: true)
+                            .fyreSessionEnvironment(session, namespace: namespace)
+                    }
+            )
+        #else
+        content
+            .sheet(item: rootSheetBinding) { entry in
+                FyreNavigationModalContentView(
+                    entry: entry,
+                    isTop: navigation.activeFullScreenCover == nil
+                )
+                .fyreSessionEnvironment(session, namespace: namespace)
+            }
+            .fullScreenCover(item: rootCoverBinding) { entry in
+                FyreNavigationModalContentView(entry: entry, isTop: true)
+                    .fyreSessionEnvironment(session, namespace: namespace)
+            }
+        #endif
+    }
 }

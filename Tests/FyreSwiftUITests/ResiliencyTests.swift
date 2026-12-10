@@ -645,5 +645,215 @@ struct ResiliencyTests {
         window.orderOut(nil)
         await engine.shutdown()
     }
+
+    @Test("Live macOS NSHostingView sheet presentation from Root and Detail #1")
+    func liveMacOSSheetPresentation() async throws {
+        let host = LocalVMLMockHost()
+        let rootVML = """
+        <NavigationStack id="preview-nav" navigationTitle="Navigation &amp; Sheets">
+            <Form style="formStyle(.grouped)">
+                <Section>
+                    <Button id="btn-nav-detail-1" style="buttonStyle(.plain)">
+                        <HStack><Text>Detail Screen #1</Text></HStack>
+                    </Button>
+                    <Button id="btn-nav-sheet" style="buttonStyle(.plain)">
+                        <HStack><Text>Present Native Sheet</Text></HStack>
+                    </Button>
+                </Section>
+            </Form>
+        </NavigationStack>
+        """
+        let detail1VML = """
+        <NavigationStack id="preview-nav" navigationTitle="Detail #1">
+            <ScrollView style='navigationTitle("Detail #1")'>
+                <VStack spacing="20" style="padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)">
+                    <VStack spacing="12" style="padding(28).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                        <Text style="font(.title2).bold()">Detail Screen #1</Text>
+                        <HStack spacing="12" style="padding(.top, 8)">
+                            <Button id="btn-nav-detail-2" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                                <Label systemImage="arrow.right.circle"><Text>Push Detail #2</Text></Label>
+                            </Button>
+                            <Button id="btn-nav-sheet" style="buttonStyle(.bordered).controlSize(.large)">
+                                <Text>Open Sheet</Text>
+                            </Button>
+                        </HStack>
+                    </VStack>
+                </VStack>
+            </ScrollView>
+        </NavigationStack>
+        """
+        let sheetVML = """
+        <NavigationStack id="preview-nav" navigationTitle="Modal Sheet">
+            <VStack spacing="16" style='padding(32).frame(minWidth: 380).navigationTitle("Modal Sheet")'>
+                <Text style="font(.title2).bold()">SHEET_MARKER</Text>
+                <Button id="btn-nav-dismiss-sheet" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                    <Text>Dismiss</Text>
+                </Button>
+            </VStack>
+        </NavigationStack>
+        """
+
+        let rootURL = try #require(URL(string: "https://fyre.local/navigation"))
+        let detail1URL = try #require(URL(string: "https://fyre.local/detail/1"))
+        let sheetURL = try #require(URL(string: "https://fyre.local/navigation/sheet"))
+
+        host.registerRoute("/navigation", vml: rootVML)
+        let engine = FyreEngine(host: host, registry: .standard())
+
+        let activatedIDs = Mutex<[String]>([])
+        host.onInput { localHost, tabID, event in
+            guard case .activate(let nodeID) = event,
+                  let root = localHost.currentRoot(for: tabID)
+            else { return }
+            func find(_ id: FyreNodeID, in n: FyreSubtreeNode) -> FyreSubtreeNode? {
+                if n.id == id { return n }
+                for c in n.children { if let m = find(id, in: c) { return m } }
+                return nil
+            }
+            guard let el = find(nodeID, in: root), let elID = el.attributes["id"] else { return }
+            activatedIDs.withLock { $0.append(elID) }
+            switch elID {
+            case "btn-nav-detail-1":
+                _ = localHost.loadVML(detail1VML, into: tabID, url: detail1URL, presentationHint: .push)
+            case "btn-nav-sheet":
+                _ = localHost.loadVML(sheetVML, into: tabID, url: sheetURL, presentationHint: .sheet)
+            case "btn-nav-dismiss-sheet":
+                Task { await localHost.goBack(tabID: tabID) }
+            default:
+                break
+            }
+        }
+
+        let session = try await engine.openTab(url: rootURL)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+
+        func spinRunLoopOnce() {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.015))
+        }
+        func pumpUI(_ ticks: Int = 20) async {
+            for _ in 0..<ticks {
+                spinRunLoopOnce()
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }
+        func findLiveElementID(_ elementID: String) -> FyreNodeID? {
+            guard let root = session.store.root else { return nil }
+            func walk(_ n: FyreNode) -> FyreNodeID? {
+                if n.kind == .element && n.attributeValue(for: "id") == elementID { return n.id }
+                for c in n.children { if let m = walk(c) { return m } }
+                return nil
+            }
+            return walk(root)
+        }
+        func liveRenderedTexts() -> [String] {
+            guard let root = session.store.root else { return [] }
+            var result: [String] = []
+            func walk(_ n: FyreNode) {
+                if n.tagName == "Text", session.geometry.isRendered(n.id) {
+                    result.append(n.textContent)
+                }
+                for c in n.children { walk(c) }
+            }
+            walk(root)
+            return result
+        }
+
+        struct Shell: View {
+            let session: FyreTabSession
+            @State var showInspector = false
+            var body: some View {
+                SwiftUI.NavigationSplitView {
+                    SwiftUI.List { SwiftUI.Text("Nav") }.listStyle(.sidebar)
+                } detail: {
+                    SwiftUI.VStack(spacing: 0) {
+                        FyreView(session: session).id(session.id)
+                        SwiftUI.Divider()
+                        SwiftUI.Text("Status: \(session.navigation.path.count)")
+                    }
+                    .navigationTitle("Nav")
+                    .navigationSubtitle(session.navigation.path.last?.url.path ?? "/navigation")
+                }
+                .inspector(isPresented: $showInspector) { SwiftUI.Text("Inspector") }
+            }
+        }
+
+        let hosting = NSHostingView(
+            rootView: Shell(session: session)
+                .environment(engine)
+                .environment(engine.modifierParser)
+                .frame(width: 1120, height: 760)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 1120, height: 760),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        window.displayIfNeeded()
+        await pumpUI(20)
+
+        // 1. Push Detail #1 FIRST and click "Open Sheet" with a REAL mouse click!
+        let d1Btn = try #require(findLiveElementID("btn-nav-detail-1"))
+        session.activate(d1Btn)
+        await pumpUI(25)
+        #expect(session.navigation.path.count == 1)
+        #expect(liveRenderedTexts().contains("Detail Screen #1"))
+
+        let d1SheetBtn = try #require(findLiveElementID("btn-nav-sheet"))
+        let d1SheetBox = try #require(session.geometry.layoutBox(for: d1SheetBtn))
+        let winH = window.contentView?.bounds.height ?? 760
+        let titlebarH = window.frame.height - window.contentLayoutRect.height
+        let clickPt = NSPoint(
+            x: d1SheetBox.x + d1SheetBox.width / 2.0,
+            y: winH - (d1SheetBox.y + d1SheetBox.height / 2.0) + titlebarH
+        )
+        if let down = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: clickPt, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1.0
+        ), let up = NSEvent.mouseEvent(
+            with: .leftMouseUp, location: clickPt, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 2, clickCount: 1, pressure: 0.0
+        ) {
+            window.sendEvent(down)
+            window.sendEvent(up)
+        }
+        await pumpUI(30)
+
+        #expect(session.navigation.activeSheet != nil)
+        #expect(window.sheets.count == 1)
+        #expect(liveRenderedTexts().contains("SHEET_MARKER"))
+
+        // 2. Dismiss sheet from Detail #1 -> Detail #1 returns live and interactive!
+        let dismissID = try #require(findLiveElementID("btn-nav-dismiss-sheet"))
+        session.activate(dismissID)
+        await pumpUI(30)
+        #expect(session.navigation.activeSheet == nil)
+        #expect(window.sheets.count == 0)
+        #expect(session.navigation.path.count == 1)
+        #expect(liveRenderedTexts().contains("Detail Screen #1"))
+
+        // 3. Pop back to Root and open Sheet from Root -> also opens cleanly!
+        _ = host.loadVML(rootVML, into: session.id, url: rootURL, presentationHint: .popToRoot)
+        await pumpUI(25)
+        #expect(session.navigation.path.isEmpty)
+
+        let rootSheetBtn = try #require(findLiveElementID("btn-nav-sheet"))
+        session.activate(rootSheetBtn)
+        await pumpUI(25)
+        #expect(session.navigation.activeSheet != nil)
+        #expect(window.sheets.count == 1)
+        #expect(liveRenderedTexts().contains("SHEET_MARKER"))
+
+        window.orderOut(nil)
+        await engine.shutdown()
+    }
     #endif
 }

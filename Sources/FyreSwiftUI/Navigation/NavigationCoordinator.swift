@@ -385,11 +385,20 @@ public final class NavigationCoordinator {
             path.removeAll { $0.entryIndex > entry.entryIndex }
 
             if let cover = activeFullScreenCover, cover.entryIndex == entry.entryIndex {
-                activeFullScreenCover = entry
+                if cover.id != entry.id || cover.url != entry.url || cover.title != entry.title {
+                    activeFullScreenCover = entry
+                }
             } else if let sheet = activeSheet, sheet.entryIndex == entry.entryIndex {
-                activeSheet = entry
+                if sheet.id != entry.id || sheet.url != entry.url || sheet.title != entry.title {
+                    activeSheet = entry
+                }
             } else if let last = path.last, last.entryIndex == entry.entryIndex {
-                path[path.count - 1] = entry
+                // Avoid replacing an already-mounted stack destination when only
+                // presentationHint metadata differs (e.g. returning from a sheet),
+                // so SwiftUI NavigationStack does not tear down and re-push the view.
+                if last.id != entry.id || last.url != entry.url || last.title != entry.title {
+                    path[path.count - 1] = entry
+                }
             } else if let root = rootEntry, entry.entryIndex <= root.entryIndex {
                 rootEntry = entry
             } else if rootEntry == nil {
