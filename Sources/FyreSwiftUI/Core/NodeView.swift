@@ -1,0 +1,139 @@
+import os
+import SwiftUI
+import FyreBridge
+
+extension EnvironmentValues {
+    @Entry public var fyreNamespace: Namespace.ID? = nil
+}
+
+/// Renders a single ``FyreNode`` using the runtime ``FyreElementRegistry``,
+/// applies `style="..."` SwiftUI modifiers, and reports live layout geometry
+/// back to ``FyreTabSession/geometry``.
+@MainActor
+public struct NodeView: View {
+    private static let logger = Logger(subsystem: "FyreSwiftUI", category: "NodeView")
+
+    public let node: FyreNode
+
+    @Environment(FyreEngine.self) private var engine
+    @Environment(FyreTabSession.self) private var session
+    @Environment(ModifierParser.self) private var modifierParser
+
+    @State private var lastReportedFrame: FyreRect = .zero
+
+    public init(node: FyreNode) {
+        self.node = node
+    }
+
+    public var body: some View {
+        switch node.kind {
+        case .element:
+            elementBody
+        case .text:
+            textBody
+        case .document, .documentFragment, .documentType:
+            node.childrenViews()
+        case .comment, .template:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private var elementBody: some View {
+        switch node.tagName {
+        case "head", "script", "style":
+            EmptyView()
+        default:
+            resolvedElementView
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { newFrame in
+                    let rect = FyreRect(
+                        x: Double(newFrame.origin.x),
+                        y: Double(newFrame.origin.y),
+                        width: Double(newFrame.size.width),
+                        height: Double(newFrame.size.height)
+                    )
+                    lastReportedFrame = rect
+                    session.geometry.updateNode(
+                        node.id,
+                        frame: rect,
+                        isRendered: true,
+                        renderedText: nil
+                    )
+                    session.notifyLayoutUpdated()
+                }
+                .onDisappear {
+                    session.geometry.updateNode(
+                        node.id,
+                        frame: lastReportedFrame,
+                        isRendered: false,
+                        renderedText: nil
+                    )
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var resolvedElementView: some View {
+        if let rendered = engine.registry.renderView(for: node) {
+            if !engine.registry.isContextSpecificModifierView(node.tagName),
+               let style = node.style,
+               !style.isEmpty
+            {
+                let parsed = modifierParser.parse(style)
+                rendered
+                    .environment(node)
+                    .modifier(parsed.allAsViewModifiers)
+            } else {
+                rendered
+                    .environment(node)
+            }
+        } else {
+            unknownElementFallback
+        }
+    }
+
+    @ViewBuilder
+    private var unknownElementFallback: some View {
+        let _ = Self.logger.debug("Unknown element tag '\(node.tagName, privacy: .public)'; rendering children fallback")
+        SwiftUI.Group {
+            node.childrenViews()
+        }
+        .environment(node)
+    }
+
+    @ViewBuilder
+    private var textBody: some View {
+        if !node.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            SwiftUI.Text(node.textValue)
+                .environment(node)
+                .onGeometryChange(for: CGRect.self) { proxy in
+                    proxy.frame(in: .global)
+                } action: { newFrame in
+                    let rect = FyreRect(
+                        x: Double(newFrame.origin.x),
+                        y: Double(newFrame.origin.y),
+                        width: Double(newFrame.size.width),
+                        height: Double(newFrame.size.height)
+                    )
+                    lastReportedFrame = rect
+                    session.geometry.updateNode(
+                        node.id,
+                        frame: rect,
+                        isRendered: true,
+                        renderedText: node.textValue
+                    )
+                    session.notifyLayoutUpdated()
+                }
+                .onDisappear {
+                    session.geometry.updateNode(
+                        node.id,
+                        frame: lastReportedFrame,
+                        isRendered: false,
+                        renderedText: nil
+                    )
+                }
+        }
+    }
+}

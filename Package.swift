@@ -86,6 +86,9 @@ let includeViews = [
     "ToolbarItem",
     "ToolbarItemGroup",
     "ToolbarTitleMenu",
+
+    "ControlTextImageViewRegistration",
+    "ContainerNavShapeViewRegistration",
 ]
 
 let includeModifiers = [
@@ -847,58 +850,65 @@ func filterIncludedFiles(_ files: [String], filter: [String]) -> [String] {
         if filter.contains(filename) {
             return nil
         } else {
-            return file.replacing("\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().path())Sources/LightpandaRenderer/", with: "")
+            return file.replacing("\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().path())Sources/FyreSwiftUI/", with: "")
         }
     }
 }
 
 let package = Package(
-    name: "LightpandaClient",
-    platforms: [.iOS(.v26), .macOS("15.4.0")],
+    name: "FyreSwiftUI",
+    platforms: [.iOS(.v18), .macOS(.v15)],
     products: [
-        // Products define the executables and libraries a package produces, making them visible to other packages.
         .library(
-            name: "LightpandaClient",
-            targets: ["LightpandaClient"]),
-        
+            name: "FyreBridge",
+            targets: ["FyreBridge"]),
         .library(
-            name: "LightpandaRenderer",
-            targets: ["LightpandaRenderer"])
+            name: "FyreSwiftUI",
+            targets: ["FyreSwiftUI"]),
+        .executable(
+            name: "FyrePreviewApp",
+            targets: ["FyrePreviewApp"]),
     ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-syntax", from: "602.0.0"),
-        .package(url: "https://github.com/apple/swift-async-algorithms", from: "1.1.1"),
     ],
     targets: [
-        .binaryTarget(name: "lightpanda", path: "Frameworks/lightpanda.xcframework"),
-        // Targets are the basic building blocks of a package, defining a module or a test suite.
-        // Targets can depend on other targets in this package and products from dependencies.
         .target(
-            name: "LightpandaClient",
-            dependencies: [
-                "lightpanda",
-                .product(name: "AsyncAlgorithms", package: "swift-async-algorithms")
-            ]
+            name: "FyreBridge",
+            dependencies: []
         ),
-        .testTarget(
-            name: "LightpandaClientTests",
-            dependencies: ["LightpandaClient"]
-        ),
-        
         .target(
-            name: "LightpandaRenderer",
+            name: "FyreSwiftUI",
             dependencies: [
-                "LightpandaClient",
+                "FyreBridge",
                 .product(name: "SwiftParser", package: "swift-syntax")
             ],
-            exclude: filterIncludedFiles(findAllSwiftFiles(in: "Sources/LightpandaRenderer/Views"), filter: includeViews)
-                + filterIncludedFiles(findAllSwiftFiles(in: "Sources/LightpandaRenderer/Modifiers/Generated"), filter: includeModifiers)
+            exclude: filterIncludedFiles(findAllSwiftFiles(in: "Sources/FyreSwiftUI/Views"), filter: includeViews)
+                + filterIncludedFiles(findAllSwiftFiles(in: "Sources/FyreSwiftUI/Modifiers/Generated"), filter: includeModifiers)
         ),
-        
         .executableTarget(
             name: "ModifierCodeGeneration",
             dependencies: [
                 .product(name: "SwiftParser", package: "swift-syntax")
+            ]
+        ),
+        .executableTarget(
+            name: "FyrePreviewApp",
+            dependencies: [
+                "FyreBridge",
+                "FyreSwiftUI",
+            ]
+        ),
+        .testTarget(
+            name: "FyreBridgeTests",
+            dependencies: ["FyreBridge"]
+        ),
+        .testTarget(
+            name: "FyreSwiftUITests",
+            dependencies: [
+                "FyreBridge",
+                "FyreSwiftUI",
+                .product(name: "SwiftSyntax", package: "swift-syntax"),
             ]
         ),
     ]

@@ -1,0 +1,79 @@
+import SwiftUI
+import SwiftSyntax
+import FyreBridge
+
+/// Modifier for enabling tab view customization.
+@available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
+@MainActor
+public enum TabViewCustomizationModifier: @unchecked Sendable {
+    case customizationBinding(NodeBinding<TabViewCustomizationState>)
+    case customizationNone
+}
+
+/// Placeholder state wrapper for `TabViewCustomization` bindings.
+public struct TabViewCustomizationState: @unchecked Sendable {}
+
+@available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
+extension TabViewCustomizationModifier: RuntimeViewModifier {
+    public static var baseName: String { "tabViewCustomization" }
+
+    public init(syntax: FunctionCallExprSyntax) throws {
+        if let firstArg = syntax.arguments.first,
+           let nodeBinding = NodeBinding<TabViewCustomizationState>(syntax: firstArg.expression) {
+            self = .customizationBinding(nodeBinding)
+            return
+        }
+
+        if syntax.arguments.isEmpty {
+            self = .customizationNone
+            return
+        }
+
+        throw ModifierParseError.noMatchingVariant(modifier: "TabViewCustomizationModifier", errors: [])
+    }
+
+    @ViewBuilder
+    public func body(content _content: Content) -> some View {
+        TabViewCustomizationModifierBody(modifier: self, content: _content)
+    }
+}
+
+@available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
+private struct TabViewCustomizationModifierBody: View {
+    let modifier: TabViewCustomizationModifier
+    let content: TabViewCustomizationModifier.Content
+
+    @Environment(FyreNode.self) private var node
+    @Environment(FyreTabSession.self) private var session
+
+    @State private var customization = TabViewCustomization()
+
+    var body: some View {
+        switch modifier {
+        case .customizationBinding(let nodeBinding):
+            content
+                .tabViewCustomization($customization)
+                .onChange(of: customization) { _, _ in
+                    session.dispatchCustomEvent(
+                        node.id,
+                        name: nodeBinding.eventName,
+                        detailJSON: "{}"
+                    )
+                }
+        case .customizationNone:
+            content
+                .tabViewCustomization($customization)
+        }
+    }
+}
+
+extension NodeBinding where Value == TabViewCustomizationState {
+    @MainActor
+    public func binding(node: FyreNode, session: FyreTabSession) -> Binding<TabViewCustomizationState> {
+        let _ = node.attributes[self.attributeName]
+        return Binding(
+            get: { TabViewCustomizationState() },
+            set: { _ in }
+        )
+    }
+}

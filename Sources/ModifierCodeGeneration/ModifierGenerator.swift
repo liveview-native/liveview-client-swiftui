@@ -1,10 +1,10 @@
+import Foundation
 import SwiftParser
 import SwiftSyntax
-import Foundation
 
 // MARK: - Model Types
 
-struct MethodParameter {
+struct MethodParameter: Sendable {
     let label: String?
     let name: String
     let type: String
@@ -12,53 +12,51 @@ struct MethodParameter {
     let isOptional: Bool
 }
 
-struct MethodSignature {
+struct MethodSignature: Sendable {
     let name: String
     let parameters: [MethodParameter]
     let returnType: String
     let availability: String?
 }
 
-struct ModifierDefinition {
+struct ModifierDefinition: Sendable {
     let baseName: String
     let signatures: [MethodSignature]
 }
 
 // MARK: - Interface Parser
 
-class SwiftInterfaceParser {
+final class SwiftInterfaceParser {
     func parseModifiers(from fileContent: String) -> [ModifierDefinition] {
         let syntax = Parser.parse(source: fileContent)
         let visitor = ModifierExtractionVisitor(viewMode: .sourceAccurate)
         visitor.walk(syntax)
-        
-        // Group methods by base name
+
         var methodsByName: [String: [MethodSignature]] = [:]
         for method in visitor.methods {
             methodsByName[method.name, default: []].append(method)
         }
-        
+
         return methodsByName.map { name, signatures in
             ModifierDefinition(baseName: name, signatures: signatures)
         }.sorted { $0.baseName < $1.baseName }
     }
 }
 
-class ModifierExtractionVisitor: SyntaxVisitor {
+final class ModifierExtractionVisitor: SyntaxVisitor {
     var methods: [MethodSignature] = []
     private var currentAvailability: String?
-    
+
     override func visit(_ node: AttributeSyntax) -> SyntaxVisitorContinueKind {
         if node.attributeName.trimmedDescription == "available" {
             currentAvailability = node.trimmedDescription
         }
         return .visitChildren
     }
-    
+
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         let methodName = node.name.text
-        
-        // Parse parameters
+
         var parameters: [MethodParameter] = []
         for param in node.signature.parameterClause.parameters {
             let label = param.firstName.text == "_" ? nil : param.firstName.text
@@ -66,7 +64,7 @@ class ModifierExtractionVisitor: SyntaxVisitor {
             let type = param.type.trimmedDescription
             let defaultValue = param.defaultValue?.value.trimmedDescription
             let isOptional = type.hasSuffix("?")
-            
+
             parameters.append(MethodParameter(
                 label: label,
                 name: name,
@@ -75,16 +73,16 @@ class ModifierExtractionVisitor: SyntaxVisitor {
                 isOptional: isOptional
             ))
         }
-        
+
         let returnType = node.signature.returnClause?.type.trimmedDescription ?? "Void"
-        
+
         methods.append(MethodSignature(
             name: methodName,
             parameters: parameters,
             returnType: returnType,
             availability: currentAvailability
         ))
-        
+
         currentAvailability = nil
         return .skipChildren
     }
@@ -92,191 +90,210 @@ class ModifierExtractionVisitor: SyntaxVisitor {
 
 // MARK: - Code Generator
 
-class ModifierCodeGenerator {
-    func generateModifierEnum(for definition: ModifierDefinition) -> String {
-        let enumName = definition.baseName.capitalized + "Modifier"
-        var code = """
-        enum \(enumName): ViewModifier {
-        
+/// Generates non-generic `RuntimeViewModifier` implementations for `FyreSwiftUI`.
+///
+/// Generated modifiers:
+/// - Import `SwiftUI`, `SwiftSyntax`, and `FyreBridge`
+/// - Conform directly to non-generic `RuntimeViewModifier`
+/// - Use non-generic `ViewReference` for view-builder slots and `FyreNode` / `FyreTabSession`
+///   when runtime environment access is required
+final class ModifierCodeGenerator {
+    func generateFileHeader(sourceFilePath: String) -> String {
         """
-        
-        // Generate cases
+        // Generated from: \(sourceFilePath)
+        // Date: \(ISO8601DateFormatter().string(from: Date()))
+
+        import SwiftUI
+        import SwiftSyntax
+        import FyreBridge
+
+        // MARK: - Generated Modifiers
+        """
+    }
+
+    func generateModifierEnum(for definition: ModifierDefinition) -> String {
+        let enumName = uppercasedFirst(definition.baseName) + "Modifier"
+        var code = """
+        /// Generated modifier enum for `\(definition.baseName)`.
+        /// Conforms directly to non-generic `RuntimeViewModifier` (use `@Environment(FyreNode.self)`
+        /// and `@Environment(FyreTabSession.self)` in custom body views when runtime access is needed).
+        public enum \(enumName): @unchecked Sendable {
+
+        """
+
+        // Generate enum cases
         for (index, signature) in definition.signatures.enumerated() {
             let caseName = generateCaseName(for: signature, index: index)
             let caseParams = signature.parameters.map { param in
-                let baseType = param.type.replacingOccurrences(of: "?", with: "")
-                return "\(baseType)\(param.isOptional ? "?" : "")"
+                let mapped = mapParameterType(param.type)
+                return "\(mapped)"
             }.joined(separator: ", ")
-            
+
             if caseParams.isEmpty {
                 code += "    case \(caseName)\n"
             } else {
                 code += "    case \(caseName)(\(caseParams))\n"
             }
         }
-        
+
+        code += "}\n\n"
+
+        // Generate non-generic RuntimeViewModifier conformance
+        code += """
+        extension \(enumName): RuntimeViewModifier {
+            public static var baseName: String { "\(definition.baseName)" }
+
+        """
+
+        code += generateInit(for: definition, enumName: enumName)
         code += "\n"
-        
-        // Generate init
-        code += generateInit(for: definition)
-        code += "\n"
-        
-        // Generate body
         code += generateBody(for: definition)
-        
         code += "}\n"
-        
+
         return code
     }
-    
+
     private func generateCaseName(for signature: MethodSignature, index: Int) -> String {
         if signature.parameters.isEmpty {
             return "identity"
         }
-        
+
         let paramNames = signature.parameters.map { param in
             param.label ?? param.name
         }
-        
-        return paramNames.joined(separator: "And")
+
+        return paramNames.joined(separator: "And") + (index > 0 ? "\(index)" : "")
     }
-    
-    private func generateInit(for definition: ModifierDefinition) -> String {
+
+    private func generateInit(for definition: ModifierDefinition, enumName: String) -> String {
         var code = """
-            init?(arguments: LabeledExprListSyntax) {
-                switch arguments.count {
-        
+            public init(syntax: FunctionCallExprSyntax) throws {
+                var errors: [Error] = []
+
         """
-        
-        // Group signatures by parameter count
-        var signaturesByCount: [Int: [MethodSignature]] = [:]
-        for signature in definition.signatures {
-            signaturesByCount[signature.parameters.count, default: []].append(signature)
-        }
-        
-        for (count, signatures) in signaturesByCount.sorted(by: { $0.key < $1.key }) {
-            code += "        case \(count):\n"
-            
-            if signatures.count == 1 {
-                let signature = signatures[0]
-                if signature.parameters.isEmpty {
-                    code += "            self = .identity\n"
-                } else {
-                    code += generateParsingLogic(for: signature, paramCount: count)
-                }
-            } else {
-                // Multiple signatures with same param count - need disambiguation
-                code += "            // Multiple overloads with \(count) parameter(s)\n"
-                for (index, signature) in signatures.enumerated() {
-                    code += generateParsingLogic(for: signature, paramCount: count, disambiguate: true, isFirst: index == 0)
-                }
-            }
-            code += "\n"
-        }
-        
-        code += """
-                default:
-                    return nil
-                }
-            }
-        
-        """
-        
-        return code
-    }
-    
-    private func generateParsingLogic(for signature: MethodSignature, paramCount: Int, disambiguate: Bool = false, isFirst: Bool = true) -> String {
-        var code = ""
-        let caseName = generateCaseName(for: signature, index: 0)
-        
-        if signature.parameters.isEmpty {
-            return "            self = .\(caseName)\n"
-        }
-        
-        // Generate parsing for each parameter
-        var parsedVars: [String] = []
-        for (index, param) in signature.parameters.enumerated() {
-            let varName = "param\(index)"
-            parsedVars.append(varName)
-            
-            let argAccess = if param.label == nil {
-                "arguments[\(index)].expression"
-            } else {
-                "arguments.first(where: { $0.label?.text == \"\(param.label!)\" })?.expression"
-            }
-            
-            let baseType = param.type.replacingOccurrences(of: "?", with: "")
-            let simplifiedType = simplifyType(baseType)
-            
-            if disambiguate && index == 0 {
-                let condition = isFirst ? "if" : "else if"
-                code += "            \(condition) let expr = \(argAccess),\n"
-                code += "               let \(varName) = \(simplifiedType)(expr) {\n"
-            } else if param.isOptional {
-                code += "            let \(varName) = \(argAccess).flatMap { \(simplifiedType)($0) }\n"
-            } else {
-                code += "            guard let expr\(index) = \(argAccess),\n"
-                code += "                  let \(varName) = \(simplifiedType)(expr\(index)) else {\n"
-                code += "                return nil\n"
-                code += "            }\n"
-            }
-        }
-        
-        let caseArgs = parsedVars.joined(separator: ", ")
-        if disambiguate && !signature.parameters.isEmpty {
-            code += "                self = .\(caseName)(\(caseArgs))\n"
-            code += "            }"
-        } else {
-            code += "            self = .\(caseName)(\(caseArgs))\n"
-        }
-        
-        return code
-    }
-    
-    private func generateBody(for definition: ModifierDefinition) -> String {
-        var code = """
-            func body(content: Content) -> some View {
-                switch self {
-        
-        """
-        
+
         for (index, signature) in definition.signatures.enumerated() {
             let caseName = generateCaseName(for: signature, index: index)
-            
+            code += "        do {\n"
+
+            if signature.parameters.isEmpty {
+                code += "            guard syntax.arguments.isEmpty else {\n"
+                code += "                throw ModifierParseError.unexpectedArgumentCount(modifier: \"\(enumName)\", expected: [0], found: syntax.arguments.count)\n"
+                code += "            }\n"
+                code += "            self = .\(caseName)\n"
+                code += "            return\n"
+            } else {
+                var parsedVars: [String] = []
+                for (paramIndex, param) in signature.parameters.enumerated() {
+                    let varName = "value\(paramIndex)"
+                    parsedVars.append(varName)
+
+                    let argAccess: String
+                    if let label = param.label {
+                        argAccess = "syntax.argument(named: \"\(label)\")"
+                    } else {
+                        argAccess = "(syntax.arguments.count > \(paramIndex) ? syntax.arguments[\(paramIndex)] : nil)"
+                    }
+
+                    let mappedType = mapParameterType(param.type)
+                    let nonOptionalType = mappedType.hasSuffix("?") ? String(mappedType.dropLast()) : mappedType
+
+                    if param.isOptional {
+                        code += "            let \(varName): \(mappedType) = \(argAccess).flatMap({ \(nonOptionalType)(syntax: $0.expression) })\n"
+                    } else if let defaultValue = param.defaultValue {
+                        code += "            let \(varName): \(nonOptionalType) = \(argAccess).flatMap({ \(nonOptionalType)(syntax: $0.expression) }) ?? \(defaultValue)\n"
+                    } else {
+                        code += "            guard let \(varName) = \(argAccess).flatMap({ \(nonOptionalType)(syntax: $0.expression) }) else {\n"
+                        code += "                throw ModifierParseError.missingRequiredArgument(modifier: \"\(enumName)\", argument: \"\(param.name)\")\n"
+                        code += "            }\n"
+                    }
+                }
+
+                let caseArgs = parsedVars.joined(separator: ", ")
+                code += "            self = .\(caseName)(\(caseArgs))\n"
+                code += "            return\n"
+            }
+
+            code += "        } catch {\n"
+            code += "            errors.append(error)\n"
+            code += "        }\n"
+        }
+
+        code += """
+                throw ModifierParseError.noMatchingVariant(modifier: "\(enumName)", errors: errors)
+            }
+        """
+
+        return code
+    }
+
+    private func generateBody(for definition: ModifierDefinition) -> String {
+        var code = """
+            @ViewBuilder
+            public func body(content _content: Content) -> some View {
+                switch self {
+
+        """
+
+        for (index, signature) in definition.signatures.enumerated() {
+            let caseName = generateCaseName(for: signature, index: index)
+
             if signature.parameters.isEmpty {
                 code += "        case .\(caseName):\n"
-                code += "            content.\(definition.baseName)()\n"
+                code += "            _content.\(definition.baseName)()\n"
             } else {
                 let caseBindings = signature.parameters.enumerated().map { idx, _ in
-                    "param\(idx)"
+                    "let value\(idx)"
                 }.joined(separator: ", ")
-                
-                code += "        case .\(caseName)(let \(caseBindings)):\n"
-                
+
+                code += "        case .\(caseName)(\(caseBindings)):\n"
+
                 let methodArgs = signature.parameters.enumerated().map { idx, param -> String in
+                    let isViewRef = mapParameterType(param.type).hasPrefix("ViewReference")
+                    let valueExpr = isViewRef ? "{ value\(idx) }" : "value\(idx)"
                     if let label = param.label {
-                        return "\(label): param\(idx)"
+                        return "\(label): \(valueExpr)"
                     }
-                    return "param\(idx)"
+                    return valueExpr
                 }.joined(separator: ", ")
-                
-                code += "            content.\(definition.baseName)(\(methodArgs))\n"
+
+                code += "            _content.\(definition.baseName)(\(methodArgs))\n"
             }
         }
-        
+
         code += """
                 }
             }
-        
+
         """
-        
+
         return code
     }
-    
+
+    private func mapParameterType(_ rawType: String) -> String {
+        let isOptional = rawType.hasSuffix("?")
+        let stripped = isOptional ? String(rawType.dropLast()) : rawType
+        let simplified = simplifyType(stripped)
+
+        // Map view-builder closures and generic View parameters to non-generic ViewReference
+        if stripped.contains("->") && (stripped.contains("View") || stripped.contains("Content") || stripped.contains("Label")) {
+            return isOptional ? "ViewReference?" : "ViewReference"
+        }
+        if simplified == "View" || simplified == "AnyView" {
+            return isOptional ? "ViewReference?" : "ViewReference"
+        }
+
+        return isOptional ? "\(simplified)?" : simplified
+    }
+
     private func simplifyType(_ type: String) -> String {
-        // Remove module prefixes
         let components = type.components(separatedBy: ".")
         return components.last ?? type
+    }
+
+    private func uppercasedFirst(_ value: String) -> String {
+        guard let first = value.first else { return value }
+        return first.uppercased() + value.dropFirst()
     }
 }
 
@@ -284,45 +301,41 @@ class ModifierCodeGenerator {
 
 @main
 struct ModifierGenerator {
+    private static func writeLine(_ text: String = "") {
+        fputs("\(text)\n", stdout)
+    }
+
     static func main() {
         let arguments = CommandLine.arguments
-        
+
         guard arguments.count == 2 else {
             fputs("Usage: modifier-generator <path-to-swiftinterface-file>\n", stderr)
             exit(1)
         }
-        
+
         let filePath = arguments[1]
-        
+
         guard FileManager.default.fileExists(atPath: filePath) else {
             fputs("Error: File not found at path: \(filePath)\n", stderr)
             exit(1)
         }
-        
+
         guard let fileContent = try? String(contentsOfFile: filePath, encoding: .utf8) else {
             fputs("Error: Could not read file at path: \(filePath)\n", stderr)
             exit(1)
         }
-        
+
         let parser = SwiftInterfaceParser()
         let modifiers = parser.parseModifiers(from: fileContent)
-        
+
         let generator = ModifierCodeGenerator()
-        
-        // Print header
-        print("// Generated from: \(filePath)")
-        print("// Date: \(Date())")
-        print()
-        print("import SwiftUI")
-        print("import SwiftSyntax")
-        print()
-        print("// MARK: - Generated Modifiers")
-        print()
-        
+
+        writeLine(generator.generateFileHeader(sourceFilePath: filePath))
+        writeLine()
+
         for modifier in modifiers {
-            let code = generator.generateModifierEnum(for: modifier)
-            print(code)
-            print()
+            writeLine(generator.generateModifierEnum(for: modifier))
+            writeLine()
         }
     }
 }
