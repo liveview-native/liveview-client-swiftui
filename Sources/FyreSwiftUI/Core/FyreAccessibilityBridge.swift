@@ -476,7 +476,14 @@ struct FyreAccessibilityBridgeModifier: ViewModifier {
     @ViewBuilder
     private func applyVoiceOverFocus<V: View>(to view: V) -> some View {
         if !isFrozenSnapshot, !isStructuralContainer, let binding = accessibilityFocus {
-            view.accessibilityFocused(binding, equals: node.id)
+            // Attach `.accessibilityFocused` via a zero-hit-test overlay anchor so
+            // offscreen `ImageRenderer` snapshots still render `view` without skipping
+            // its subtree, while live VoiceOver scenes focus the exact node frame from frame 1.
+            view.overlay {
+                SwiftUI.Color.clear
+                    .allowsHitTesting(false)
+                    .accessibilityFocused(binding, equals: node.id)
+            }
         } else {
             view
         }

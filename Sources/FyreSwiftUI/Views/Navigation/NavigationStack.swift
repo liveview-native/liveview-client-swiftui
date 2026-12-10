@@ -440,7 +440,6 @@ struct FyreNavigationModalContentView: View {
     @Environment(\.fyreNamespace) private var fyreNamespace
 
     @AccessibilityFocusState private var modalAccessibilityFocus: FyreNodeID?
-    @State private var hasAppearedInLiveScene: Bool = false
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
@@ -469,11 +468,11 @@ struct FyreNavigationModalContentView: View {
                             .environment(\.fyreStackAxis, nil)
                         }
                         .fyreSessionEnvironment(activeSession, namespace: resolvedNamespace)
-                        .environment(\.fyreAccessibilityFocus, hasAppearedInLiveScene ? $modalAccessibilityFocus : nil)
+                        .environment(\.fyreAccessibilityFocus, $modalAccessibilityFocus)
                         .environment(\.fyreInsideCoordinatedNavigationStack, false)
                     } else {
                         NodeView(node: root)
-                            .environment(\.fyreAccessibilityFocus, hasAppearedInLiveScene ? $modalAccessibilityFocus : nil)
+                            .environment(\.fyreAccessibilityFocus, $modalAccessibilityFocus)
                             .environment(\.fyreStackAxis, nil)
                             .environment(\.fyreInsideCoordinatedNavigationStack, false)
                     }
@@ -487,9 +486,6 @@ struct FyreNavigationModalContentView: View {
             }
         }
         .onAppear {
-            if !hasAppearedInLiveScene {
-                hasAppearedInLiveScene = true
-            }
             activeSession?.noteModalMounted(entryID: entry.id)
             if isTop, let focusID = activeSession?.store.focusedNodeID {
                 modalAccessibilityFocus = focusID

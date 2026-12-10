@@ -360,15 +360,13 @@ public struct FyreView: View {
 // MARK: - Isolated Child Views & Presenters
 
 /// Bridges DOM focus (`session.store.focusedNodeID`) bidirectionally with SwiftUI's
-/// `@AccessibilityFocusState` in live scenes while staying inactive in offscreen `ImageRenderer`
-/// snapshots (where `.accessibilityFocused` would otherwise suppress subtree rendering).
+/// `@AccessibilityFocusState` from frame 1 without flipping view-tree structural identity.
 @MainActor
 private struct FyreVoiceOverFocusSyncModifier: ViewModifier {
     let session: FyreTabSession
     let isContentVisible: Bool
 
     @AccessibilityFocusState private var accessibilityFocusedNodeID: FyreNodeID?
-    @State private var hasAppearedInLiveScene: Bool = false
 
     private var hasModalOverlay: Bool {
         session.navigation.activeSheet != nil
@@ -378,11 +376,8 @@ private struct FyreVoiceOverFocusSyncModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(\.fyreAccessibilityFocus, hasAppearedInLiveScene ? $accessibilityFocusedNodeID : nil)
+            .environment(\.fyreAccessibilityFocus, $accessibilityFocusedNodeID)
             .onAppear {
-                if !hasAppearedInLiveScene {
-                    hasAppearedInLiveScene = true
-                }
                 if !hasModalOverlay, accessibilityFocusedNodeID != session.store.focusedNodeID {
                     accessibilityFocusedNodeID = session.store.focusedNodeID
                 }
