@@ -23,6 +23,7 @@ extension FileImporterModifier: RuntimeViewModifier {
     public static var baseName: String { "fileImporter" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
 
         do {
@@ -70,14 +71,22 @@ extension FileImporterModifier: RuntimeViewModifier {
         }
 
         throw ModifierParseError.noMatchingVariant(modifier: "FileImporterModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileImporterModifier", errors: [])
+        #endif
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         FileImporterModifierBody(modifier: self, content: _content)
+        #else
+        _content
+        #endif
     }
 }
 
+#if os(iOS) || os(macOS) || os(visionOS)
 private struct FileImporterModifierBody: View {
     let modifier: FileImporterModifier
     let content: FileImporterModifier.Content
@@ -135,3 +144,4 @@ private struct FileImporterModifierBody: View {
         }
     }
 }
+#endif

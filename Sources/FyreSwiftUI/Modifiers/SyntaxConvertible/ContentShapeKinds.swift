@@ -17,8 +17,10 @@ extension ContentShapeKinds: SyntaxConvertible {
         switch name {
         case "interaction":
             self = .interaction
+        #if !os(tvOS) && !os(watchOS)
         case "dragPreview":
             self = .dragPreview
+        #endif
         case "accessibility":
             self = .accessibility
         default:

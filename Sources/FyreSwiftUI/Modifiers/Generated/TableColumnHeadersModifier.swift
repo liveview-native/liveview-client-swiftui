@@ -11,6 +11,7 @@ extension TableColumnHeadersModifier: RuntimeViewModifier {
     public static var baseName: String { "tableColumnHeaders" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
@@ -22,12 +23,19 @@ extension TableColumnHeadersModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "TableColumnHeadersModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "TableColumnHeadersModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .tableColumnHeaders(let value0):
             _content.tableColumnHeaders(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

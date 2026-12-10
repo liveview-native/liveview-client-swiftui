@@ -330,9 +330,15 @@ public struct FyreView: View {
                 }
             }
             .buttonStyle(.plain)
+            #if os(tvOS) || os(watchOS)
+            .sheet(isPresented: $showDiagnosticsPopover) {
+                diagnosticListPopover(for: session)
+            }
+            #else
             .popover(isPresented: $showDiagnosticsPopover) {
                 diagnosticListPopover(for: session)
             }
+            #endif
 
             SwiftUI.Button {
                 showDiagnosticsPopover = false
@@ -387,12 +393,16 @@ public struct FyreView: View {
                             }
                             SwiftUI.Text(diag.message)
                                 .font(.caption)
+                                #if os(iOS) || os(macOS) || os(visionOS)
                                 .textSelection(.enabled)
+                                #endif
                             if let hint = diag.hint, !hint.isEmpty {
                                 SwiftUI.Text("Hint: \(hint)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
+                                    #if os(iOS) || os(macOS) || os(visionOS)
                                     .textSelection(.enabled)
+                                    #endif
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -403,7 +413,9 @@ public struct FyreView: View {
                 .padding(12)
             }
         }
+        #if !os(watchOS)
         .frame(minWidth: 380, maxWidth: 480, minHeight: 220, maxHeight: 380)
+        #endif
     }
     #endif
 }

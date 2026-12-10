@@ -31,19 +31,21 @@ extension WritingToolsBehaviorModifier: RuntimeViewModifier {
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS) || os(visionOS)
+        switch self {
         case .writingToolsBehavior(let value0Any):
             if #available(iOS 18.0, macOS 15.0, visionOS 2.4, *) {
                 if let value0 = value0Any as? SwiftUI.WritingToolsBehavior {
-        _content.writingToolsBehavior(value0)
-    } else {
-        _content
-    }
+                    _content.writingToolsBehavior(value0)
+                } else {
+                    _content
+                }
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

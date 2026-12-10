@@ -28,7 +28,12 @@ extension NavigationBarTitleDisplayModeModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .navigationBarTitleDisplayMode(let value0):
+            #if !os(tvOS)
             _content.navigationBarTitleDisplayMode(value0)
+            #else
+            let _ = value0
+            _content
+            #endif
         }
     }
 }
@@ -42,8 +47,10 @@ extension SwiftUI.NavigationBarItem.TitleDisplayMode: SyntaxConvertible {
                 self = .automatic
             case "inline":
                 self = .inline
+            #if !os(tvOS)
             case "large":
                 self = .large
+            #endif
             default:
                 return nil
             }

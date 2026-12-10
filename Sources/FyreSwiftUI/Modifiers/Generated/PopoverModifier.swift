@@ -47,11 +47,19 @@ private struct PopoverModifierBody: View {
         if let node, let session {
             switch modifier {
             case .isPresented(let isPresented, let popoverContent):
+                #if os(tvOS) || os(watchOS)
+                content.sheet(isPresented: isPresented.binding(node: node, session: session)) {
+                    popoverContent
+                        .environment(node)
+                        .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                }
+                #else
                 content.popover(isPresented: isPresented.binding(node: node, session: session)) {
                     popoverContent
                         .environment(node)
                         .fyreSessionEnvironment(session, namespace: fyreNamespace)
                 }
+                #endif
             }
         } else {
             content

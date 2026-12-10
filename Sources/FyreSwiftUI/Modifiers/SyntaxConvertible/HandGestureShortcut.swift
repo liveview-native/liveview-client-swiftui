@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftSyntax
 
-#if os(visionOS)
+#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 extension HandGestureShortcut: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {

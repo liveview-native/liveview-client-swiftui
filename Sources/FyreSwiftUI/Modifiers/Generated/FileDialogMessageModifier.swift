@@ -14,6 +14,7 @@ extension FileDialogMessageModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogMessage" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             let value0: SwiftUICore.Text? = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) ?? nil
@@ -50,9 +51,13 @@ extension FileDialogMessageModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "FileDialogMessageModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileDialogMessageModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .fileDialogMessageWithSwiftUICoreTextOptional(let value0):
             _content.fileDialogMessage(value0)
@@ -63,5 +68,8 @@ extension FileDialogMessageModifier: RuntimeViewModifier {
         case .fileDialogMessageWithString(let value0):
             _content.fileDialogMessage(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

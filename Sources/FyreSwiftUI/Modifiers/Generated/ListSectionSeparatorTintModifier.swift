@@ -11,6 +11,7 @@ extension ListSectionSeparatorTintModifier: RuntimeViewModifier {
     public static var baseName: String { "listSectionSeparatorTint" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             let value0: SwiftUICore.Color? = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.Color(syntax: $0.expression) }) ?? nil
@@ -21,12 +22,19 @@ extension ListSectionSeparatorTintModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "ListSectionSeparatorTintModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "ListSectionSeparatorTintModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .listSectionSeparatorTint(let value0, edges: let edges):
             _content.listSectionSeparatorTint(value0, edges: edges)
         }
+        #else
+        _content
+        #endif
     }
 }

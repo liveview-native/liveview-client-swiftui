@@ -67,7 +67,11 @@ extension View {
         case .page:
             return _unboxIndexViewStyle(style: PageIndexViewStyle(), on: self)
         case .pageAlwaysVisible:
+            #if !os(watchOS)
             return _unboxIndexViewStyle(style: PageIndexViewStyle(backgroundDisplayMode: .always), on: self)
+            #else
+            return _unboxIndexViewStyle(style: PageIndexViewStyle(), on: self)
+            #endif
         case .pageBackgroundNeverVisible:
             return _unboxIndexViewStyle(style: PageIndexViewStyle(backgroundDisplayMode: .never), on: self)
         }

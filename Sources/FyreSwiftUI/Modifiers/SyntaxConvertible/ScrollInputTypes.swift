@@ -27,13 +27,20 @@ extension ScrollInputBehavior: SyntaxConvertible {
 @available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
 extension ScrollInputKind: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        // Handle member access (e.g., .all)
+        // Handle member access (e.g., .look)
         if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
            memberAccess.base == nil {
             switch memberAccess.declName.baseName.text {
-            #if os(visionOS)
+            #if os(watchOS)
             case "handGestureShortcut": self = .handGestureShortcut
-            case "look": self = .look
+            #endif
+            #if os(visionOS)
+            case "look":
+                if #available(visionOS 26.0, *) {
+                    self = .look
+                } else {
+                    return nil
+                }
             #endif
             default: return nil
             }
@@ -47,8 +54,12 @@ extension ScrollInputKind: SyntaxConvertible {
             switch memberAccess.declName.baseName.text {
             case "look":
                 #if os(visionOS)
-                let axes: Axis.Set = funcCall.argument(named: "axes").flatMap({ Axis.Set(syntax: $0.expression) }) ?? [.vertical]
-                self = .look(axes: axes)
+                if #available(visionOS 26.0, *) {
+                    let axes: Axis.Set = funcCall.argument(named: "axes").flatMap({ Axis.Set(syntax: $0.expression) }) ?? [.vertical]
+                    self = .look(axes: axes)
+                } else {
+                    return nil
+                }
                 #else
                 return nil
                 #endif

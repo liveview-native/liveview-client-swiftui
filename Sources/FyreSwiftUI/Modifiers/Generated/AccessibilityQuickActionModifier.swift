@@ -15,26 +15,45 @@ import FyreBridge
 /// </vstack>
 /// ```
 ///
-/// Note: This modifier is only available on watchOS 8.0+
-#if os(watchOS)
+/// Note: This modifier is only available on watchOS 9.0+
 @MainActor
 public enum AccessibilityQuickActionModifier: @unchecked Sendable {
+    public enum Style: Sendable {
+        case outline
+        case prompt
+
+        init?(syntax: some SyntaxProtocol) {
+            guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+                return nil
+            }
+            switch memberAccess.declName.baseName.text {
+            case "outline":
+                self = .outline
+            case "prompt":
+                self = .prompt
+            default:
+                return nil
+            }
+        }
+    }
+
     /// accessibilityQuickAction(style:, content:)
-    case styleContent(style: AccessibilityQuickActionStyle, content: ViewReference)
+    case styleContent(style: Style, content: ViewReference)
 
     /// accessibilityQuickAction(style:, isActive:, content:)
-    case styleIsActiveContent(style: AccessibilityQuickActionStyle, isActive: NodeBinding<Bool>, content: ViewReference)
+    case styleIsActiveContent(style: Style, isActive: NodeBinding<Bool>, content: ViewReference)
 }
 
 extension AccessibilityQuickActionModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityQuickAction" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(watchOS)
         var errors: [Error] = []
 
         // Try to parse: accessibilityQuickAction(style:, isActive:, content:)
         do {
-            guard let style = syntax.argument(named: "style").flatMap({ AccessibilityQuickActionStyle(syntax: $0.expression) }) else {
+            guard let style = syntax.argument(named: "style").flatMap({ Style(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "style")
             }
             guard let isActive = syntax.argument(named: "isActive").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
@@ -51,7 +70,7 @@ extension AccessibilityQuickActionModifier: RuntimeViewModifier {
 
         // Try to parse: accessibilityQuickAction(style:, content:)
         do {
-            guard let style = syntax.argument(named: "style").flatMap({ AccessibilityQuickActionStyle(syntax: $0.expression) }) else {
+            guard let style = syntax.argument(named: "style").flatMap({ Style(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "style")
             }
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
@@ -64,14 +83,22 @@ extension AccessibilityQuickActionModifier: RuntimeViewModifier {
         }
 
         throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityQuickActionModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityQuickActionModifier", errors: [])
+        #endif
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(watchOS)
         AccessibilityQuickActionModifierBody(modifier: self, content: _content)
+        #else
+        _content
+        #endif
     }
 }
 
+#if os(watchOS)
 /// Internal view that resolves NodeBinding to Binding at runtime using environment.
 private struct AccessibilityQuickActionModifierBody: View {
     let modifier: AccessibilityQuickActionModifier
@@ -83,36 +110,31 @@ private struct AccessibilityQuickActionModifierBody: View {
     var body: some View {
         switch modifier {
         case .styleContent(let style, let contentView):
-            content.accessibilityQuickAction(style: style) {
-                contentView
+            switch style {
+            case .outline:
+                content.accessibilityQuickAction(style: .outline) {
+                    contentView
+                }
+            case .prompt:
+                content.accessibilityQuickAction(style: .prompt) {
+                    contentView
+                }
             }
         case .styleIsActiveContent(let style, let isActive, let contentView):
             if let node, let session {
-                content.accessibilityQuickAction(style: style, isActive: isActive.binding(node: node, session: session)) {
-                    contentView
+                switch style {
+                case .outline:
+                    content.accessibilityQuickAction(style: .outline, isActive: isActive.binding(node: node, session: session)) {
+                        contentView
+                    }
+                case .prompt:
+                    content.accessibilityQuickAction(style: .prompt, isActive: isActive.binding(node: node, session: session)) {
+                        contentView
+                    }
                 }
             } else {
                 content
             }
-        }
-    }
-}
-
-// MARK: - SyntaxConvertible for AccessibilityQuickActionStyle
-
-extension AccessibilityQuickActionStyle: @retroactive SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
-            return nil
-        }
-        let name = memberAccess.declName.baseName.text
-        switch name {
-        case "outline":
-            self = .outline
-        case "prompt":
-            self = .prompt
-        default:
-            return nil
         }
     }
 }

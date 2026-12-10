@@ -12,7 +12,7 @@ extension SearchToolbarBehavior: SyntaxConvertible {
 
         switch name {
         case "automatic": self = .automatic
-        #if !os(macOS)
+        #if os(iOS) || os(visionOS)
         case "minimize": self = .minimize
         #endif
         default: return nil

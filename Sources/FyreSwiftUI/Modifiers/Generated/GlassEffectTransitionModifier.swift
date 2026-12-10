@@ -31,19 +31,21 @@ extension GlassEffectTransitionModifier: RuntimeViewModifier {
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+        switch self {
         case .glassEffectTransition(let value0Any):
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
                 if let value0 = value0Any as? SwiftUICore.GlassEffectTransition {
-        _content.glassEffectTransition(value0)
-    } else {
-        _content
-    }
+                    _content.glassEffectTransition(value0)
+                } else {
+                    _content
+                }
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

@@ -31,19 +31,21 @@ extension ScrollDismissesKeyboardModifier: RuntimeViewModifier {
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+        switch self {
         case .scrollDismissesKeyboard(let value0Any):
             if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
                 if let value0 = value0Any as? SwiftUI.ScrollDismissesKeyboardMode {
-        _content.scrollDismissesKeyboard(value0)
-    } else {
-        _content
-    }
+                    _content.scrollDismissesKeyboard(value0)
+                } else {
+                    _content
+                }
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

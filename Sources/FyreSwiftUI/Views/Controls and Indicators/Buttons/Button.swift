@@ -57,12 +57,12 @@ struct ButtonRoleParseStrategy: ParseStrategy {
         case "destructive":
             return .destructive
         case "close":
-            if #available(iOS 26.0, macOS 26.0, *) {
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return .close
             }
             throw FyreControlParseError()
         case "confirm":
-            if #available(iOS 26.0, macOS 26.0, *) {
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return .confirm
             }
             throw FyreControlParseError()

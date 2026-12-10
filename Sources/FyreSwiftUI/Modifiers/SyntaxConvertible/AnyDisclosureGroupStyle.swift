@@ -21,17 +21,23 @@ public struct AnyDisclosureGroupStyle: SyntaxConvertible, Sendable {
     }
 }
 
+#if !os(tvOS) && !os(watchOS)
 @MainActor
 private func _unboxDisclosureGroupStyle(style: some DisclosureGroupStyle, on view: some View) -> AnyView {
     AnyView(view.disclosureGroupStyle(style))
 }
+#endif
 
 extension View {
     @MainActor
     func disclosureGroupStyle(_ style: AnyDisclosureGroupStyle) -> AnyView {
+        #if !os(tvOS) && !os(watchOS)
         switch style.style {
         case .automatic:
             return _unboxDisclosureGroupStyle(style: AutomaticDisclosureGroupStyle(), on: self)
         }
+        #else
+        return AnyView(self)
+        #endif
     }
 }

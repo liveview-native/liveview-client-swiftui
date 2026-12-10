@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftSyntax
 
-#if os(tvOS) || os(visionOS)
 /// Modifier for setting the hover effect on a list row.
 ///
 /// Usage:
@@ -10,26 +9,33 @@ import SwiftSyntax
 /// <text modifiers="listRowHoverEffect(.highlight)">
 /// <text modifiers="listRowHoverEffect(.lift)">
 /// ```
-@available(tvOS 17.0, visionOS 1.0, *)
 public enum ListRowHoverEffectModifier: @unchecked Sendable {
+    #if os(visionOS)
     case listRowHoverEffect(SwiftUI.HoverEffect?)
+    #endif
 }
 
-@available(tvOS 17.0, visionOS 1.0, *)
 extension ListRowHoverEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "listRowHoverEffect" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(visionOS)
         let value0: SwiftUI.HoverEffect? = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUI.HoverEffect(syntax: $0.expression) }) ?? nil
         self = .listRowHoverEffect(value0)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "ListRowHoverEffectModifier", errors: [])
+        #endif
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(visionOS)
         switch self {
         case .listRowHoverEffect(let value0):
             _content.listRowHoverEffect(value0)
         }
+        #else
+        _content
+        #endif
     }
 }
-#endif

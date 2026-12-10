@@ -32,19 +32,21 @@ extension ScrollEdgeEffectStyleModifier: RuntimeViewModifier {
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+        switch self {
         case .scrollEdgeEffectStyle(let value0Any, for: let forAny):
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
                 if let value0 = value0Any as? SwiftUI.ScrollEdgeEffectStyle?, let `for` = forAny as? SwiftUICore.Edge.Set {
-        _content.scrollEdgeEffectStyle(value0, for: `for`)
-    } else {
-        _content
-    }
+                    _content.scrollEdgeEffectStyle(value0, for: `for`)
+                } else {
+                    _content
+                }
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

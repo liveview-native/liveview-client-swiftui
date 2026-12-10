@@ -7,8 +7,10 @@ public struct AnyTabViewStyle: SyntaxConvertible, Sendable {
         #if !os(macOS)
         case page
         #endif
+        #if !os(watchOS)
         case sidebarAdaptable
         case tabBarOnly
+        #endif
     }
     
     let style: Style
@@ -25,10 +27,12 @@ public struct AnyTabViewStyle: SyntaxConvertible, Sendable {
             case "page":
                 self.style = .page
             #endif
+            #if !os(watchOS)
             case "sidebarAdaptable":
                 self.style = .sidebarAdaptable
             case "tabBarOnly":
                 self.style = .tabBarOnly
+            #endif
             default:
                 return nil
             }
@@ -55,10 +59,12 @@ extension View {
         case .page:
             return _unbox(style: .page, on: self)
         #endif
+        #if !os(watchOS)
         case .sidebarAdaptable:
             return _unbox(style: .sidebarAdaptable, on: self)
         case .tabBarOnly:
             return _unbox(style: .tabBarOnly, on: self)
+        #endif
         }
     }
 }

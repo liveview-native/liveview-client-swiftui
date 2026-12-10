@@ -57,7 +57,12 @@ private struct OrnamentModifierBody: View {
     var body: some View {
         switch modifier {
         case .ornament(let visibility, let attachmentAnchor, let contentAlignment, let ornamentContent):
-            content.ornament(visibility: visibility, attachmentAnchor: attachmentAnchor, contentAlignment: contentAlignment) {
+            let alignment3D = Alignment3D(
+                horizontal: contentAlignment.horizontal,
+                vertical: contentAlignment.vertical,
+                depth: .center
+            )
+            content.ornament(visibility: visibility, attachmentAnchor: attachmentAnchor, contentAlignment: alignment3D) {
                 ornamentContent
             }
         }

@@ -31,14 +31,17 @@ public struct AnyMenuStyle: SyntaxConvertible, Sendable {
     }
 }
 
+#if !os(watchOS)
 @MainActor
 private func _unboxMenuStyle(style: some MenuStyle, on view: some View) -> AnyView {
     AnyView(view.menuStyle(style))
 }
+#endif
 
 extension View {
     @MainActor
     func menuStyle(_ style: AnyMenuStyle) -> AnyView {
+        #if !os(watchOS)
         switch style.style {
         case .automatic:
             return _unboxMenuStyle(style: DefaultMenuStyle(), on: self)
@@ -49,5 +52,8 @@ extension View {
             return _unboxMenuStyle(style: BorderlessButtonMenuStyle(), on: self)
         #endif
         }
+        #else
+        return AnyView(self)
+        #endif
     }
 }

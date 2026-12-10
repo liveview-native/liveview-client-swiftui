@@ -1,0 +1,125 @@
+name: FyreShowcase
+options:
+  bundleIdPrefix: dev.fyre
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+    tvOS: "18.0"
+    watchOS: "11.0"
+    visionOS: "2.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  LiveViewClientSwiftUI:
+    path: ../..
+
+targets:
+  FyreShowcase:
+    type: application
+    supportedDestinations:
+      - iOS
+      - macOS
+      - tvOS
+      - visionOS
+    deploymentTarget:
+      iOS: "18.0"
+      macOS: "15.0"
+      tvOS: "18.0"
+      visionOS: "2.0"
+    sources:
+      - path: Sources
+      - path: Resources
+    dependencies:
+      - package: LiveViewClientSwiftUI
+        product: FyreBridge
+      - package: LiveViewClientSwiftUI
+        product: FyreSwiftUI
+      - package: LiveViewClientSwiftUI
+        product: FyreShowcaseKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.fyre.showcase
+        PRODUCT_NAME: FyreShowcase
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_CFBundleDisplayName: "Fyre Showcase"
+        INFOPLIST_KEY_UILaunchScreen_Generation: true
+        INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.developer-tools"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        TARGETED_DEVICE_FAMILY: "1,2,3,7"
+        SUPPORTS_MACCATALYST: false
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: false
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: false
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": false
+        "CODE_SIGNING_ALLOWED[sdk=appletvsimulator*]": false
+        "CODE_SIGNING_ALLOWED[sdk=xrsimulator*]": false
+        "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
+        ENABLE_APP_SANDBOX: false
+        ENABLE_HARDENED_RUNTIME: false
+        ENABLE_PREVIEWS: true
+
+  FyreShowcaseWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: Sources
+      - path: Resources
+    dependencies:
+      - package: LiveViewClientSwiftUI
+        product: FyreBridge
+      - package: LiveViewClientSwiftUI
+        product: FyreSwiftUI
+      - package: LiveViewClientSwiftUI
+        product: FyreShowcaseKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.fyre.showcase.watch
+        PRODUCT_NAME: FyreShowcaseWatch
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: true
+        INFOPLIST_KEY_CFBundleDisplayName: "Fyre Watch"
+        INFOPLIST_KEY_WKApplication: true
+        INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp: true
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGNING_ALLOWED[sdk=watchsimulator*]": false
+        ENABLE_PREVIEWS: true
+
+schemes:
+  FyreShowcase:
+    build:
+      targets:
+        FyreShowcase: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
+
+  FyreShowcaseWatch:
+    build:
+      targets:
+        FyreShowcaseWatch: all
+    run:
+      config: Debug
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release

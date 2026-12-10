@@ -46,7 +46,12 @@ extension ContextMenuModifier: RuntimeViewModifier {
         case .menuItems(let menuItems):
             _content.contextMenu { menuItems }
         case .menuItemsWithPreview(let menuItems, let preview):
+            #if !os(watchOS)
             _content.contextMenu(menuItems: { menuItems }, preview: { preview })
+            #else
+            let _ = preview
+            _content.contextMenu { menuItems }
+            #endif
         }
     }
 }

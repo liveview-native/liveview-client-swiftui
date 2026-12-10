@@ -14,6 +14,7 @@ extension FileDialogConfirmationLabelModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogConfirmationLabel" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ String(syntax: $0.expression) }) else {
@@ -50,9 +51,13 @@ extension FileDialogConfirmationLabelModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "FileDialogConfirmationLabelModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileDialogConfirmationLabelModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .fileDialogConfirmationLabelWithString(let value0):
             _content.fileDialogConfirmationLabel(value0)
@@ -63,5 +68,8 @@ extension FileDialogConfirmationLabelModifier: RuntimeViewModifier {
         case .fileDialogConfirmationLabelWithFoundationLocalizedStringResource(let value0):
             _content.fileDialogConfirmationLabel(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

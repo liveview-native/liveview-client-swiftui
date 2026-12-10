@@ -11,6 +11,7 @@ extension FileDialogImportsUnresolvedAliasesModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogImportsUnresolvedAliases" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
@@ -22,12 +23,19 @@ extension FileDialogImportsUnresolvedAliasesModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "FileDialogImportsUnresolvedAliasesModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileDialogImportsUnresolvedAliasesModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .fileDialogImportsUnresolvedAliases(let value0):
             _content.fileDialogImportsUnresolvedAliases(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

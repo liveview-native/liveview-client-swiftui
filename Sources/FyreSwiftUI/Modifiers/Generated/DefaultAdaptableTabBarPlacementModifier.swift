@@ -27,7 +27,7 @@ extension DefaultAdaptableTabBarPlacementModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .defaultAdaptableTabBarPlacement(let value0):
-            #if !os(macOS)
+            #if os(iOS)
             _content.defaultAdaptableTabBarPlacement(value0)
             #else
             let _ = value0

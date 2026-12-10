@@ -11,12 +11,11 @@ extension ContainerBackgroundPlacement: SyntaxConvertible {
         let name = memberAccess.declName.baseName.text
 
         switch name {
-        #if os(watchOS)
+        #if os(iOS) || os(watchOS)
         case "navigation": self = .navigation
-        case "tabView": self = .tabView
         #endif
-        #if os(iOS) || os(tvOS) || os(visionOS)
-        case "navigation": self = .navigation
+        #if os(watchOS)
+        case "tabView": self = .tabView
         #endif
         default: return nil
         }

@@ -31,19 +31,21 @@ extension DisclosureGroupStyleModifier: RuntimeViewModifier {
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS)
+        switch self {
         case .disclosureGroupStyle(let value0Any):
             if #available(iOS 16.0, macOS 13.0, *) {
                 if let value0 = value0Any as? AnyDisclosureGroupStyle {
-        _content.disclosureGroupStyle(value0)
-    } else {
-        _content
-    }
+                    _content.disclosureGroupStyle(value0)
+                } else {
+                    _content
+                }
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

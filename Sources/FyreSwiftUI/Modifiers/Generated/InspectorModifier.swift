@@ -24,21 +24,28 @@ extension InspectorModifier: RuntimeViewModifier {
     public static var baseName: String { "inspector" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS)
         if let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
            let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {
             self = .isPresented(isPresented: isPresented, content: content)
             return
         }
+        #endif
 
         throw ModifierParseError.noMatchingVariant(modifier: "InspectorModifier", errors: [])
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS)
         InspectorModifierBody(modifier: self, content: _content)
+        #else
+        _content
+        #endif
     }
 }
 
+#if os(iOS) || os(macOS)
 @available(iOS 17.0, macOS 14.0, *)
 private struct InspectorModifierBody: View {
     let modifier: InspectorModifier
@@ -60,3 +67,4 @@ private struct InspectorModifierBody: View {
         }
     }
 }
+#endif

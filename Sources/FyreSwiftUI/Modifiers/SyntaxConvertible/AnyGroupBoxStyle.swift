@@ -21,17 +21,23 @@ public struct AnyGroupBoxStyle: SyntaxConvertible, Sendable {
     }
 }
 
+#if !os(tvOS) && !os(watchOS)
 @MainActor
 private func _unboxGroupBoxStyle(style: some GroupBoxStyle, on view: some View) -> AnyView {
     AnyView(view.groupBoxStyle(style))
 }
+#endif
 
 extension View {
     @MainActor
     func groupBoxStyle(_ style: AnyGroupBoxStyle) -> AnyView {
+        #if !os(tvOS) && !os(watchOS)
         switch style.style {
         case .automatic:
             return _unboxGroupBoxStyle(style: DefaultGroupBoxStyle(), on: self)
         }
+        #else
+        return AnyView(self)
+        #endif
     }
 }

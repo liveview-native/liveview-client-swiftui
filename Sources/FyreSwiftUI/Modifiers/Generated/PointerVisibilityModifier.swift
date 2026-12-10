@@ -28,7 +28,12 @@ extension PointerVisibilityModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .pointerVisibility(let visibility):
+            #if os(macOS)
             _content.pointerVisibility(visibility)
+            #else
+            let _ = visibility
+            _content
+            #endif
         }
     }
 }

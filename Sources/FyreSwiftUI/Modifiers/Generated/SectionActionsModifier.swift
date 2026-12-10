@@ -11,6 +11,7 @@ extension SectionActionsModifier: RuntimeViewModifier {
     public static var baseName: String { "sectionActions" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
@@ -22,12 +23,19 @@ extension SectionActionsModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "SectionActionsModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "SectionActionsModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .sectionActions(content: let content):
             _content.sectionActions(content: { content })
         }
+        #else
+        _content
+        #endif
     }
 }

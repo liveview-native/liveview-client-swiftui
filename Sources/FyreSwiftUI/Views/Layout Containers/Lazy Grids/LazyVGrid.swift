@@ -46,10 +46,12 @@ struct HorizontalAlignmentParseStrategy: ParseStrategy, Sendable {
             return .center
         case "trailing":
             return .trailing
+        #if !os(tvOS) && !os(watchOS)
         case "listRowSeparatorLeading":
             return .listRowSeparatorLeading
         case "listRowSeparatorTrailing":
             return .listRowSeparatorTrailing
+        #endif
         default:
             throw FyreContainerParseError.invalidValue(value)
         }

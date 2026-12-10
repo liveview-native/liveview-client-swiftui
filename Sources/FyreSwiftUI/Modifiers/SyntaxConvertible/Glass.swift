@@ -3,6 +3,7 @@ import SwiftSyntax
 
 // MARK: - Glass
 
+#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *)
 extension Glass: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
@@ -65,6 +66,7 @@ extension Glass: SyntaxConvertible {
         return nil
     }
 }
+#endif
 
 // MARK: - GlassEffectTransition
 

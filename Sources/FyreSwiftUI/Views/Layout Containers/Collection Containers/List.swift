@@ -80,6 +80,7 @@ struct List: View {
     var body: some View {
         if usesSelection {
             if allowsMultipleSelection {
+                #if !os(watchOS)
                 SwiftUI.List(selection: multiSelectionBinding) {
                     node.childrenViews()
                 }
@@ -93,6 +94,11 @@ struct List: View {
                         localMultiSelection = Set(newValue)
                     }
                 }
+                #else
+                SwiftUI.List {
+                    node.childrenViews()
+                }
+                #endif
             } else {
                 SwiftUI.List(selection: singleSelectionBinding) {
                     node.childrenViews()

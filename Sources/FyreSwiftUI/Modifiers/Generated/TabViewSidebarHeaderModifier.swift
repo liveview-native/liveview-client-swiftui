@@ -11,23 +11,37 @@ extension TabViewSidebarHeaderModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewSidebarHeader" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if !os(watchOS)
         var errors: [Error] = []
-        do {
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarHeaderModifier", argument: "content")
+        if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
+            do {
+                guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+                    throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarHeaderModifier", argument: "content")
+                }
+                self = .tabViewSidebarHeader(content: content)
+                return
+            } catch {
+                errors.append(error)
             }
-            self = .tabViewSidebarHeader(content: content)
-            return
-        } catch {
-            errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarHeaderModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarHeaderModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if !os(watchOS)
         switch self {
         case .tabViewSidebarHeader(content: let content):
-            _content.tabViewSidebarHeader(content: { content })
+            if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
+                _content.tabViewSidebarHeader(content: { content })
+            } else {
+                _content
+            }
         }
+        #else
+        _content
+        #endif
     }
 }

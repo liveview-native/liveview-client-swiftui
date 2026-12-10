@@ -67,9 +67,11 @@ extension AnyShapeStyle: SyntaxConvertible {
             case "background":
                 self = .init(BackgroundStyle())
                 return
+            #if !os(watchOS) && !os(tvOS)
             case "selection":
                 self = .init(SelectionShapeStyle.selection)
                 return
+            #endif
             case "separator":
                 self = .init(SeparatorShapeStyle.separator)
                 return
@@ -85,9 +87,11 @@ extension AnyShapeStyle: SyntaxConvertible {
             case "fill":
                 self = .init(FillShapeStyle.fill)
                 return
+            #if !os(visionOS)
             case "windowBackground":
                 self = .init(WindowBackgroundShapeStyle.windowBackground)
                 return
+            #endif
             default:
                 break
             }
@@ -109,9 +113,11 @@ extension AnyShapeStyle: SyntaxConvertible {
             case "ultraThickMaterial":
                 self = .init(Material.ultraThickMaterial)
                 return
+            #if !os(watchOS) && !os(tvOS)
             case "bar":
                 self = .init(Material.bar)
                 return
+            #endif
             default:
                 break
             }

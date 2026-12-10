@@ -123,10 +123,12 @@ extension SearchScopeActivation: SyntaxConvertible {
         switch memberAccess.declName.baseName.text {
         case "automatic":
             self = .automatic
+        #if !os(tvOS)
         case "onTextEntry":
             self = .onTextEntry
         case "onSearchPresentation":
             self = .onSearchPresentation
+        #endif
         default:
             return nil
         }

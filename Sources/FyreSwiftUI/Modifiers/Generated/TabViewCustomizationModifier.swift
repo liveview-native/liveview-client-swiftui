@@ -18,6 +18,7 @@ extension TabViewCustomizationModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewCustomization" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         if let firstArg = syntax.arguments.first,
            let nodeBinding = NodeBinding<TabViewCustomizationState>(syntax: firstArg.expression) {
             self = .customizationBinding(nodeBinding)
@@ -28,17 +29,23 @@ extension TabViewCustomizationModifier: RuntimeViewModifier {
             self = .customizationNone
             return
         }
+        #endif
 
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewCustomizationModifier", errors: [])
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         TabViewCustomizationModifierBody(modifier: self, content: _content)
+        #else
+        _content
+        #endif
     }
 }
 
-@available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
+#if os(iOS) || os(macOS) || os(visionOS)
+@available(iOS 18.0, macOS 15.0, visionOS 2.0, *)
 private struct TabViewCustomizationModifierBody: View {
     let modifier: TabViewCustomizationModifier
     let content: TabViewCustomizationModifier.Content
@@ -67,6 +74,7 @@ private struct TabViewCustomizationModifierBody: View {
         }
     }
 }
+#endif
 
 extension NodeBinding where Value == TabViewCustomizationState {
     @MainActor

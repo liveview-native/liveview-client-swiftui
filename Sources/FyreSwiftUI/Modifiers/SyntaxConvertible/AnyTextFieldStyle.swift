@@ -14,8 +14,10 @@ public struct AnyTextFieldStyle: TextFieldStyle, @preconcurrency SyntaxConvertib
                 self.style = .automatic
             case "plain":
                 self.style = .plain
+            #if !os(tvOS) && !os(watchOS)
             case "roundedBorder":
                 self.style = .roundedBorder
+            #endif
             default:
                 return nil
             }

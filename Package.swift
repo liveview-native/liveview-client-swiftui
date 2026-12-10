@@ -857,7 +857,7 @@ func filterIncludedFiles(_ files: [String], filter: [String]) -> [String] {
 
 let package = Package(
     name: "FyreSwiftUI",
-    platforms: [.iOS(.v18), .macOS(.v15)],
+    platforms: [.iOS(.v18), .macOS(.v15), .tvOS(.v18), .watchOS(.v11), .visionOS(.v2)],
     products: [
         .library(
             name: "FyreBridge",
@@ -865,6 +865,9 @@ let package = Package(
         .library(
             name: "FyreSwiftUI",
             targets: ["FyreSwiftUI"]),
+        .library(
+            name: "FyreShowcaseKit",
+            targets: ["FyreShowcaseKit"]),
         .executable(
             name: "FyrePreviewApp",
             targets: ["FyrePreviewApp"]),
@@ -892,11 +895,19 @@ let package = Package(
                 .product(name: "SwiftParser", package: "swift-syntax")
             ]
         ),
+        .target(
+            name: "FyreShowcaseKit",
+            dependencies: [
+                "FyreBridge",
+                "FyreSwiftUI",
+            ]
+        ),
         .executableTarget(
             name: "FyrePreviewApp",
             dependencies: [
                 "FyreBridge",
                 "FyreSwiftUI",
+                "FyreShowcaseKit",
             ]
         ),
         .testTarget(
@@ -908,6 +919,7 @@ let package = Package(
             dependencies: [
                 "FyreBridge",
                 "FyreSwiftUI",
+                "FyreShowcaseKit",
                 .product(name: "SwiftSyntax", package: "swift-syntax"),
             ]
         ),

@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftSyntax
 
+#if !os(watchOS)
 extension Shader: SyntaxConvertible {
     /// Parses Shader syntax from ShaderLibrary member access.
     /// Examples:
@@ -159,6 +160,7 @@ extension Shader.Argument: SyntaxConvertible {
         }
     }
 }
+#endif
 
 extension Float: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {

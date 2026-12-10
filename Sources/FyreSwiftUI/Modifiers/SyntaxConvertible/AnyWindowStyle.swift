@@ -49,32 +49,30 @@ public struct AnyWindowStyle: SyntaxConvertible, Sendable {
     }
 }
 
+#if os(macOS)
 @MainActor
-@available(macOS 13.0, visionOS 1.0, *)
+@available(macOS 13.0, *)
 private func _unboxWindowStyle(style: some WindowStyle, on view: some View) -> AnyView {
     AnyView(view.presentedWindowStyle(style))
 }
+#endif
 
 extension View {
     @MainActor
     @available(macOS 13.0, visionOS 1.0, *)
     func presentedWindowStyle(_ style: AnyWindowStyle) -> AnyView {
+        #if os(macOS)
         switch style.style {
         case .automatic:
             return _unboxWindowStyle(style: .automatic, on: self)
-        #if os(macOS)
         case .hiddenTitleBar:
             return _unboxWindowStyle(style: .hiddenTitleBar, on: self)
         case .titleBar:
             return _unboxWindowStyle(style: .titleBar, on: self)
-        #endif
-        #if os(visionOS)
-        case .plain:
-            return _unboxWindowStyle(style: .plain, on: self)
-        case .volumetric:
-            return _unboxWindowStyle(style: .volumetric, on: self)
-        #endif
         }
+        #else
+        return AnyView(self)
+        #endif
     }
 }
 #endif

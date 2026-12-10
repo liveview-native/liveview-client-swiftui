@@ -253,6 +253,7 @@ extension ParsedGesture {
     @MainActor
     private func makeGestureFromBase(_ base: BaseGesture, node: FyreNode, session: FyreTabSession) -> AnyGesture<Void> {
         switch base {
+        #if !os(tvOS)
         case .drag(let minimumDistance, _):
             return AnyGesture(
                 DragGesture(minimumDistance: minimumDistance)
@@ -274,7 +275,12 @@ extension ParsedGesture {
                     }
                     .map { _ in () }
             )
+        #else
+        case .drag:
+            return makeUnsupportedGesture()
+        #endif
 
+        #if !os(tvOS) && !os(watchOS)
         case .magnification(let minimumScaleDelta):
             return AnyGesture(
                 MagnificationGesture(minimumScaleDelta: minimumScaleDelta)
@@ -298,10 +304,14 @@ extension ParsedGesture {
                     }
                     .map { _ in () }
             )
+        #else
+        case .magnification, .rotation:
+            return makeUnsupportedGesture()
+        #endif
 
         case .longPress(let minimumDuration, let maximumDistance):
             return AnyGesture(
-                LongPressGesture(minimumDuration: minimumDuration, maximumDistance: maximumDistance)
+                makeLongPressGesture(minimumDuration: minimumDuration, maximumDistance: maximumDistance)
                     .onEnded { _ in
                         dispatchEvent(onEnded ?? "longPress", node: node, session: session, detail: ["minimumDuration": minimumDuration])
                     }
@@ -332,6 +342,7 @@ extension ParsedGesture {
 
     @MainActor
     private func makeSequencedGesture(first: BaseGesture, second: BaseGesture, node: FyreNode, session: FyreTabSession) -> AnyGesture<Void> {
+        #if !os(tvOS)
         if case .longPress(let duration, let maxDistance) = first,
            case .drag(let minDistance, _) = second {
             return AnyGesture(
@@ -389,12 +400,14 @@ extension ParsedGesture {
                     .map { _ in () }
             )
         }
+        #endif
 
         return makeGestureFromBase(first, node: node, session: session)
     }
 
     @MainActor
     private func makeSimultaneousGesture(first: BaseGesture, second: BaseGesture, node: FyreNode, session: FyreTabSession) -> AnyGesture<Void> {
+        #if !os(tvOS) && !os(watchOS)
         if case .magnification(let scaleDelta) = first,
            case .rotation(let angleDelta) = second {
             return AnyGesture(
@@ -490,6 +503,7 @@ extension ParsedGesture {
                     .map { _ in () }
             )
         }
+        #endif
 
         return makeGestureFromBase(first, node: node, session: session)
     }
@@ -500,7 +514,7 @@ extension ParsedGesture {
            case .longPress(let duration, let maxDistance) = second {
             return AnyGesture(
                 TapGesture(count: count)
-                    .exclusively(before: LongPressGesture(minimumDuration: duration, maximumDistance: maxDistance))
+                    .exclusively(before: makeLongPressGesture(minimumDuration: duration, maximumDistance: maxDistance))
                     .onEnded { value in
                         switch value {
                         case .first:
@@ -516,7 +530,7 @@ extension ParsedGesture {
         if case .longPress(let duration, let maxDistance) = first,
            case .tap(let count) = second {
             return AnyGesture(
-                LongPressGesture(minimumDuration: duration, maximumDistance: maxDistance)
+                makeLongPressGesture(minimumDuration: duration, maximumDistance: maxDistance)
                     .exclusively(before: TapGesture(count: count))
                     .onEnded { value in
                         switch value {
@@ -532,6 +546,24 @@ extension ParsedGesture {
 
         return makeGestureFromBase(first, node: node, session: session)
     }
+
+    private func makeLongPressGesture(minimumDuration: Double, maximumDistance: CGFloat) -> LongPressGesture {
+        #if os(tvOS)
+        return LongPressGesture(minimumDuration: minimumDuration)
+        #else
+        return LongPressGesture(minimumDuration: minimumDuration, maximumDistance: maximumDistance)
+        #endif
+    }
+
+    #if os(tvOS) || os(watchOS)
+    @MainActor
+    private func makeUnsupportedGesture() -> AnyGesture<Void> {
+        AnyGesture(
+            LongPressGesture(minimumDuration: .greatestFiniteMagnitude)
+                .map { _ in () }
+        )
+    }
+    #endif
 
     // MARK: - Event Dispatch
 

@@ -4,7 +4,9 @@ import SwiftSyntax
 public struct AnyToggleStyle: SyntaxConvertible, Sendable {
     enum Style: Sendable {
         case automatic
+        #if !os(tvOS)
         case button
+        #endif
         case `switch`
         #if os(macOS)
         case checkbox
@@ -20,8 +22,10 @@ public struct AnyToggleStyle: SyntaxConvertible, Sendable {
         switch memberAccess.declName.baseName.text {
         case "automatic":
             self.style = .automatic
+        #if !os(tvOS)
         case "button":
             self.style = .button
+        #endif
         case "switch":
             self.style = .switch
         #if os(macOS)
@@ -45,8 +49,10 @@ extension View {
         switch style.style {
         case .automatic:
             return _unboxToggleStyle(style: DefaultToggleStyle(), on: self)
+        #if !os(tvOS)
         case .button:
             return _unboxToggleStyle(style: ButtonToggleStyle(), on: self)
+        #endif
         case .switch:
             return _unboxToggleStyle(style: SwitchToggleStyle(), on: self)
         #if os(macOS)

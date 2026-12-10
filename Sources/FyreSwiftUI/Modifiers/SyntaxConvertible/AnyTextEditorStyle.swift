@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftSyntax
 
+#if !os(tvOS) && !os(watchOS)
 public struct AnyTextEditorStyle: TextEditorStyle, @preconcurrency SyntaxConvertible {
     let style: any TextEditorStyle
 
@@ -37,3 +38,17 @@ public struct AnyTextEditorStyle: TextEditorStyle, @preconcurrency SyntaxConvert
         }
     }
 }
+#else
+public struct AnyTextEditorStyle: SyntaxConvertible, Sendable {
+    public init?(syntax: some SyntaxProtocol) {
+        return nil
+    }
+}
+
+extension View {
+    @MainActor
+    func textEditorStyle(_ style: AnyTextEditorStyle) -> AnyView {
+        AnyView(self)
+    }
+}
+#endif

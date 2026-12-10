@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftSyntax
 
+#if !os(tvOS) && !os(watchOS)
 extension PaletteSelectionEffect: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
@@ -17,3 +18,4 @@ extension PaletteSelectionEffect: SyntaxConvertible {
         }
     }
 }
+#endif

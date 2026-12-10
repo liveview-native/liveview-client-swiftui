@@ -11,6 +11,7 @@ extension SwipeActionsModifier: RuntimeViewModifier {
     public static var baseName: String { "swipeActions" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if !os(tvOS)
         var errors: [Error] = []
         do {
             let edge: SwiftUICore.HorizontalEdge = syntax.argument(named: "edge").flatMap({ SwiftUICore.HorizontalEdge(syntax: $0.expression) }) ?? .trailing
@@ -24,12 +25,19 @@ extension SwipeActionsModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "SwipeActionsModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "SwipeActionsModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if !os(tvOS)
         switch self {
         case .swipeActions(edge: let edge, allowsFullSwipe: let allowsFullSwipe, content: let content):
             _content.swipeActions(edge: edge, allowsFullSwipe: allowsFullSwipe, content: { content })
         }
+        #else
+        _content
+        #endif
     }
 }

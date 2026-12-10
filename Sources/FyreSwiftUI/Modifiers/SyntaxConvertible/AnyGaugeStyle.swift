@@ -46,14 +46,17 @@ public struct AnyGaugeStyle: SyntaxConvertible, Sendable {
     }
 }
 
+#if !os(tvOS)
 @MainActor
 private func _unboxGaugeStyle(style: some GaugeStyle, on view: some View) -> AnyView {
     AnyView(view.gaugeStyle(style))
 }
+#endif
 
 extension View {
     @MainActor
     func gaugeStyle(_ style: AnyGaugeStyle) -> AnyView {
+        #if !os(tvOS)
         switch style.style {
         case .automatic:
             return _unboxGaugeStyle(style: DefaultGaugeStyle(), on: self)
@@ -74,5 +77,8 @@ extension View {
         case .linearCapacity:
             return _unboxGaugeStyle(style: LinearCapacityGaugeStyle(), on: self)
         }
+        #else
+        return AnyView(self)
+        #endif
     }
 }

@@ -28,11 +28,15 @@ extension TextSelectionModifier: RuntimeViewModifier {
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .textSelectionEnabled:
             _content.textSelection(.enabled)
         case .textSelectionDisabled:
             _content.textSelection(.disabled)
         }
+        #else
+        _content
+        #endif
     }
 }

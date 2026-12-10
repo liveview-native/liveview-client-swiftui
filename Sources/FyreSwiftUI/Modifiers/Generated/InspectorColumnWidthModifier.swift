@@ -12,6 +12,7 @@ extension InspectorColumnWidthModifier: RuntimeViewModifier {
     public static var baseName: String { "inspectorColumnWidth" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS)
         var errors: [Error] = []
         do {
             let min: CoreFoundation.CGFloat? = syntax.argument(named: "min").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
@@ -34,14 +35,21 @@ extension InspectorColumnWidthModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "InspectorColumnWidthModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "InspectorColumnWidthModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS)
         switch self {
         case .inspectorColumnWidthWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatCoreFoundationCGFloatOptional(min: let min, ideal: let ideal, max: let max):
             _content.inspectorColumnWidth(min: min, ideal: ideal, max: max)
         case .inspectorColumnWidthWithCoreFoundationCGFloat(let value0):
             _content.inspectorColumnWidth(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

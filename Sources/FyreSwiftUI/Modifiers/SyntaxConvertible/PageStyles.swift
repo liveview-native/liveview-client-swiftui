@@ -29,8 +29,10 @@ extension PageIndexViewStyle.BackgroundDisplayMode: SyntaxConvertible {
 
         switch name {
         case "automatic": self = .automatic
+        #if !os(watchOS)
         case "interactive": self = .interactive
         case "always": self = .always
+        #endif
         case "never": self = .never
         default: return nil
         }

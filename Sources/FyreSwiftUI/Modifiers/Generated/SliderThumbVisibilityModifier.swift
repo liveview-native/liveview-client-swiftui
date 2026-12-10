@@ -13,8 +13,8 @@ extension SliderThumbVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "sliderThumbVisibility" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
-        var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(watchOS) || os(visionOS)
+        var errors: [Error] = []
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, watchOS 26.0, *) {
             do {
                 guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
@@ -26,13 +26,15 @@ extension SliderThumbVisibilityModifier: RuntimeViewModifier {
                 errors.append(error)
             }
         }
-        #endif
         throw ModifierParseError.noMatchingVariant(modifier: "SliderThumbVisibilityModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "SliderThumbVisibilityModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS) || os(watchOS) || os(visionOS)
+        switch self {
         case .sliderThumbVisibility(let value0Any):
             if #available(iOS 26.0, macOS 26.0, visionOS 26.0, watchOS 26.0, *) {
                 if let value0 = value0Any as? SwiftUICore.Visibility {
@@ -43,7 +45,9 @@ extension SliderThumbVisibilityModifier: RuntimeViewModifier {
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

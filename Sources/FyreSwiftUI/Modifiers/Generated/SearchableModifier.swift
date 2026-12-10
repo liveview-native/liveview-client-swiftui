@@ -146,6 +146,7 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
     var body: some View {
         if let node, let session {
             let textBinding = text.binding(node: node, session: session)
+            #if !os(tvOS) && !os(watchOS)
             let tokensBinding = parseTokensBinding(tokens, node: node, session: session)
 
             if let suggestedTokens {
@@ -191,6 +192,13 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
                     }
                 }
             }
+            #else
+            if let prompt {
+                content.searchable(text: textBinding, placement: placement, prompt: prompt)
+            } else {
+                content.searchable(text: textBinding, placement: placement)
+            }
+            #endif
         } else {
             content
         }

@@ -27,7 +27,12 @@ extension ScrollContentBackgroundModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .scrollContentBackground(let value0):
+            #if !os(tvOS)
             _content.scrollContentBackground(value0)
+            #else
+            let _ = value0
+            _content
+            #endif
         }
     }
 }

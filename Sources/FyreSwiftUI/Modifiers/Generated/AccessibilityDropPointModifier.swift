@@ -131,6 +131,7 @@ extension AccessibilityDropPointModifier: RuntimeViewModifier {
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreTextSwiftBool(let value0, description: let description, isEnabled: let isEnabled):
             _content.accessibilityDropPoint(value0, description: description, isEnabled: isEnabled)
@@ -149,5 +150,8 @@ extension AccessibilityDropPointModifier: RuntimeViewModifier {
         case .accessibilityDropPointWithSwiftUICoreUnitPointString(let value0, description: let description):
             _content.accessibilityDropPoint(value0, description: description)
         }
+        #else
+        _content
+        #endif
     }
 }

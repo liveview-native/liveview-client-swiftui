@@ -1,4 +1,3 @@
-#if os(iOS) || os(macOS)
 import SwiftUI
 import SwiftSyntax
 
@@ -24,4 +23,3 @@ extension Text.AlignmentStrategy: SyntaxConvertible {
         }
     }
 }
-#endif

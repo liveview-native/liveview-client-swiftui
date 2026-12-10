@@ -11,23 +11,37 @@ extension TabViewSidebarFooterModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewSidebarFooter" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if !os(watchOS)
         var errors: [Error] = []
-        do {
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarFooterModifier", argument: "content")
+        if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
+            do {
+                guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+                    throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarFooterModifier", argument: "content")
+                }
+                self = .tabViewSidebarFooter(content: content)
+                return
+            } catch {
+                errors.append(error)
             }
-            self = .tabViewSidebarFooter(content: content)
-            return
-        } catch {
-            errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarFooterModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarFooterModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if !os(watchOS)
         switch self {
         case .tabViewSidebarFooter(content: let content):
-            _content.tabViewSidebarFooter(content: { content })
+            if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
+                _content.tabViewSidebarFooter(content: { content })
+            } else {
+                _content
+            }
         }
+        #else
+        _content
+        #endif
     }
 }

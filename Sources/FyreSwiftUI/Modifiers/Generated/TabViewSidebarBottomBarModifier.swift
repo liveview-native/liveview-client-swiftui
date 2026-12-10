@@ -11,6 +11,7 @@ extension TabViewSidebarBottomBarModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewSidebarBottomBar" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
@@ -22,12 +23,19 @@ extension TabViewSidebarBottomBarModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarBottomBarModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarBottomBarModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .tabViewSidebarBottomBar(content: let content):
             _content.tabViewSidebarBottomBar(content: { content })
         }
+        #else
+        _content
+        #endif
     }
 }

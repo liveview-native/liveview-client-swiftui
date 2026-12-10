@@ -28,6 +28,7 @@ extension ScrollIndicatorVisibility: SyntaxConvertible {
 
 // MARK: - ScrollDismissesKeyboardMode
 
+#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension ScrollDismissesKeyboardMode: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
@@ -50,6 +51,7 @@ extension ScrollDismissesKeyboardMode: SyntaxConvertible {
         }
     }
 }
+#endif
 
 // MARK: - ScrollTargetBehavior wrapper
 

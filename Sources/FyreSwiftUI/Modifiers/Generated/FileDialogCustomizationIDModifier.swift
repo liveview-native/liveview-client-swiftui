@@ -11,6 +11,7 @@ extension FileDialogCustomizationIDModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogCustomizationID" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ Swift.String(syntax: $0.expression) }) else {
@@ -22,12 +23,19 @@ extension FileDialogCustomizationIDModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "FileDialogCustomizationIDModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileDialogCustomizationIDModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .fileDialogCustomizationID(let value0):
             _content.fileDialogCustomizationID(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

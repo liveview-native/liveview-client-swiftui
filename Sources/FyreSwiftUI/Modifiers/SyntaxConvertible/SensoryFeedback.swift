@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftSyntax
 
-@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
+@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 26.0, *)
 extension SensoryFeedback: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         // Handle member access like .success, .warning, etc.
@@ -63,7 +63,7 @@ extension SensoryFeedback: SyntaxConvertible {
 
 // MARK: - SensoryFeedback.Flexibility
 
-@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
+@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 26.0, *)
 extension SensoryFeedback.Flexibility: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
@@ -83,7 +83,7 @@ extension SensoryFeedback.Flexibility: SyntaxConvertible {
 
 // MARK: - SensoryFeedback.Weight
 
-@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
+@available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 26.0, *)
 extension SensoryFeedback.Weight: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {

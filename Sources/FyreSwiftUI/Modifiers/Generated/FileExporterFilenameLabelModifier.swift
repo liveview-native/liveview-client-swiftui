@@ -14,6 +14,7 @@ extension FileExporterFilenameLabelModifier: RuntimeViewModifier {
     public static var baseName: String { "fileExporterFilenameLabel" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             let value0: SwiftUICore.Text? = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) ?? nil
@@ -50,9 +51,13 @@ extension FileExporterFilenameLabelModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "FileExporterFilenameLabelModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileExporterFilenameLabelModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .fileExporterFilenameLabelWithSwiftUICoreTextOptional(let value0):
             _content.fileExporterFilenameLabel(value0)
@@ -63,5 +68,8 @@ extension FileExporterFilenameLabelModifier: RuntimeViewModifier {
         case .fileExporterFilenameLabelWithString(let value0):
             _content.fileExporterFilenameLabel(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

@@ -1,8 +1,8 @@
 import SwiftUI
 import SwiftSyntax
 
-#if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-@available(iOS 17.0, tvOS 17.0, watchOS 10.0, visionOS 1.0, *)
+#if os(iOS) || os(watchOS) || os(visionOS)
+@available(iOS 17.0, watchOS 10.0, visionOS 1.0, *)
 extension ListSectionSpacing: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         // Handle function calls like .custom(10)

@@ -1,6 +1,7 @@
 import SwiftUI
 import SwiftSyntax
 
+#if !os(watchOS) && !os(tvOS)
 extension BadgeProminence: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
@@ -17,3 +18,4 @@ extension BadgeProminence: SyntaxConvertible {
         }
     }
 }
+#endif

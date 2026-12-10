@@ -59,18 +59,12 @@ private struct OnVolumeViewpointChangeModifierBody<Content: View>: View {
                 name: eventName,
                 detail: [
                     "oldValue": [
-                        "position": ["x": oldValue.position.x, "y": oldValue.position.y, "z": oldValue.position.z],
-                        "rotation": [
-                            "angle": oldValue.rotation.angle.radians,
-                            "axis": ["x": oldValue.rotation.axis.x, "y": oldValue.rotation.axis.y, "z": oldValue.rotation.axis.z]
-                        ]
+                        "squareAzimuth": "\(oldValue.squareAzimuth)",
+                        "description": oldValue.debugDescription
                     ],
                     "newValue": [
-                        "position": ["x": newValue.position.x, "y": newValue.position.y, "z": newValue.position.z],
-                        "rotation": [
-                            "angle": newValue.rotation.angle.radians,
-                            "axis": ["x": newValue.rotation.axis.x, "y": newValue.rotation.axis.y, "z": newValue.rotation.axis.z]
-                        ]
+                        "squareAzimuth": "\(newValue.squareAzimuth)",
+                        "description": newValue.debugDescription
                     ]
                 ]
             )

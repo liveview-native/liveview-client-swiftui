@@ -16,6 +16,7 @@ extension FileMoverModifier: RuntimeViewModifier {
     public static var baseName: String { "fileMover" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FileMoverModifier", argument: "isPresented")
         }
@@ -29,14 +30,22 @@ extension FileMoverModifier: RuntimeViewModifier {
             file: file,
             onCompletion: onCompletion
         )
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileMoverModifier", errors: [])
+        #endif
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         FileMoverModifierBody(modifier: self, content: _content)
+        #else
+        _content
+        #endif
     }
 }
 
+#if os(iOS) || os(macOS) || os(visionOS)
 private struct FileMoverModifierBody: View {
     let modifier: FileMoverModifier
     let content: FileMoverModifier.Content
@@ -84,3 +93,4 @@ private struct FileMoverModifierBody: View {
         }
     }
 }
+#endif

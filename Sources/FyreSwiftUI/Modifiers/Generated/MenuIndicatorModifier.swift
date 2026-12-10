@@ -27,7 +27,12 @@ extension MenuIndicatorModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .menuIndicator(let visibility):
+            #if !os(watchOS)
             _content.menuIndicator(visibility)
+            #else
+            let _ = visibility
+            _content
+            #endif
         }
     }
 }

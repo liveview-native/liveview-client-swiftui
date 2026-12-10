@@ -11,6 +11,7 @@ extension FileDialogDefaultDirectoryModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogDefaultDirectory" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
+        #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
             let value0: Foundation.URL? = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ Foundation.URL(syntax: $0.expression) }) ?? nil
@@ -20,12 +21,19 @@ extension FileDialogDefaultDirectoryModifier: RuntimeViewModifier {
             errors.append(error)
         }
         throw ModifierParseError.noMatchingVariant(modifier: "FileDialogDefaultDirectoryModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "FileDialogDefaultDirectoryModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
+        #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .fileDialogDefaultDirectory(let value0):
             _content.fileDialogDefaultDirectory(value0)
         }
+        #else
+        _content
+        #endif
     }
 }

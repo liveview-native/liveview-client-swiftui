@@ -13,8 +13,8 @@ extension TabViewSearchActivationModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewSearchActivation" }
 
     public init(syntax: FunctionCallExprSyntax) throws {
-        var errors: [Error] = []
         #if os(iOS) || os(macOS)
+        var errors: [Error] = []
         if #available(iOS 26.0, macOS 26.0, *) {
             do {
                 guard let value0 = (syntax.arguments.count > 0 ? syntax.arguments[0] : nil).flatMap({ SwiftUI.TabSearchActivation(syntax: $0.expression) }) else {
@@ -26,13 +26,15 @@ extension TabViewSearchActivationModifier: RuntimeViewModifier {
                 errors.append(error)
             }
         }
-        #endif
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewSearchActivationModifier", errors: errors)
+        #else
+        throw ModifierParseError.noMatchingVariant(modifier: "TabViewSearchActivationModifier", errors: [])
+        #endif
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
         #if os(iOS) || os(macOS)
+        switch self {
         case .tabViewSearchActivation(let value0Any):
             if #available(iOS 26.0, macOS 26.0, *) {
                 if let value0 = value0Any as? SwiftUI.TabSearchActivation {
@@ -43,7 +45,9 @@ extension TabViewSearchActivationModifier: RuntimeViewModifier {
             } else {
                 _content
             }
-        #endif
         }
+        #else
+        _content
+        #endif
     }
 }

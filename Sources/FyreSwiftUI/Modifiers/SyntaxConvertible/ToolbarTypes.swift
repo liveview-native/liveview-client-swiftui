@@ -47,14 +47,18 @@ extension ToolbarRole: SyntaxConvertible {
             switch name {
             case "automatic":
                 self = .automatic
-            #if canImport(UIKit) && !os(watchOS)
+            #if !os(macOS)
             case "navigationStack":
                 self = .navigationStack
+            #endif
+            #if os(iOS) || os(visionOS)
             case "browser":
                 self = .browser
             #endif
+            #if !os(tvOS) && !os(watchOS)
             case "editor":
                 self = .editor
+            #endif
             default:
                 return nil
             }
@@ -76,9 +80,11 @@ extension ToolbarTitleDisplayMode: SyntaxConvertible {
                 self = .automatic
             case "inline":
                 self = .inline
+            #if !os(tvOS) && !os(watchOS)
             case "inlineLarge":
                 self = .inlineLarge
-            #if canImport(UIKit)
+            #endif
+            #if !os(macOS) && !os(tvOS)
             case "large":
                 self = .large
             #endif
@@ -115,14 +121,13 @@ extension Visibility: SyntaxConvertible {
 
 // MARK: - ContentToolbarPlacement
 
-#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *)
+@available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
 extension ContentToolbarPlacement: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
             let name = memberAccess.declName.baseName.text
             switch name {
-            #if !os(macOS)
+            #if os(iOS) || os(visionOS)
             case "tabViewSidebar":
                 self = .tabViewSidebar
             #endif
@@ -134,7 +139,6 @@ extension ContentToolbarPlacement: SyntaxConvertible {
         return nil
     }
 }
-#endif
 
 // MARK: - ColorScheme
 

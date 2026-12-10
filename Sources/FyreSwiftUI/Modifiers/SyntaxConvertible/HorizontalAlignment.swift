@@ -14,10 +14,12 @@ extension HorizontalAlignment: SyntaxConvertible {
                 self = .center
             case "trailing":
                 self = .trailing
+            #if !os(tvOS) && !os(watchOS)
             case "listRowSeparatorLeading":
                 self = .listRowSeparatorLeading
             case "listRowSeparatorTrailing":
                 self = .listRowSeparatorTrailing
+            #endif
             default:
                 return nil
             }
