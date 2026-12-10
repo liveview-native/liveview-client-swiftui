@@ -89,7 +89,6 @@ public struct FyreView: View {
     @State private var isContentVisible: Bool = false
 
     @Namespace private var fyreNamespace
-    @AccessibilityFocusState private var accessibilityFocusedNodeID: FyreNodeID?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
@@ -172,7 +171,7 @@ public struct FyreView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .fyreSessionEnvironment(session, namespace: fyreNamespace)
-        .environment(\.fyreAccessibilityFocus, $accessibilityFocusedNodeID)
+        .modifier(FyreVoiceOverFocusSyncModifier(session: session, isContentVisible: isContentVisible))
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
@@ -193,59 +192,12 @@ public struct FyreView: View {
         .onChange(of: dynamicTypeSize) { _, _ in
             syncCSSEnv(for: session, safeArea: lastSafeAreaInsets)
         }
-        .onChange(of: session.store.focusedNodeID) { _, newFocus in
-            guard session.navigation.activeSheet == nil,
-                  session.navigation.activeFullScreenCover == nil,
-                  session.activeDialog == nil
-            else {
-                return
-            }
-            if accessibilityFocusedNodeID != newFocus {
-                accessibilityFocusedNodeID = newFocus
-            }
-        }
-        .onChange(of: accessibilityFocusedNodeID) { _, newA11yFocus in
-            guard isContentVisible,
-                  session.navigation.activeSheet == nil,
-                  session.navigation.activeFullScreenCover == nil,
-                  session.activeDialog == nil
-            else {
-                return
-            }
-            if newA11yFocus != session.pendingFocusNodeID && newA11yFocus != session.store.focusedNodeID {
-                session.setFocus(newA11yFocus)
-            }
-        }
-        .onChange(of: session.navigation.activeSheet?.id) { _, activeSheetID in
-            if activeSheetID != nil, accessibilityFocusedNodeID != nil {
-                accessibilityFocusedNodeID = nil
-            } else if activeSheetID == nil, accessibilityFocusedNodeID != session.store.focusedNodeID {
-                accessibilityFocusedNodeID = session.store.focusedNodeID
-            }
-        }
-        .onChange(of: session.navigation.activeFullScreenCover?.id) { _, activeCoverID in
-            if activeCoverID != nil, accessibilityFocusedNodeID != nil {
-                accessibilityFocusedNodeID = nil
-            } else if activeCoverID == nil, accessibilityFocusedNodeID != session.store.focusedNodeID {
-                accessibilityFocusedNodeID = session.store.focusedNodeID
-            }
-        }
-        .onChange(of: session.activeDialog?.id) { _, dialogID in
-            if dialogID != nil, accessibilityFocusedNodeID != nil {
-                accessibilityFocusedNodeID = nil
-            } else if dialogID == nil, accessibilityFocusedNodeID != session.store.focusedNodeID {
-                accessibilityFocusedNodeID = session.store.focusedNodeID
-            }
-        }
         .onAppear {
             isContentVisible = true
             syncPreferences()
             syncCSSEnv(for: session, safeArea: lastSafeAreaInsets)
             session.noteFyreViewMounted(true)
             session.setVisibility(scenePhase == .active)
-            if accessibilityFocusedNodeID != session.store.focusedNodeID {
-                accessibilityFocusedNodeID = session.store.focusedNodeID
-            }
         }
         .onDisappear {
             isContentVisible = false
@@ -289,7 +241,10 @@ public struct FyreView: View {
                     && session.navigation.activeFullScreenCover == nil
             )
         )
-        .modifier(FyreFilePickerPresenter(coordinator: engine.filePickerCoordinator))
+        .background {
+            SwiftUI.Color.clear
+                .modifier(FyreFilePickerPresenter(coordinator: engine.filePickerCoordinator))
+        }
         #if DEBUG
         .overlay {
             FyreNodeHighlightOverlay(session: session)
@@ -403,6 +358,58 @@ public struct FyreView: View {
 }
 
 // MARK: - Isolated Child Views & Presenters
+
+/// Bridges DOM focus (`session.store.focusedNodeID`) bidirectionally with SwiftUI's
+/// `@AccessibilityFocusState` in live scenes while staying inactive in offscreen `ImageRenderer`
+/// snapshots (where `.accessibilityFocused` would otherwise suppress subtree rendering).
+@MainActor
+private struct FyreVoiceOverFocusSyncModifier: ViewModifier {
+    let session: FyreTabSession
+    let isContentVisible: Bool
+
+    @AccessibilityFocusState private var accessibilityFocusedNodeID: FyreNodeID?
+    @State private var hasAppearedInLiveScene: Bool = false
+
+    private var hasModalOverlay: Bool {
+        session.navigation.activeSheet != nil
+            || session.navigation.activeFullScreenCover != nil
+            || session.activeDialog != nil
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.fyreAccessibilityFocus, hasAppearedInLiveScene ? $accessibilityFocusedNodeID : nil)
+            .onAppear {
+                if !hasAppearedInLiveScene {
+                    hasAppearedInLiveScene = true
+                }
+                if !hasModalOverlay, accessibilityFocusedNodeID != session.store.focusedNodeID {
+                    accessibilityFocusedNodeID = session.store.focusedNodeID
+                }
+            }
+            .onChange(of: session.store.focusedNodeID) { _, newFocus in
+                guard !hasModalOverlay else { return }
+                if accessibilityFocusedNodeID != newFocus {
+                    accessibilityFocusedNodeID = newFocus
+                }
+            }
+            .onChange(of: accessibilityFocusedNodeID) { _, newA11yFocus in
+                guard isContentVisible, !hasModalOverlay else { return }
+                if newA11yFocus != session.pendingFocusNodeID && newA11yFocus != session.store.focusedNodeID {
+                    session.setFocus(newA11yFocus)
+                }
+            }
+            .onChange(of: hasModalOverlay) { _, modalActive in
+                if modalActive {
+                    if accessibilityFocusedNodeID != nil {
+                        accessibilityFocusedNodeID = nil
+                    }
+                } else if accessibilityFocusedNodeID != session.store.focusedNodeID {
+                    accessibilityFocusedNodeID = session.store.focusedNodeID
+                }
+            }
+    }
+}
 
 /// Renders the live document root (or empty-root navigation error view) without
 /// forcing `FyreView.body` to re-evaluate when the DOM root or navigation errors update.
