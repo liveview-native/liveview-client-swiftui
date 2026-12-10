@@ -417,6 +417,9 @@ public final class FyreImageLoader: Sendable {
         }
         try Task.checkCancellation()
 
+        let signpost = FyreSignposts.beginInterval("ImageLoad")
+        defer { FyreSignposts.endInterval("ImageLoad", signpost) }
+
         let (entryID, sharedTask) = acquireOrCreateInFlight(for: url)
         let released = Mutex<Bool>(false)
 

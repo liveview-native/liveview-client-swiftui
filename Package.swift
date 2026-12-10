@@ -40,11 +40,17 @@ let package = Package(
     targets: [
         .target(
             name: "FyreBridge",
-            dependencies: []
+            dependencies: [],
+            resources: [
+                .copy("PrivacyInfo.xcprivacy"),
+            ]
         ),
         .target(
             name: "FyreSwiftUI",
-            dependencies: ["FyreBridge"]
+            dependencies: ["FyreBridge"],
+            resources: [
+                .copy("PrivacyInfo.xcprivacy"),
+            ]
         ),
         .target(
             name: "FyreLocation",

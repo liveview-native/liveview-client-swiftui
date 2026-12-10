@@ -108,6 +108,9 @@ public final class ModifierParser {
         _ input: String,
         registry: FyreElementRegistry
     ) -> ParsedModifierCollection {
+        let signpost = FyreSignposts.beginInterval("ModifierParse")
+        defer { FyreSignposts.endInterval("ModifierParse", signpost) }
+
         let byteCount = input.utf8.count
         if byteCount > maxInputBytes {
             return makeOversizedResult(input: input, byteCount: byteCount)

@@ -106,6 +106,9 @@ public final class FyreNodeStore {
     /// `.sequenceGap(expected:received:)` is returned.
     @discardableResult
     public func apply(_ commit: RenderCommit) -> ApplyResult {
+        let signpost = FyreSignposts.beginInterval("ApplyCommit")
+        defer { FyreSignposts.endInterval("ApplyCommit", signpost) }
+
         let startsWithReset: Bool
         if case .resetDocument = commit.ops.first {
             startsWithReset = true

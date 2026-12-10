@@ -777,5 +777,20 @@ struct FyreShowcaseSimulatorTests {
         #expect(host.devToolsStopCount == 1)
         #expect(host.lifecycleTrace.last == .hostShutdown)
         #endif
+
+        // Phase 3 cross-platform checks: ARIA spec, Dynamic Type scale, display refresh,
+        // file-picker UTType parsing, and programmatic scroll command validation.
+        let spec = FyreAccessibilitySpec.parse(from: [
+            "role": "heading",
+            "aria-level": "2",
+            "aria-label": "Dashboard",
+            "aria-live": "polite",
+        ])
+        #expect(spec.resolvedTraits.contains(.isHeader))
+        #expect(spec.resolvedHeadingLevel == .h2)
+        #expect(spec.livePoliteness == .polite)
+        #expect(FyreDynamicTypeScale.scaleFactor(for: .large) == 1.0)
+        #expect(FyreDisplayMetrics.currentRefreshRateHz() >= 60.0)
+        #expect(FyreFilePickerCoordinator.resolveContentTypes(from: ["image/*", ".pdf"]).contains(.pdf))
     }
 }

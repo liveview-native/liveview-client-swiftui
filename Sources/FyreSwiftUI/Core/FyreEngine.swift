@@ -89,6 +89,9 @@ public final class FyreEngine {
     @ObservationIgnored
     nonisolated(unsafe) private var delegateBridge: FyreHostDelegateBridge?
 
+    @ObservationIgnored
+    private let memoryPressureMonitor = FyreMemoryPressureMonitor()
+
     public init(
         host: any FyreEngineHost,
         registry: FyreElementRegistry = .standard(),
@@ -220,6 +223,9 @@ public final class FyreEngine {
             }
             #endif
 
+            self.memoryPressureMonitor.start { [weak self] level in
+                self?.handleMemoryPressure(level)
+            }
             self.isStarted = true
         }
 
@@ -344,6 +350,7 @@ public final class FyreEngine {
 
         isStarted = false
         shutdownEpoch &+= 1
+        memoryPressureMonitor.stop()
 
         let inFlightStart = startTask
         inFlightStart?.cancel()
