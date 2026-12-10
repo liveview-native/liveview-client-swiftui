@@ -11,13 +11,32 @@ extension SheetModifier: RuntimeViewModifier {
     public static var baseName: String { "sheet" }
 
     public init(syntax: ModifierCall) throws {
-        if let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
-           let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {
-            self = .isPresented(isPresented: isPresented, content: content)
-            return
+        try syntax.validateArguments(
+            allowedLabels: ["isPresented", "content"],
+            maxUnlabeled: 0,
+            modifier: "SheetModifier"
+        )
+        guard let isPresentedArg = syntax.argument(named: "isPresented") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SheetModifier", argument: "isPresented")
         }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "SheetModifier", errors: [])
+        guard let isPresented = NodeBinding<Bool>(syntax: isPresentedArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SheetModifier",
+                argument: "isPresented",
+                reason: "expected a $binding reference"
+            )
+        }
+        guard let contentArg = syntax.argument(named: "content") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SheetModifier", argument: "content")
+        }
+        guard let content = ViewReference(syntax: contentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SheetModifier",
+                argument: "content",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .isPresented(isPresented: isPresented, content: content)
     }
 
     @ViewBuilder
@@ -32,16 +51,32 @@ private struct SheetModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let activeNamespace = fyreNamespace ?? fyreContext.namespace
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let boundContext = FyreRenderContext(
+                session: activeSession,
+                node: activeNode,
+                namespace: activeNamespace,
+                isFrozenSnapshot: frozen
+            )
             switch modifier {
             case .isPresented(let isPresented, let sheetContent):
-                content.sheet(isPresented: isPresented.binding(node: node, session: session)) {
+                let binding = frozen ? .constant(false) : isPresented.binding(node: activeNode, session: activeSession)
+                content.sheet(isPresented: binding) {
                     sheetContent
-                        .environment(node)
-                        .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                        .environment(\.fyreStackAxis, nil)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(activeNode)
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
                 }
             }
         } else {

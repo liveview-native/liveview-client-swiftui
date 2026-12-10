@@ -101,7 +101,12 @@ public struct FyreDiagnosticEvent: Identifiable, Sendable, Equatable {
 /// went wrong, **where** in the VML tree it occurred, and **how** to fix it.
 @MainActor
 public enum FyreDiagnostics {
-    private static let maxDedupeKeys = 256
+    private static let maxDedupeKeys = 1024
+
+    private nonisolated static let stderrQueue = DispatchQueue(
+        label: "dev.fyre.swiftui.diagnostics.stderr",
+        qos: .utility
+    )
 
     /// Minimum severity emitted to logs and `stderr`.
     #if DEBUG
@@ -125,7 +130,8 @@ public enum FyreDiagnostics {
 
     private static var observers: [UUID: @MainActor (FyreDiagnosticEvent) -> Void] = [:]
     private static var seenDedupeKeys: Set<String> = []
-    private static var dedupeOrder: [String] = []
+    private static var dedupeRing: [String] = []
+    private static var dedupeCursor: Int = 0
     private static var loggers: [FyreDiagnosticCategory: Logger] = [:]
 
     /// Registers an additional observer invoked for every emitted event alongside ``onEvent``.
@@ -146,7 +152,9 @@ public enum FyreDiagnostics {
 
     private static func notifyObservers(_ event: FyreDiagnosticEvent) {
         onEvent?(event)
-        for observer in observers.values {
+        let tokens = Array(observers.keys)
+        for token in tokens {
+            guard let observer = observers[token] else { continue }
             observer(event)
         }
     }
@@ -154,7 +162,8 @@ public enum FyreDiagnostics {
     /// Clears the deduplication ring (useful between test runs or hot reloads).
     public static func resetDeduplication() {
         seenDedupeKeys.removeAll(keepingCapacity: false)
-        dedupeOrder.removeAll(keepingCapacity: false)
+        dedupeRing.removeAll(keepingCapacity: false)
+        dedupeCursor = 0
     }
 
     /// Formats a concise node identifier such as `<Button#42 id="btn-save">`.
@@ -219,7 +228,9 @@ public enum FyreDiagnostics {
 
         if mirrorToStderr {
             if let data = (consoleLine + "\n").data(using: .utf8) {
-                try? FileHandle.standardError.write(contentsOf: data)
+                stderrQueue.async {
+                    try? FileHandle.standardError.write(contentsOf: data)
+                }
             }
         }
 
@@ -284,10 +295,13 @@ public enum FyreDiagnostics {
         guard seenDedupeKeys.insert(key).inserted else {
             return false
         }
-        dedupeOrder.append(key)
-        if dedupeOrder.count > maxDedupeKeys {
-            let evicted = dedupeOrder.removeFirst()
+        if dedupeRing.count < maxDedupeKeys {
+            dedupeRing.append(key)
+        } else {
+            let evicted = dedupeRing[dedupeCursor]
             seenDedupeKeys.remove(evicted)
+            dedupeRing[dedupeCursor] = key
+            dedupeCursor = (dedupeCursor + 1) % maxDedupeKeys
         }
         return true
     }

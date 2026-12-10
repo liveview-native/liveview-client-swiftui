@@ -45,24 +45,31 @@ extension ActionSheetModifier: RuntimeViewModifier {
     public static var baseName: String { "actionSheet" }
 
     public init(syntax: ModifierCall) throws {
-        // Try to parse: actionSheet("Title", isPresented: $binding, message: "...", buttons: { ... })
-        if let title = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }),
-           let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
-           let message = syntax.argument(named: "message").flatMap({ String(syntax: $0.expression) }),
-           let buttons = syntax.argument(named: "buttons").flatMap({ ViewReference(syntax: $0.expression) }) {
+        try syntax.validateArguments(allowedLabels: ["isPresented", "message", "buttons"], maxUnlabeled: 1, modifier: "ActionSheetModifier")
+
+        guard let title = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ActionSheetModifier", argument: "title")
+        }
+        guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ActionSheetModifier", argument: "isPresented")
+        }
+        guard let buttons = syntax.argument(named: "buttons").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ActionSheetModifier", argument: "buttons")
+        }
+
+        if let messageArg = syntax.argument(named: "message") {
+            guard let message = String(syntax: messageArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "ActionSheetModifier",
+                    argument: "message",
+                    reason: "expected a String literal"
+                )
+            }
             self = .titleIsPresentedMessageButtons(title: title, isPresented: isPresented, message: message, buttons: buttons)
             return
         }
 
-        // Try to parse: actionSheet("Title", isPresented: $binding, buttons: { ... })
-        if let title = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }),
-           let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
-           let buttons = syntax.argument(named: "buttons").flatMap({ ViewReference(syntax: $0.expression) }) {
-            self = .titleIsPresentedButtons(title: title, isPresented: isPresented, buttons: buttons)
-            return
-        }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "ActionSheetModifier", errors: [])
+        self = .titleIsPresentedButtons(title: title, isPresented: isPresented, buttons: buttons)
     }
 
     @ViewBuilder
@@ -81,17 +88,38 @@ private struct ActionSheetModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(false)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: false)
             switch modifier {
             case .titleIsPresentedButtons(let title, let isPresented, let buttons):
-                content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
+                content.confirmationDialog(title, isPresented: isPresented.binding(node: activeNode, session: activeSession), titleVisibility: .visible) {
                     buttons
+                        .environment(activeNode)
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                        .environment(\.fyreContext, resolvedContext)
+                        .environment(\.fyreIsFrozenSnapshot, false)
+                        .environment(\.fyreStackAxis, nil)
                 }
             case .titleIsPresentedMessageButtons(let title, let isPresented, let message, let buttons):
-                content.confirmationDialog(title, isPresented: isPresented.binding(node: node, session: session), titleVisibility: .visible) {
+                content.confirmationDialog(title, isPresented: isPresented.binding(node: activeNode, session: activeSession), titleVisibility: .visible) {
                     buttons
+                        .environment(activeNode)
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                        .environment(\.fyreContext, resolvedContext)
+                        .environment(\.fyreIsFrozenSnapshot, false)
+                        .environment(\.fyreStackAxis, nil)
                 } message: {
                     SwiftUI.Text(message)
                 }

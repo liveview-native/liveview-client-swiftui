@@ -553,7 +553,7 @@ struct NavigationCoordinatorTests {
 
     // MARK: - LRU Snapshot Cache & Reset
 
-    @Test("LRU snapshot cache respects maxSnapshots cap, refreshes recency, and trims on cap decrease")
+    @Test("Snapshot cache respects maxSnapshots cap and trims oldest entries on cap decrease")
     func lruSnapshotEvictionRespectsMaxSnapshotsCapAndRecency() throws {
         let coordinator = NavigationCoordinator(maxSnapshots: 3)
 
@@ -736,7 +736,7 @@ struct NavigationCoordinatorTests {
         #expect(coordinator.path.map(\.id) == ["k4"])
     }
 
-    @Test("Sheet dismissal while fullScreenCover is active restores currentEntryIndex from cover first")
+    @Test("Sheet dismissal while nested fullScreenCover is active dismisses nested cover and restores root index")
     func sheetDismissalRestoresCoverIndexFirst() throws {
         let coordinator = NavigationCoordinator()
         coordinator.handleNavigationEvent(
@@ -756,8 +756,27 @@ struct NavigationCoordinatorTests {
         coordinator.handleSheetDismissed { dismissed = true }
         #expect(dismissed == true)
         #expect(coordinator.activeSheet == nil)
-        #expect(coordinator.activeFullScreenCover?.id == "k2")
-        #expect(coordinator.currentEntryIndex == 2)
+        #expect(coordinator.activeFullScreenCover == nil)
+        #expect(coordinator.currentEntryIndex == 0)
+
+        // Also verify SwiftUI binding dismissal (`activeSheet = nil`) dismisses nested cover
+        // and reports both history steps (cover index 2 -> root index 0) via `onUserPop`.
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/sheet-2", entryIndex: 1, entryKey: "k1b", hint: .sheet),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/cover-2", entryIndex: 2, entryKey: "k2b", hint: .fullScreenCover),
+            currentRoot: nil
+        )
+
+        var poppedSteps = 0
+        coordinator.onUserPop = { poppedSteps = $0 }
+        coordinator.activeSheet = nil
+        #expect(coordinator.activeSheet == nil)
+        #expect(coordinator.activeFullScreenCover == nil)
+        #expect(coordinator.currentEntryIndex == 0)
+        #expect(poppedSteps == 2)
     }
 
     @Test("Empty entryKey synthesizes unique fallback IDs and path deduplicates entries with monotonic entryIndex")
@@ -792,7 +811,7 @@ struct NavigationCoordinatorTests {
         #expect(coordinator.path[0].title == "Updated")
     }
 
-    @Test("LRU snapshot(for:) refreshes recency, observable snapshotCount updates, and replace/popToRoot skip/evict snapshots")
+    @Test("snapshot(for:) is strictly read-only, observable snapshotCount updates, and replace/popToRoot skip/evict snapshots")
     func lruRecencyRefreshObservableCountAndPopToRootEviction() throws {
         let coordinator = NavigationCoordinator(maxSnapshots: 2)
         let spy = NavigationObservationSpy()
@@ -819,17 +838,27 @@ struct NavigationCoordinatorTests {
         )
         #expect(coordinator.snapshotCount == 2)
 
-        // Touch k0 via snapshot(for:) so k0 becomes MRU and k1 becomes LRU!
+        // Reading snapshot(for:) from SwiftUI View.body must be strictly read-only:
+        // it must NOT mutate snapshotOrder or trigger observation invalidation.
+        let readSpy = NavigationObservationSpy()
+        withObservationTracking {
+            _ = coordinator.snapshotCount
+            _ = coordinator.snapshot(for: "k0")
+        } onChange: {
+            readSpy.markFired()
+        }
         #expect(coordinator.snapshot(for: "k0") != nil)
+        #expect(readSpy.fired == false)
 
-        // Push k3 -> evicts LRU (k1) while keeping MRU (k0) and new (k2)!
+        // Push k3 -> because snapshot(for: "k0") did NOT mutate insertion order,
+        // oldest snapshot (k0) is evicted while newer k1 and k2 remain retained.
         coordinator.handleNavigationEvent(
             try makeEvent(kind: .sameDocumentPush, path: "/3", entryIndex: 3, entryKey: "k3"),
             currentRoot: makeRootNode(id: 20, label: "P2")
         )
         #expect(coordinator.snapshotCount == 2)
-        #expect(coordinator.snapshot(for: "k1") == nil)
-        #expect(coordinator.snapshot(for: "k0") != nil)
+        #expect(coordinator.snapshot(for: "k0") == nil)
+        #expect(coordinator.snapshot(for: "k1") != nil)
         #expect(coordinator.snapshot(for: "k2") != nil)
 
         // .sameDocumentReplace must NOT snapshot outgoing k3.

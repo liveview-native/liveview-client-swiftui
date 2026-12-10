@@ -4,89 +4,70 @@ import SwiftUI
 public enum NavigationTitleModifier: @unchecked Sendable {
     case navigationTitleWithSwiftUICoreText(SwiftUICore.Text)
     case navigationTitleWithSwiftUICoreLocalizedStringKey(SwiftUICore.LocalizedStringKey)
-    #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+    #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
     case navigationTitleWithFoundationLocalizedStringResource(Any)
     #endif
     case navigationTitleWithString(String)
     #if !os(iOS) && !os(macOS) && !os(tvOS) && !os(visionOS)
     case navigationTitleWithView(ViewReference)
     #endif
-    #if os(iOS) || os(macOS) || os(watchOS) || os(tvOS)
-    case navigationTitleWithSwiftUICoreBindingSwiftString(Any)
-    #endif
+    case navigationTitleWithNodeBinding(NodeBinding<Swift.String>)
 }
 
 extension NavigationTitleModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationTitle" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "title")
-            }
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "NavigationTitleModifier"
+        )
+        guard let titleArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "title")
+        }
+
+        // Check $binding first so `$title` resolves to editable/bound navigationTitle(_ title: Binding<String>).
+        if let binding = NodeBinding<Swift.String>(syntax: titleArg.expression) {
+            self = .navigationTitleWithNodeBinding(binding)
+            return
+        }
+
+        if let value0 = SwiftUICore.Text(syntax: titleArg.expression) {
             self = .navigationTitleWithSwiftUICoreText(value0)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "titleKey")
-            }
-            self = .navigationTitleWithSwiftUICoreLocalizedStringKey(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "titleResource")
-                }
-                self = .navigationTitleWithFoundationLocalizedStringResource(value0)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "title")
-            }
+
+        if let value0 = String(syntax: titleArg.expression) {
             self = .navigationTitleWithString(value0)
             return
-        } catch {
-            errors.append(error)
         }
+
+        if let value0 = SwiftUICore.LocalizedStringKey(syntax: titleArg.expression) {
+            self = .navigationTitleWithSwiftUICoreLocalizedStringKey(value0)
+            return
+        }
+
+        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+           let value0 = Foundation.LocalizedStringResource(syntax: titleArg.expression) {
+            self = .navigationTitleWithFoundationLocalizedStringResource(value0)
+            return
+        }
+
         #if !os(iOS) && !os(macOS) && !os(tvOS) && !os(visionOS)
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "title")
-            }
+        if let value0 = ViewReference(syntax: titleArg.expression) {
             self = .navigationTitleWithView(value0)
             return
-        } catch {
-            errors.append(error)
         }
         #endif
-        #if os(iOS) || os(macOS) || os(watchOS) || os(tvOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Binding<Swift.String>(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationTitleModifier", argument: "title")
-                }
-                self = .navigationTitleWithSwiftUICoreBindingSwiftString(value0)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        throw ModifierParseError.noMatchingVariant(modifier: "NavigationTitleModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "NavigationTitleModifier",
+            argument: "title",
+            reason: "could not parse '\(titleArg.expression.boundedDescription())' as a navigation title or $binding"
+        )
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
@@ -94,36 +75,77 @@ extension NavigationTitleModifier: RuntimeViewModifier {
             _content.navigationTitle(value0)
         case .navigationTitleWithSwiftUICoreLocalizedStringKey(let value0):
             _content.navigationTitle(value0)
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
         case .navigationTitleWithFoundationLocalizedStringResource(let value0Any):
-            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-                if let value0 = value0Any as? Foundation.LocalizedStringResource {
-        _content.navigationTitle(value0)
-    } else {
-        _content
-    }
+            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+               let value0 = value0Any as? Foundation.LocalizedStringResource {
+                _content.navigationTitle(value0)
             } else {
                 _content
             }
-        #endif
         case .navigationTitleWithString(let value0):
             _content.navigationTitle(value0)
         #if !os(iOS) && !os(macOS) && !os(tvOS) && !os(visionOS)
         case .navigationTitleWithView(let value0):
-            _content.navigationTitle({ value0 })
+            NavigationTitleViewBody(titleView: value0, content: _content)
         #endif
-        #if os(iOS) || os(macOS) || os(watchOS) || os(tvOS)
-        case .navigationTitleWithSwiftUICoreBindingSwiftString(let value0Any):
-            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-                if let value0 = value0Any as? SwiftUICore.Binding<Swift.String> {
-        _content.navigationTitle(value0)
-    } else {
-        _content
-    }
+        case .navigationTitleWithNodeBinding(let binding):
+            if #available(iOS 16.0, macOS 13.0, watchOS 9.0, tvOS 16.0, *) {
+                NavigationTitleBindingBody(binding: binding, content: _content)
             } else {
                 _content
             }
-        #endif
         }
     }
 }
+
+@available(iOS 16.0, macOS 13.0, watchOS 9.0, tvOS 16.0, *)
+private struct NavigationTitleBindingBody<Content: View>: View {
+    let binding: NodeBinding<String>
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode {
+            let resolvedBinding: Binding<String> = if !frozen, let activeSession {
+                binding.binding(node: activeNode, session: activeSession)
+            } else {
+                Binding(
+                    get: { activeNode.attributeValue(for: binding.attributeName) ?? "" },
+                    set: { _ in }
+                )
+            }
+            content.navigationTitle(resolvedBinding)
+        } else {
+            content
+        }
+    }
+}
+
+#if !os(iOS) && !os(macOS) && !os(tvOS) && !os(visionOS)
+private struct NavigationTitleViewBody<Content: View>: View {
+    let titleView: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+        content.navigationTitle {
+            titleView
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+}
+#endif

@@ -4,20 +4,13 @@ extension Gradient.Stop: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         // Parse Gradient.Stop(color: .red, location: 0.5)
         // or .init(color: .red, location: 0.5)
-        guard case .call(let call) = syntax else {
-            return nil
-        }
-
-        // Check it's a Gradient.Stop or .init call
-        let calledExpr = call.callee.trimmedDescription
-        guard calledExpr == "Gradient.Stop" || calledExpr == ".init" else {
-            return nil
-        }
-
-        guard let colorArg: ModifierArgument = call.argument(named: "color"),
+        guard case .call(let call) = syntax,
+              call.isInitializerCall(for: ["Gradient.Stop", "Stop"]),
+              call.arguments.count == 2,
+              let colorArg: ModifierArgument = call.argument(named: "color"),
               let color = Color(syntax: colorArg.expression),
               let locationArg: ModifierArgument = call.argument(named: "location"),
-              let location = CGFloat(syntax: locationArg.expression) else {
+              let location = CGFloat(finiteSyntax: locationArg.expression) else {
             return nil
         }
 

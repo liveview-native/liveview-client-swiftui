@@ -13,15 +13,32 @@ enum TransformShapeModifier: RuntimeShapeModifier {
     static let baseName = "transform"
     
     init(syntax: ModifierCall) throws {
-        let args = syntax.arguments
-        
-        // transform(_ transform: CGAffineTransform)
-        if let transformArg = args.first(where: { $0.label == nil || $0.label == "transform" }),
-           let transform = CGAffineTransform(syntax: transformArg.expression) {
-            self = .transform(transform)
-        } else {
-            throw ModifierParseError.missingRequiredArgument(modifier: "transform", argument: "transform")
+        try syntax.validateArguments(
+            allowedLabels: ["transform"],
+            maxUnlabeled: 1,
+            modifier: "TransformShapeModifier"
+        )
+        guard syntax.arguments.count == 1 else {
+            throw ModifierParseError.unexpectedArgumentCount(
+                modifier: "TransformShapeModifier",
+                expected: [1],
+                found: syntax.arguments.count
+            )
         }
+        guard let transformArg = syntax.unlabeledArgument(at: 0) ?? syntax.argument(named: "transform") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "TransformShapeModifier", argument: "transform")
+        }
+        guard let transform = CGAffineTransform(syntax: transformArg.expression),
+              transform.a.isFinite, transform.b.isFinite,
+              transform.c.isFinite, transform.d.isFinite,
+              transform.tx.isFinite, transform.ty.isFinite else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TransformShapeModifier",
+                argument: "transform",
+                reason: "expected a finite CGAffineTransform"
+            )
+        }
+        self = .transform(transform)
     }
     
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {

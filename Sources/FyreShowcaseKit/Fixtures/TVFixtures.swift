@@ -850,6 +850,12 @@ extension ShowcaseFixtures {
         ),
     ]
 
+    /// Shared card container style for tvOS Collections items so live selection diffs stay in sync with initial VML.
+    public static func tvCollectionCardStyle(isSelected: Bool) -> String {
+        let cardBackground = isSelected ? ".blue.opacity(0.24)" : ".ultraThinMaterial"
+        return "padding(28).frame(maxWidth: .infinity, alignment: .leading).background(\(cardBackground), in: .rect(cornerRadius: 24, style: .continuous))"
+    }
+
     /// Default initial state for the tvOS Collections showcase screen.
     public static let tvCollectionsVML: String = tvCollectionsVML(filter: "all", selectedRow: nil)
 
@@ -902,10 +908,10 @@ extension ShowcaseFixtures {
             let platform = tvXMLEscape(item.platform)
             let status = tvXMLEscape(item.status)
             let badge = tvXMLEscape(item.badge)
-            let cardBackground = (item.id == activeSelection) ? ".blue.opacity(0.24)" : ".ultraThinMaterial"
+            let cardStyle = tvCollectionCardStyle(isSelected: item.id == activeSelection)
             return """
                                 <Button id="btn-tv-col-select-\(item.id)" style="buttonStyle(.plain)">
-                                    <VStack id="col-card-\(item.id)" alignment="leading" spacing="16" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(\(cardBackground), in: .rect(cornerRadius: 24, style: .continuous))">
+                                    <VStack id="col-card-\(item.id)" alignment="leading" spacing="16" style="\(cardStyle)">
                                         <HStack spacing="12">
                                             <Image systemName="\(item.symbol)" style="font(.title3).foregroundStyle(.\(item.statusColor))" />
                                             <Spacer />
@@ -1243,25 +1249,25 @@ extension ShowcaseFixtures {
                 </Label>
 
                 <HStack spacing="28" style="frame(maxWidth: .infinity)">
-                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="cloud.sun.rain.fill" style="font(.title2).symbolRenderingMode(.monochrome).foregroundStyle(.blue)" />
                         <Text style="font(.callout).bold()">Monochrome</Text>
                         <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.monochrome</Text>
                     </VStack>
 
-                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="cloud.sun.rain.fill" style="font(.title2).symbolRenderingMode(.hierarchical).foregroundStyle(.indigo)" />
                         <Text style="font(.callout).bold()">Hierarchical</Text>
                         <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.hierarchical</Text>
                     </VStack>
 
-                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="cloud.sun.rain.fill" style="font(.title2).symbolRenderingMode(.palette).foregroundStyle(.blue, .orange, .cyan)" />
                         <Text style="font(.callout).bold()">Palette</Text>
                         <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.palette</Text>
                     </VStack>
 
-                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="14" style="padding(28).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="cloud.sun.rain.fill" style="font(.title2).symbolRenderingMode(.multicolor)" />
                         <Text style="font(.callout).bold()">Multicolor</Text>
                         <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.multicolor</Text>
@@ -1315,7 +1321,7 @@ extension ShowcaseFixtures {
             </VStack>
 
             <HStack alignment="top" spacing="36" style="frame(maxWidth: .infinity, alignment: .topLeading)">
-                <VStack alignment="leading" spacing="20" style="padding(32).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+                <VStack alignment="leading" spacing="20" style="padding(32).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                     <Text style="font(.headline)">Symbol Variants</Text>
                     <HStack spacing="20">
                         <VStack spacing="10" style="padding(20).frame(maxWidth: .infinity).background(.orange.opacity(0.14), in: .rect(cornerRadius: 18, style: .continuous))">
@@ -1337,7 +1343,7 @@ extension ShowcaseFixtures {
                     </HStack>
                 </VStack>
 
-                <VStack alignment="leading" spacing="20" style="padding(32).frame(width: 460, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+                <VStack alignment="leading" spacing="20" style="padding(32).frame(width: 460, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                     <Text style="font(.headline)">Image Scales</Text>
                     <HStack spacing="20">
                         <VStack spacing="10" style="padding(20).frame(maxWidth: .infinity).background(.teal.opacity(0.14), in: .rect(cornerRadius: 18, style: .continuous))">
@@ -1364,13 +1370,13 @@ extension ShowcaseFixtures {
                     <Spacer />
                     <Button id="btn-media-load-async" style="buttonStyle(.borderedProminent)">
                         <Label systemImage="arrow.down.circle">
-                            <Text>Load Image</Text>
+                            <Text id="btn-media-load-async-label">Load Image</Text>
                         </Label>
                     </Button>
                 </HStack>
 
                 <HStack alignment="top" spacing="36" style="frame(maxWidth: .infinity)">
-                    <VStack spacing="18" style="padding(28).frame(maxWidth: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="18" style="padding(28).frame(maxWidth: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Text style="font(.callout).bold().foregroundStyle(.secondary)">phase.empty &amp; phase.success</Text>
                         <AsyncImage id="media-async-live" url="">
                             <VStack template="phase.empty" spacing="12" style="frame(width: 340, height: 190).background(.blue.opacity(0.14), in: .rect(cornerRadius: 20, style: .continuous))">
@@ -1385,9 +1391,9 @@ extension ShowcaseFixtures {
                         </AsyncImage>
                     </VStack>
 
-                    <VStack spacing="18" style="padding(28).frame(maxWidth: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="18" style="padding(28).frame(maxWidth: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Text style="font(.callout).bold().foregroundStyle(.secondary)">phase.failure Fallback</Text>
-                        <AsyncImage id="media-async-fallback" url="fyre-invalid://showcase/demo.png">
+                        <AsyncImage id="media-async-fallback" url="https://127.0.0.1:1/fyre-demo-fallback.png">
                             <VStack template="phase.empty" spacing="12" style="frame(width: 340, height: 190).background(.ultraThinMaterial, in: .rect(cornerRadius: 20, style: .continuous))">
                                 <ProgressView />
                             </VStack>
@@ -1408,7 +1414,7 @@ extension ShowcaseFixtures {
 
     public static let tvNavigationRootVML: String = """
     <NavigationStack id="preview-nav" navigationTitle="Navigation &amp; Sheets">
-        <ScrollView>
+        <ScrollView style='navigationTitle("Navigation &amp; Sheets")'>
             <VStack alignment="leading" spacing="40" style="padding(.horizontal, 56).padding(.vertical, 44).frame(maxWidth: .infinity, alignment: .leading)">
                 <VStack alignment="leading" spacing="10" style="frame(maxWidth: .infinity, alignment: .leading)">
                     <Text style="font(.title2).bold()">Navigation &amp; Sheets</Text>
@@ -1766,7 +1772,7 @@ extension ShowcaseFixtures {
             let rightIndex = pairStart + 1
 
             let leftCell = """
-                                    <HStack spacing="16" style="padding(.horizontal, 24).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 18, style: .continuous))">
+                                    <HStack spacing="16" style="padding(.horizontal, 24).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 18, style: .continuous)).focusable(true)">
                                         <Text style="font(.caption).monospaced().foregroundStyle(.secondary).frame(width: 56, alignment: .leading)">#\(leftLabel)</Text>
                                         <Text id="bench-cell-\(leftIndex)" style="font(.callout).monospaced().lineLimit(1).minimumScaleFactor(0.8)">idle</Text>
                                         <Spacer />
@@ -1777,7 +1783,7 @@ extension ShowcaseFixtures {
             if rightIndex < benchmarkRowCount {
                 let rightLabel = String(format: "%02d", rightIndex)
                 rightCell = """
-                                    <HStack spacing="16" style="padding(.horizontal, 24).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 18, style: .continuous))">
+                                    <HStack spacing="16" style="padding(.horizontal, 24).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 18, style: .continuous)).focusable(true)">
                                         <Text style="font(.caption).monospaced().foregroundStyle(.secondary).frame(width: 56, alignment: .leading)">#\(rightLabel)</Text>
                                         <Text id="bench-cell-\(rightIndex)" style="font(.callout).monospaced().lineLimit(1).minimumScaleFactor(0.8)">idle</Text>
                                         <Spacer />

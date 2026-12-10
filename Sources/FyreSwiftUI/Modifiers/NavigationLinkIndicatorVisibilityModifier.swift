@@ -9,6 +9,7 @@ extension NavigationLinkIndicatorVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationLinkIndicatorVisibility" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "NavigationLinkIndicatorVisibilityModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {

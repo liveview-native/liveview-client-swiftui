@@ -9,17 +9,22 @@ extension SaturationModifier: RuntimeViewModifier {
     public static var baseName: String { "saturation" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Double(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "SaturationModifier", argument: "amount")
-            }
-            self = .saturation(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SaturationModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SaturationModifier", argument: "amount")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "SaturationModifier", errors: errors)
+        guard let value0 = Swift.Double(finiteSyntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SaturationModifier",
+                argument: "amount",
+                reason: "amount must be a finite Double"
+            )
+        }
+        self = .saturation(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

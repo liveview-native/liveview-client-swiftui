@@ -27,31 +27,41 @@ extension MatchedGeometryEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "matchedGeometryEffect" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MatchedGeometryEffectModifier", argument: "id")
-            }
-
-            // Parse namespace as identifier (e.g., heroAnimation) or string literal (e.g., "heroAnimation")
-            let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
-                namespaceId = identifierName
-            } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
-                namespaceId = stringLiteral
-            } else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MatchedGeometryEffectModifier", argument: "in")
-            }
-
-            let properties: MatchedGeometryProperties = syntax.argument(named: "properties").flatMap({ MatchedGeometryProperties(syntax: $0.expression) }) ?? .frame
-            let anchor: UnitPoint = syntax.argument(named: "anchor").flatMap({ UnitPoint(syntax: $0.expression) }) ?? .center
-            let isSource: Bool = syntax.argument(named: "isSource").flatMap({ Bool(syntax: $0.expression) }) ?? true
-            self = .matchedGeometryEffect(id: id, in: namespaceId, properties: properties, anchor: anchor, isSource: isSource)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["id", "in", "properties", "anchor", "isSource"],
+            maxUnlabeled: 0,
+            modifier: "MatchedGeometryEffectModifier"
+        )
+        guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "MatchedGeometryEffectModifier", argument: "id")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "MatchedGeometryEffectModifier", errors: errors)
+
+        // Parse namespace as identifier (e.g., heroAnimation) or string literal (e.g., "heroAnimation")
+        let namespaceId: String
+        if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
+            namespaceId = identifierName
+        } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
+            namespaceId = stringLiteral
+        } else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "MatchedGeometryEffectModifier", argument: "in")
+        }
+
+        let properties: MatchedGeometryProperties = try syntax.parseDefaultArgument(
+            named: "properties",
+            default: .frame,
+            modifier: "MatchedGeometryEffectModifier"
+        )
+        let anchor: UnitPoint = try syntax.parseDefaultArgument(
+            named: "anchor",
+            default: .center,
+            modifier: "MatchedGeometryEffectModifier"
+        )
+        let isSource: Bool = try syntax.parseDefaultArgument(
+            named: "isSource",
+            default: true,
+            modifier: "MatchedGeometryEffectModifier"
+        )
+        self = .matchedGeometryEffect(id: id, in: namespaceId, properties: properties, anchor: anchor, isSource: isSource)
     }
 
     @ViewBuilder

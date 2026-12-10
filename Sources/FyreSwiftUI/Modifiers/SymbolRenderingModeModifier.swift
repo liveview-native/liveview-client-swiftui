@@ -14,7 +14,16 @@ extension SymbolRenderingModeModifier: RuntimeViewModifier {
     public static var baseName: String { "symbolRenderingMode" }
 
     public init(syntax: ModifierCall) throws {
-        let mode = syntax.arguments.first.flatMap({ SymbolRenderingMode(syntax: $0.expression) })
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SymbolRenderingModeModifier"
+        )
+        let mode: SymbolRenderingMode? = try syntax.parseOptionalUnlabeledArgument(
+            at: 0,
+            name: "mode",
+            modifier: "SymbolRenderingModeModifier"
+        )
         self = .symbolRenderingMode(mode)
     }
 

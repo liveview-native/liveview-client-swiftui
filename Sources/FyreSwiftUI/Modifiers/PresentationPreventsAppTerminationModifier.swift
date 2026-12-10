@@ -10,7 +10,16 @@ extension PresentationPreventsAppTerminationModifier: RuntimeViewModifier {
     public static var baseName: String { "presentationPreventsAppTermination" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: Swift.Bool? = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? nil
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "PresentationPreventsAppTerminationModifier"
+        )
+        let value0: Swift.Bool? = try syntax.parseOptionalUnlabeledArgument(
+            at: 0,
+            name: "prevents",
+            modifier: "PresentationPreventsAppTerminationModifier"
+        )
         self = .presentationPreventsAppTermination(value0)
     }
 

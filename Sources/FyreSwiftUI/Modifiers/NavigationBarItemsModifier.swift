@@ -21,40 +21,38 @@ extension NavigationBarItemsModifier: RuntimeViewModifier {
         #if os(iOS) || os(tvOS) || os(visionOS)
         if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *) {
             do {
-                guard let leading = syntax.argument(named: "leading").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarItemsModifier", argument: "leading")
+                try syntax.validateArguments(
+                    allowedLabels: ["leading", "trailing"],
+                    maxUnlabeled: 0,
+                    modifier: "NavigationBarItemsModifier"
+                )
+                let leadingArg = syntax.argument(named: "leading")
+                let trailingArg = syntax.argument(named: "trailing")
+
+                if let leadingArg, let trailingArg {
+                    guard let leading = ViewReference(syntax: leadingArg.expression) else {
+                        throw ModifierParseError.invalidArgumentValue(modifier: "NavigationBarItemsModifier", argument: "leading", reason: "expected a template slot identifier")
+                    }
+                    guard let trailing = ViewReference(syntax: trailingArg.expression) else {
+                        throw ModifierParseError.invalidArgumentValue(modifier: "NavigationBarItemsModifier", argument: "trailing", reason: "expected a template slot identifier")
+                    }
+                    self = .navigationBarItemsWithViewView(leading: leading, trailing: trailing)
+                    return
+                } else if let leadingArg {
+                    guard let leading = ViewReference(syntax: leadingArg.expression) else {
+                        throw ModifierParseError.invalidArgumentValue(modifier: "NavigationBarItemsModifier", argument: "leading", reason: "expected a template slot identifier")
+                    }
+                    self = .navigationBarItemsWithView(leading: leading)
+                    return
+                } else if let trailingArg {
+                    guard let trailing = ViewReference(syntax: trailingArg.expression) else {
+                        throw ModifierParseError.invalidArgumentValue(modifier: "NavigationBarItemsModifier", argument: "trailing", reason: "expected a template slot identifier")
+                    }
+                    self = .navigationBarItemsWithView1(trailing: trailing)
+                    return
+                } else {
+                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarItemsModifier", argument: "leading or trailing")
                 }
-                guard let trailing = syntax.argument(named: "trailing").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarItemsModifier", argument: "trailing")
-                }
-                self = .navigationBarItemsWithViewView(leading: leading, trailing: trailing)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        #if os(iOS) || os(tvOS) || os(visionOS)
-        if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *) {
-            do {
-                guard let leading = syntax.argument(named: "leading").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarItemsModifier", argument: "leading")
-                }
-                self = .navigationBarItemsWithView(leading: leading)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        #if os(iOS) || os(tvOS) || os(visionOS)
-        if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *) {
-            do {
-                guard let trailing = syntax.argument(named: "trailing").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarItemsModifier", argument: "trailing")
-                }
-                self = .navigationBarItemsWithView1(trailing: trailing)
-                return
             } catch {
                 errors.append(error)
             }
@@ -62,43 +60,72 @@ extension NavigationBarItemsModifier: RuntimeViewModifier {
         #endif
         throw ModifierParseError.noMatchingVariant(modifier: "NavigationBarItemsModifier", errors: errors)
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         #if os(iOS) || os(tvOS) || os(visionOS)
-        switch self {
-        case .navigationBarItemsWithViewView(leading: let leadingAny, trailing: let trailingAny):
-            if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *) {
-                if let leading = leadingAny as? ViewReference, let trailing = trailingAny as? ViewReference {
-                    _content.navigationBarItems(leading: leading, trailing: trailing)
-                } else {
-                    _content
-                }
-            } else {
-                _content
-            }
-        case .navigationBarItemsWithView(leading: let leadingAny):
-            if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *) {
-                if let leading = leadingAny as? ViewReference {
-                    _content.navigationBarItems(leading: leading)
-                } else {
-                    _content
-                }
-            } else {
-                _content
-            }
-        case .navigationBarItemsWithView1(trailing: let trailingAny):
-            if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *) {
-                if let trailing = trailingAny as? ViewReference {
-                    _content.navigationBarItems(trailing: trailing)
-                } else {
-                    _content
-                }
-            } else {
-                _content
-            }
-        }
+        NavigationBarItemsModifierBody(modifier: self, content: _content)
         #else
         _content
         #endif
     }
 }
+
+#if os(iOS) || os(tvOS) || os(visionOS)
+private struct NavigationBarItemsModifierBody: View {
+    let modifier: NavigationBarItemsModifier
+    let content: NavigationBarItemsModifier.Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        switch modifier {
+        case .navigationBarItemsWithViewView(leading: let leadingAny, trailing: let trailingAny):
+            if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *),
+               let leading = leadingAny as? ViewReference,
+               let trailing = trailingAny as? ViewReference {
+                content.navigationBarItems(
+                    leading: leading
+                        .environment(activeNode)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(\.fyreStackAxis, nil),
+                    trailing: trailing
+                        .environment(activeNode)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(\.fyreStackAxis, nil)
+                )
+            } else {
+                content
+            }
+        case .navigationBarItemsWithView(leading: let leadingAny):
+            if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *),
+               let leading = leadingAny as? ViewReference {
+                content.navigationBarItems(
+                    leading: leading
+                        .environment(activeNode)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(\.fyreStackAxis, nil)
+                )
+            } else {
+                content
+            }
+        case .navigationBarItemsWithView1(trailing: let trailingAny):
+            if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, *),
+               let trailing = trailingAny as? ViewReference {
+                content.navigationBarItems(
+                    trailing: trailing
+                        .environment(activeNode)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(\.fyreStackAxis, nil)
+                )
+            } else {
+                content
+            }
+        }
+    }
+}
+#endif

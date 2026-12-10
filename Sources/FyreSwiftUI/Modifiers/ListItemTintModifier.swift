@@ -18,15 +18,33 @@ extension ListItemTintModifier: RuntimeViewModifier {
     public static var baseName: String { "listItemTint" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ListItemTintModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ListItemTintModifier", argument: "tint")
+        }
+
+        if arg0.expression.isNil {
+            self = .listItemTintColor(nil)
+            return
+        }
+
         // Try ListItemTint first (.monochrome, .fixed(), .preferred())
-        if let tint = syntax.arguments.first.flatMap({ ListItemTint(syntax: $0.expression) }) {
+        if let tint = ListItemTint(syntax: arg0.expression) {
             self = .listItemTintStyle(tint)
             return
         }
 
         // Try Color
-        let color = syntax.arguments.first.flatMap({ Color(syntax: $0.expression) })
-        self = .listItemTintColor(color)
+        if let color = Color(syntax: arg0.expression) {
+            self = .listItemTintColor(color)
+            return
+        }
+
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "ListItemTintModifier",
+            argument: "tint",
+            reason: "expected ListItemTint, Color, or nil"
+        )
     }
 
     @ViewBuilder

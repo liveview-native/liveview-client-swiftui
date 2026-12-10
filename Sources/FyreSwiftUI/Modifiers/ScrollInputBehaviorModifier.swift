@@ -11,6 +11,7 @@ extension ScrollInputBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollInputBehavior" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: ["for"], maxUnlabeled: 1, modifier: "ScrollInputBehaviorModifier")
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *) {

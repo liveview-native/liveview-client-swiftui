@@ -13,9 +13,34 @@ extension OnScrollPhaseChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onScrollPhaseChange" }
 
     public init(syntax: ModifierCall) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName })
-            ?? (syntax.arguments.first?.expression.identifierName)
-            ?? "scrollPhaseChange"
+        try syntax.validateArguments(
+            allowedLabels: ["action"],
+            maxUnlabeled: 1,
+            modifier: "OnScrollPhaseChangeModifier"
+        )
+        let namedArg = syntax.argument(named: "action")
+        let unlabeledArg = syntax.unlabeledArgument(at: 0)
+        if namedArg != nil && unlabeledArg != nil {
+            throw ModifierParseError.unexpectedArgumentCount(
+                modifier: "OnScrollPhaseChangeModifier",
+                expected: [0, 1],
+                found: syntax.arguments.count
+            )
+        }
+        let action: String
+        if let arg = namedArg ?? unlabeledArg {
+            guard let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnScrollPhaseChangeModifier",
+                    argument: "action",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            action = name
+        } else {
+            action = "scrollPhaseChange"
+        }
         self = .onScrollPhaseChange(action: action)
     }
 
@@ -35,12 +60,18 @@ private struct OnScrollPhaseChangeModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onScrollPhaseChange { oldPhase, newPhase in
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: [
                     "oldPhase": scrollPhaseName(oldPhase),

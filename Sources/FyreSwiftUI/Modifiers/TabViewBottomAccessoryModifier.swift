@@ -9,17 +9,22 @@ extension TabViewBottomAccessoryModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewBottomAccessory" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "TabViewBottomAccessoryModifier", argument: "content")
-            }
-            self = .tabViewBottomAccessory(content: content)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["content"],
+            maxUnlabeled: 0,
+            modifier: "TabViewBottomAccessoryModifier"
+        )
+        guard let contentArg = syntax.argument(named: "content") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "TabViewBottomAccessoryModifier", argument: "content")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "TabViewBottomAccessoryModifier", errors: errors)
+        guard let content = ViewReference(syntax: contentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TabViewBottomAccessoryModifier",
+                argument: "content",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .tabViewBottomAccessory(content: content)
     }
 
     @ViewBuilder
@@ -27,10 +32,31 @@ extension TabViewBottomAccessoryModifier: RuntimeViewModifier {
         switch self {
         case .tabViewBottomAccessory(content: let content):
             if #available(iOS 26.0, *) {
-                _content.tabViewBottomAccessory(content: { content })
+                TabViewBottomAccessoryHost(accessoryContent: content, content: _content)
             } else {
                 _content
             }
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct TabViewBottomAccessoryHost<Content: View>: View {
+    let accessoryContent: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.tabViewBottomAccessory {
+            accessoryContent
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

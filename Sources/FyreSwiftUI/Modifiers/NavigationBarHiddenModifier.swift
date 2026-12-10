@@ -11,6 +11,7 @@ extension NavigationBarHiddenModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationBarHidden" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "NavigationBarHiddenModifier")
         var errors: [Error] = []
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {

@@ -14,7 +14,8 @@ extension OnPencilDoubleTapModifier: RuntimeViewModifier {
         try syntax.validateArguments(allowedLabels: ["perform"], maxUnlabeled: 0, modifier: "OnPencilDoubleTapModifier")
         let perform: String
         if let arg = syntax.argument(named: "perform") {
-            guard let name = arg.expression.identifierName else {
+            guard let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                  !name.isEmpty else {
                 throw ModifierParseError.invalidArgumentValue(
                     modifier: "OnPencilDoubleTapModifier",
                     argument: "perform",
@@ -38,20 +39,34 @@ extension OnPencilDoubleTapModifier: RuntimeViewModifier {
 }
 
 #if os(iOS)
+@MainActor
+private enum OnPencilDoubleTapCodec {
+    static let jsonEncoder = JSONEncoder()
+}
+
 private struct OnPencilDoubleTapBody<Content: View>: View {
+    @MainActor
+    private static var jsonEncoder: JSONEncoder { OnPencilDoubleTapCodec.jsonEncoder }
+
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     let content: Content
     let eventName: String
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onPencilDoubleTap { value in
-            guard let node, let session else { return }
+            guard !frozen, let activeNode, let activeSession else { return }
             let payload = PencilDoubleTapValue(value)
-            let detailJSON = (try? JSONEncoder().encode(payload))
+            let detailJSON = (try? Self.jsonEncoder.encode(payload))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            session.dispatchCustomEvent(node.id, name: eventName, detailJSON: detailJSON)
+            activeSession.dispatchCustomEvent(activeNode.id, name: eventName, detailJSON: detailJSON)
         }
     }
 }
@@ -72,13 +87,23 @@ private struct PencilDoubleTapHoverPoseValue: Encodable {
     let azimuth: Double
     let roll: Double
 
+    private static func finite(_ value: Double) -> Double {
+        value.isFinite ? value : 0
+    }
+
     init(_ pose: PencilHoverPose) {
-        self.location = ["x": Double(pose.location.x), "y": Double(pose.location.y)]
-        self.anchor = ["x": Double(pose.anchor.x), "y": Double(pose.anchor.y)]
-        self.zDistance = Double(pose.zDistance)
-        self.altitude = pose.altitude.radians
-        self.azimuth = pose.azimuth.radians
-        self.roll = pose.roll.radians
+        self.location = [
+            "x": Self.finite(Double(pose.location.x)),
+            "y": Self.finite(Double(pose.location.y))
+        ]
+        self.anchor = [
+            "x": Self.finite(Double(pose.anchor.x)),
+            "y": Self.finite(Double(pose.anchor.y))
+        ]
+        self.zDistance = Self.finite(Double(pose.zDistance))
+        self.altitude = Self.finite(pose.altitude.radians)
+        self.azimuth = Self.finite(pose.azimuth.radians)
+        self.roll = Self.finite(pose.roll.radians)
     }
 }
 #else

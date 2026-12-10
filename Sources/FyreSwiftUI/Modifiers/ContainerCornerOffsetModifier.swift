@@ -16,10 +16,11 @@ extension ContainerCornerOffsetModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: ["sizeToFit"], maxUnlabeled: 1, modifier: "ContainerCornerOffsetModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Edge.Set(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "ContainerCornerOffsetModifier", argument: "edges")
                 }
-                let sizeToFit: Swift.Bool = syntax.argument(named: "sizeToFit").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? false
+                let sizeToFit: Swift.Bool = try syntax.parseDefaultArgument(named: "sizeToFit", default: false, modifier: "ContainerCornerOffsetModifier")
                 self = .containerCornerOffset(value0, sizeToFit: sizeToFit)
                 return
             } catch {

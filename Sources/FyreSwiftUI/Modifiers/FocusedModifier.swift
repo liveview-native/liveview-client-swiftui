@@ -69,27 +69,69 @@ private struct FocusedBoolBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @FocusState private var isFocused: Bool
+    @State private var suppressedEchoValue: Bool?
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             content
                 .focused($isFocused)
                 .onChange(of: isFocused) { _, newValue in
-                    session.setFocus(newValue ? node.id : nil)
-                    session.updateBinding(
-                        node.id,
-                        attributeName: binding.attributeName,
-                        value: newValue ? "true" : nil,
-                        eventName: binding.eventName,
-                        detailJSON: #"{"value":\#(newValue ? "true" : "false")}"#
-                    )
+                    guard !effectiveFrozen else { return }
+                    if suppressedEchoValue == newValue {
+                        suppressedEchoValue = nil
+                        return
+                    }
+                    suppressedEchoValue = nil
+
+                    if newValue {
+                        if activeSession.pendingFocusNodeID != activeNode.id {
+                            activeSession.setFocus(activeNode.id)
+                        }
+                        if !activeNode.boolAttribute(binding.attributeName) {
+                            activeSession.updateBinding(
+                                activeNode.id,
+                                attributeName: binding.attributeName,
+                                value: "true",
+                                eventName: binding.eventName,
+                                detailJSON: #"{"value":true}"#
+                            )
+                        }
+                    } else {
+                        // Only clear session focus if this node still owns pending focus.
+                        if activeSession.pendingFocusNodeID == activeNode.id {
+                            activeSession.setFocus(nil)
+                        }
+                        if activeNode.boolAttribute(binding.attributeName) {
+                            activeSession.updateBinding(
+                                activeNode.id,
+                                attributeName: binding.attributeName,
+                                value: nil,
+                                eventName: binding.eventName,
+                                detailJSON: #"{"value":false}"#
+                            )
+                        }
+                    }
                 }
                 .onAppear {
-                    isFocused = node.boolAttribute(binding.attributeName)
+                    let serverValue = activeNode.boolAttribute(binding.attributeName)
+                    if isFocused != serverValue {
+                        suppressedEchoValue = serverValue
+                        isFocused = serverValue
+                    }
                 }
-                .onChange(of: node.attributes[binding.attributeName]) { _, _ in
-                    isFocused = node.boolAttribute(binding.attributeName)
+                .onChange(of: activeNode.attributes[binding.attributeName]) { _, _ in
+                    let serverValue = activeNode.boolAttribute(binding.attributeName)
+                    if isFocused != serverValue {
+                        suppressedEchoValue = serverValue
+                        isFocused = serverValue
+                    }
                 }
         } else {
             content
@@ -99,58 +141,97 @@ private struct FocusedBoolBody<Content: View>: View {
 
 // MARK: - Enum-style Focus
 
+@MainActor
+private enum FocusedEqualsCodec {
+    static let jsonEncoder = JSONEncoder()
+}
+
 private struct FocusedEqualsBody<Content: View>: View {
+    @MainActor
+    private static var jsonEncoder: JSONEncoder { FocusedEqualsCodec.jsonEncoder }
+
     let binding: NodeBinding<String>
     let equals: String
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @FocusState private var focusedField: String?
+    @State private var hasSuppressedEcho = false
+    @State private var suppressedEchoTarget: String?
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @MainActor
+    private static func encodeDetailJSON(_ value: String) -> String {
+        if let encoded = try? jsonEncoder.encode(value),
+           let json = String(data: encoded, encoding: .utf8) {
+            return #"{"value":\#(json)}"#
+        }
+        return #"{"value":null}"#
+    }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             content
                 .focused($focusedField, equals: equals)
                 .onChange(of: focusedField) { _, newValue in
+                    guard !effectiveFrozen else { return }
+                    if hasSuppressedEcho, suppressedEchoTarget == newValue {
+                        hasSuppressedEcho = false
+                        suppressedEchoTarget = nil
+                        return
+                    }
+                    hasSuppressedEcho = false
+                    suppressedEchoTarget = nil
+
                     if newValue == equals {
-                        session.setFocus(node.id)
-                        let detailJSON: String
-                        if let encoded = try? JSONEncoder().encode(equals),
-                           let json = String(data: encoded, encoding: .utf8) {
-                            detailJSON = #"{"value":\#(json)}"#
-                        } else {
-                            detailJSON = #"{"value":null}"#
+                        if activeSession.pendingFocusNodeID != activeNode.id {
+                            activeSession.setFocus(activeNode.id)
                         }
-                        session.updateBinding(
-                            node.id,
-                            attributeName: binding.attributeName,
-                            value: equals,
-                            eventName: binding.eventName,
-                            detailJSON: detailJSON
-                        )
-                    } else if node.attributeValue(for: binding.attributeName) == equals {
-                        // Only clear focus and binding if this field still owns the active focus value.
-                        session.setFocus(nil)
-                        session.updateBinding(
-                            node.id,
-                            attributeName: binding.attributeName,
-                            value: nil,
-                            eventName: binding.eventName,
-                            detailJSON: #"{"value":null}"#
-                        )
+                        if activeNode.attributeValue(for: binding.attributeName) != equals {
+                            activeSession.updateBinding(
+                                activeNode.id,
+                                attributeName: binding.attributeName,
+                                value: equals,
+                                eventName: binding.eventName,
+                                detailJSON: Self.encodeDetailJSON(equals)
+                            )
+                        }
+                    } else {
+                        // Only clear focus if this node still owns pending focus.
+                        if activeSession.pendingFocusNodeID == activeNode.id {
+                            activeSession.setFocus(nil)
+                        }
+                        if activeNode.attributeValue(for: binding.attributeName) == equals {
+                            activeSession.updateBinding(
+                                activeNode.id,
+                                attributeName: binding.attributeName,
+                                value: nil,
+                                eventName: binding.eventName,
+                                detailJSON: #"{"value":null}"#
+                            )
+                        }
                     }
                 }
                 .onAppear {
-                    if node.attributeValue(for: binding.attributeName) == equals {
-                        focusedField = equals
+                    let target: String? = activeNode.attributeValue(for: binding.attributeName) == equals ? equals : nil
+                    if focusedField != target {
+                        suppressedEchoTarget = target
+                        hasSuppressedEcho = true
+                        focusedField = target
                     }
                 }
-                .onChange(of: node.attributes[binding.attributeName]) { _, newValue in
-                    if newValue == equals {
-                        focusedField = equals
-                    } else if focusedField == equals {
-                        focusedField = nil
+                .onChange(of: activeNode.attributes[binding.attributeName]) { _, newValue in
+                    let target: String? = newValue == equals ? equals : nil
+                    if focusedField != target {
+                        suppressedEchoTarget = target
+                        hasSuppressedEcho = true
+                        focusedField = target
                     }
                 }
         } else {

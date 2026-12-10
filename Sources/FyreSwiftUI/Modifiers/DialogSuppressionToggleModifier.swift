@@ -33,20 +33,24 @@ extension DialogSuppressionToggleModifier: RuntimeViewModifier {
     public static var baseName: String { "dialogSuppressionToggle" }
 
     public init(syntax: ModifierCall) throws {
-        // Try to parse: dialogSuppressionToggle("Title", isSuppressed: $binding)
-        if let title = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }),
-           let isSuppressed = syntax.argument(named: "isSuppressed").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) {
+        try syntax.validateArguments(allowedLabels: ["isSuppressed"], maxUnlabeled: 1, modifier: "DialogSuppressionToggleModifier")
+        guard let isSuppressed = syntax.argument(named: "isSuppressed").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DialogSuppressionToggleModifier", argument: "isSuppressed")
+        }
+
+        if let titleArg = syntax.unlabeledArgument(at: 0) {
+            guard let title = String(syntax: titleArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "DialogSuppressionToggleModifier",
+                    argument: "title",
+                    reason: "expected String literal"
+                )
+            }
             self = .titleIsSuppressed(title: title, isSuppressed: isSuppressed)
             return
         }
 
-        // Try to parse: dialogSuppressionToggle(isSuppressed: $binding)
-        if let isSuppressed = syntax.argument(named: "isSuppressed").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) {
-            self = .isSuppressed(isSuppressed: isSuppressed)
-            return
-        }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "DialogSuppressionToggleModifier", errors: [])
+        self = .isSuppressed(isSuppressed: isSuppressed)
     }
 
     @ViewBuilder
@@ -62,14 +66,20 @@ private struct DialogSuppressionToggleModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             switch modifier {
             case .titleIsSuppressed(let title, let isSuppressed):
-                content.dialogSuppressionToggle(title, isSuppressed: isSuppressed.binding(node: node, session: session))
+                content.dialogSuppressionToggle(title, isSuppressed: isSuppressed.binding(node: activeNode, session: activeSession))
             case .isSuppressed(let isSuppressed):
-                content.dialogSuppressionToggle(isSuppressed: isSuppressed.binding(node: node, session: session))
+                content.dialogSuppressionToggle(isSuppressed: isSuppressed.binding(node: activeNode, session: activeSession))
             }
         } else {
             content

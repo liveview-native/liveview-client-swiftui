@@ -10,6 +10,7 @@ extension WindowToolbarFullScreenVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "windowToolbarFullScreenVisibility" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "WindowToolbarFullScreenVisibilityModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.WindowToolbarFullScreenVisibility(syntax: $0.expression) }) else {

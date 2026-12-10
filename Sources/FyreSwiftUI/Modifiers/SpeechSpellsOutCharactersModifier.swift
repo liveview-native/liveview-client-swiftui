@@ -15,7 +15,17 @@ extension SpeechSpellsOutCharactersModifier: RuntimeViewModifier {
     public static var baseName: String { "speechSpellsOutCharacters" }
 
     public init(syntax: ModifierCall) throws {
-        let value = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SpeechSpellsOutCharactersModifier"
+        )
+        let value: Bool = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "value",
+            default: true,
+            modifier: "SpeechSpellsOutCharactersModifier"
+        )
         self = .speechSpellsOutCharacters(value)
     }
 

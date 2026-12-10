@@ -16,6 +16,7 @@ struct Table: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     @State private var localSingleSelection: String?
     @State private var localMultiSelection: Set<String>
@@ -76,11 +77,16 @@ struct Table: View {
                 let current = currentSingleSelection
                 guard newValue != current else { return }
                 localSingleSelection = newValue
-                if let activeSession {
-                    activeSession.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
-                } else {
+                if activeSession == nil {
                     hasLocalOverride = true
                 }
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .selection(values: newValue.map { [$0] } ?? []),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
@@ -92,11 +98,16 @@ struct Table: View {
                 let current = currentMultiSelection
                 guard newValue != current else { return }
                 localMultiSelection = newValue
-                if let activeSession {
-                    activeSession.editControl(node.id, state: .selection(values: newValue.sorted()))
-                } else {
+                if activeSession == nil {
                     hasLocalOverride = true
                 }
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .selection(values: newValue.sorted()),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
@@ -106,22 +117,35 @@ struct Table: View {
         let resolvedRows = Self.buildRows(from: node, session: activeSession)
         let resolvedColumns = buildColumns(rowCount: resolvedRows.count)
 
-        if usesSelection {
-            if allowsMultipleSelection {
-                multiSelectTable(rows: resolvedRows, columns: resolvedColumns)
-                    .onChange(of: authoritativeValues) { _, newValue in
-                        hasLocalOverride = false
-                        localMultiSelection = Set(newValue ?? [])
-                    }
+        SwiftUI.Group {
+            if usesSelection {
+                if allowsMultipleSelection {
+                    multiSelectTable(rows: resolvedRows, columns: resolvedColumns)
+                } else {
+                    singleSelectTable(rows: resolvedRows, columns: resolvedColumns)
+                }
             } else {
-                singleSelectTable(rows: resolvedRows, columns: resolvedColumns)
-                    .onChange(of: authoritativeValues) { _, newValue in
-                        hasLocalOverride = false
-                        localSingleSelection = newValue?.first
-                    }
+                plainTable(rows: resolvedRows, columns: resolvedColumns)
             }
-        } else {
-            plainTable(rows: resolvedRows, columns: resolvedColumns)
+        }
+        .onChange(of: node.id) { _, _ in
+            hasLocalOverride = false
+            let values = List.authoritativeValues(for: node, session: activeSession)
+            localSingleSelection = values?.first
+            localMultiSelection = Set(values ?? [])
+            latchedMultiSelect = List.initialMultiSelectLatch(for: node)
+        }
+        .onChange(of: authoritativeValues) { _, newValue in
+            hasLocalOverride = false
+            localSingleSelection = newValue?.first
+            localMultiSelection = Set(newValue ?? [])
+            if List.explicitMultipleSelectionPreference(for: node) == nil,
+               let newValue,
+               newValue.count > 1,
+               !latchedMultiSelect
+            {
+                latchedMultiSelect = true
+            }
         }
         #else
         EmptyView()
@@ -262,7 +286,8 @@ struct Table: View {
         let columnNodes = allColumnNodes.prefix(10)
 
         return columnNodes.enumerated().map { index, columnNode in
-            let label = columnNode.attributeValue(for: "title") ?? columnNode.textContent
+            let rawLabel = columnNode.attributeValue(for: "title") ?? columnNode.textContent
+            let label = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             var column = SwiftUI.TableColumn(label) { (row: FyreTableRowItem) in
                 FyreTableCellView(cells: row.cells, columnIndex: index)
             }
@@ -325,14 +350,19 @@ struct Table: View {
         items.reserveCapacity(rowNodes.count)
 
         for child in rowNodes {
-            let rawID = child.attributeValue(for: "id")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawID = child.explicitID?.trimmingCharacters(in: .whitespacesAndNewlines)
             let baseID = (rawID?.isEmpty == false) ? rawID! : String(child.id)
             let uniqueID: String
             if seenIDs.insert(baseID).inserted {
                 uniqueID = baseID
             } else {
-                uniqueID = "\(baseID)#\(child.id)"
-                seenIDs.insert(uniqueID)
+                var candidate = "\(baseID)#\(child.id)"
+                var salt = 2
+                while !seenIDs.insert(candidate).inserted {
+                    candidate = "\(baseID)#\(child.id)-\(salt)"
+                    salt += 1
+                }
+                uniqueID = candidate
                 FyreDiagnostics.emit(
                     severity: .warning,
                     category: .attribute,
@@ -367,17 +397,22 @@ struct Table: View {
     @MainActor
     private static func collectElements(named tagName: String, from nodes: [FyreNode]) -> [FyreNode] {
         var result: [FyreNode] = []
-        func walk(_ list: [FyreNode]) {
-            for child in list {
-                guard child.kind == .element else { continue }
-                if child.tagName == tagName {
-                    result.append(child)
-                } else if child.tagName == "Group" {
-                    walk(child.nonTemplateChildren())
+        var stack: [FyreNode] = []
+        stack.reserveCapacity(nodes.count)
+        for node in nodes.reversed() {
+            stack.append(node)
+        }
+        while let child = stack.popLast() {
+            guard child.kind == .element else { continue }
+            if child.tagName == tagName {
+                result.append(child)
+            } else if child.tagName == "Group" {
+                let nested = child.nonTemplateChildren()
+                for item in nested.reversed() {
+                    stack.append(item)
                 }
             }
         }
-        walk(nodes)
         return result
     }
 }

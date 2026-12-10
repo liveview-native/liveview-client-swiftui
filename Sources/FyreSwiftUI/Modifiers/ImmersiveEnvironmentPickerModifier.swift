@@ -21,24 +21,66 @@ extension ImmersiveEnvironmentPickerModifier: RuntimeViewModifier {
     public static var baseName: String { "immersiveEnvironmentPicker" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ImmersiveEnvironmentPickerModifier", argument: "content")
-            }
-            self = .immersiveEnvironmentPicker(content: content)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["content"], maxUnlabeled: 0, modifier: "ImmersiveEnvironmentPickerModifier")
+        guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ImmersiveEnvironmentPickerModifier", argument: "content")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ImmersiveEnvironmentPickerModifier", errors: errors)
+        self = .immersiveEnvironmentPicker(content: content)
     }
 
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
-        case .immersiveEnvironmentPicker(content: let content):
-            _content.immersiveEnvironmentPicker(content: { content })
+        ImmersiveEnvironmentPickerModifierBody(modifier: self, content: _content)
+    }
+}
+
+private struct ImmersiveEnvironmentPickerModifierBody<Content: View>: View {
+    let modifier: ImmersiveEnvironmentPickerModifier
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    var body: some View {
+        switch modifier {
+        case .immersiveEnvironmentPicker(content: let pickerContent):
+            content.immersiveEnvironmentPicker {
+                if let activeNode, let activeSession {
+                    let resolvedContext = fyreContext.isAttached
+                        ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                        : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+                    pickerContent
+                        .environment(activeNode)
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                        .environment(\.fyreContext, resolvedContext)
+                        .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                        .environment(\.fyreStackAxis, nil)
+                } else if let activeNode {
+                    pickerContent
+                        .environment(activeNode)
+                        .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                        .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                        .environment(\.fyreStackAxis, nil)
+                } else if let activeSession {
+                    pickerContent
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                        .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                        .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                        .environment(\.fyreStackAxis, nil)
+                } else {
+                    pickerContent
+                        .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                        .environment(\.fyreStackAxis, nil)
+                }
+            }
         }
     }
 }

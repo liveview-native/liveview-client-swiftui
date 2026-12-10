@@ -26,8 +26,12 @@ struct LabeledContent: View {
         node.attributeValue(for: "format")
     }
 
+    private var hasValueAttribute: Bool {
+        node.attributeValue(for: "value") != nil
+    }
+
     var body: some View {
-        if format != nil {
+        if format != nil || (hasValueAttribute && !node.hasTemplate("content")) {
             SwiftUI.LabeledContent {
                 Self.formattedValueText(for: node)
             } label: {

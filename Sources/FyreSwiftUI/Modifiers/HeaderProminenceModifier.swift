@@ -15,7 +15,8 @@ extension HeaderProminenceModifier: RuntimeViewModifier {
     public static var baseName: String { "headerProminence" }
 
     public init(syntax: ModifierCall) throws {
-        guard let prominence = syntax.arguments.first.flatMap({ Prominence(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "HeaderProminenceModifier")
+        guard let prominence = syntax.unlabeledArgument(at: 0).flatMap({ Prominence(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "HeaderProminenceModifier", argument: "prominence")
         }
         self = .headerProminence(prominence)

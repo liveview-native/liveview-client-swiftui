@@ -11,17 +11,22 @@ extension NavigationBarTitleDisplayModeModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationBarTitleDisplayMode" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleDisplayModeModifier", argument: "displayMode")
-            }
-            self = .navigationBarTitleDisplayMode(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "NavigationBarTitleDisplayModeModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleDisplayModeModifier", argument: "displayMode")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "NavigationBarTitleDisplayModeModifier", errors: errors)
+        guard let value0 = SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "NavigationBarTitleDisplayModeModifier",
+                argument: "displayMode",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as NavigationBarItem.TitleDisplayMode"
+            )
+        }
+        self = .navigationBarTitleDisplayMode(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
@@ -39,20 +44,22 @@ extension NavigationBarTitleDisplayModeModifier: RuntimeViewModifier {
 
 extension SwiftUI.NavigationBarItem.TitleDisplayMode: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        if case .member(_, let memberName) = syntax {
-            switch memberName {
-            case "automatic":
-                self = .automatic
-            case "inline":
-                self = .inline
-            #if !os(tvOS)
-            case "large":
-                self = .large
-            #endif
-            default:
-                return nil
-            }
-        } else {
+        guard let memberName = syntax.memberName(allowingBases: [
+            "NavigationBarItem.TitleDisplayMode",
+            "TitleDisplayMode"
+        ]) else {
+            return nil
+        }
+        switch memberName {
+        case "automatic":
+            self = .automatic
+        case "inline":
+            self = .inline
+        #if !os(tvOS)
+        case "large":
+            self = .large
+        #endif
+        default:
             return nil
         }
     }

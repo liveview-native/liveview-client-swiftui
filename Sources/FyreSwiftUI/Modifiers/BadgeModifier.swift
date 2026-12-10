@@ -17,14 +17,29 @@ extension BadgeModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "BadgeModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "BadgeModifier", argument: "label or count")
+        }
+        if arg0.expression.isNil {
+            self = .badgeString(nil)
+            return
+        }
         // Try parsing as Int first
-        if let count = syntax.arguments.first.flatMap({ Int(syntax: $0.expression) }) {
+        if let count = Int(syntax: arg0.expression) {
             self = .badgeCount(count)
             return
         }
         // Fall back to String
-        let text = syntax.arguments.first.flatMap({ String(syntax: $0.expression) })
-        self = .badgeString(text)
+        if let text = String(syntax: arg0.expression) {
+            self = .badgeString(text)
+            return
+        }
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "BadgeModifier",
+            argument: "badge",
+            reason: "expected Int, String, or nil"
+        )
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "BadgeModifier", errors: [])
         #endif

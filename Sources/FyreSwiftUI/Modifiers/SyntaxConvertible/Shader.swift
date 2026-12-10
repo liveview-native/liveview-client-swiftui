@@ -16,31 +16,26 @@ extension Shader: SyntaxConvertible {
             return nil
         }
 
-        // Verify this is a ShaderLibrary call by checking the base
-        // Can be ShaderLibrary.shaderName() or ShaderLibrary.default.shaderName()
-        let isShaderLibrary: Bool
-        switch base {
-        case .identifier("ShaderLibrary"):
-            isShaderLibrary = true
-        case .member(let innerBase, _):
-            isShaderLibrary = innerBase?.identifierName == "ShaderLibrary"
-        default:
-            isShaderLibrary = false
-        }
-
-        guard isShaderLibrary else {
+        // Verify this is a ShaderLibrary call by checking the base:
+        // ShaderLibrary.shaderName(...) or ShaderLibrary.default.shaderName(...)
+        guard let basePath = base.dottedIdentifierPath,
+              ModifierExpr.matchesAllowedTypePath(
+                  basePath,
+                  allowedTypes: ["ShaderLibrary", "ShaderLibrary.default"]
+              ) else {
             return nil
         }
 
-        // Parse arguments
+        // Parse unlabeled shader arguments
         var arguments: [Shader.Argument] = []
+        arguments.reserveCapacity(functionCall.arguments.count)
         for arg in functionCall.arguments {
-            if let argument = Shader.Argument(syntax: arg.expression) {
-                arguments.append(argument)
-            } else {
+            guard arg.label == nil,
+                  let argument = Shader.Argument(syntax: arg.expression) else {
                 // If we can't parse an argument, fail the whole shader
                 return nil
             }
+            arguments.append(argument)
         }
 
         // Create the shader function and shader
@@ -58,9 +53,8 @@ extension Shader.Argument: SyntaxConvertible {
     /// - `.colorArray([.red, .blue])`
     /// - `.boundingRect`
     public init?(syntax: ModifierExpr) {
-        // Handle simple member access for properties like .boundingRect
-        if case .member(let base, let name) = syntax,
-           base == nil {
+        // Handle simple member access for properties like .boundingRect / Shader.Argument.boundingRect
+        if let name = syntax.memberName(allowingBase: "Shader.Argument") {
             switch name {
             case "boundingRect":
                 self = .boundingRect
@@ -72,12 +66,14 @@ extension Shader.Argument: SyntaxConvertible {
 
         // Handle function calls like .float(1.0), .color(.red)
         guard case .call(let functionCall) = syntax,
-              case .member(let base, let methodName) = functionCall.callee,
-              base == nil else {
+              let methodName = functionCall.callee.memberName(allowingBase: "Shader.Argument") else {
             return nil
         }
 
         let args = functionCall.arguments
+        guard args.allSatisfy({ $0.label == nil }) else {
+            return nil
+        }
 
         switch methodName {
         case "float":
@@ -127,6 +123,7 @@ extension Shader.Argument: SyntaxConvertible {
                 return nil
             }
             var colors: [Color] = []
+            colors.reserveCapacity(elements.count)
             for element in elements {
                 guard let color = Color(syntax: element) else {
                     return nil
@@ -152,11 +149,11 @@ extension Shader.Argument: SyntaxConvertible {
 
 extension Float: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard let doubleValue = Double(syntax: syntax), !doubleValue.isNaN else {
+        guard let doubleValue = Double(finiteSyntax: syntax) else {
             return nil
         }
         let floatValue = Float(doubleValue)
-        guard !floatValue.isNaN else {
+        guard floatValue.isFinite else {
             return nil
         }
         self = floatValue

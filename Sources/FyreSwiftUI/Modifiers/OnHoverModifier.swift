@@ -12,9 +12,28 @@ extension OnHoverModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.identifierName })
-            ?? syntax.argument(named: "perform").flatMap({ String(syntax: $0.expression) })
+        try syntax.validateArguments(
+            allowedLabels: ["perform"],
+            maxUnlabeled: 0,
+            modifier: "OnHoverModifier"
+        )
+        let perform: String?
+        if let arg = syntax.argument(named: "perform") {
+            if arg.expression.isNil {
+                perform = nil
+            } else if let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                      !name.isEmpty {
+                perform = name
+            } else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnHoverModifier",
+                    argument: "perform",
+                    reason: "expected an event name identifier, string literal, or nil"
+                )
+            }
+        } else {
+            perform = nil
+        }
         self = .onHover(perform: perform)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "OnHoverModifier", errors: [])
@@ -42,14 +61,20 @@ private struct OnHoverModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onHover { isHovering in
-            guard let node, let session else { return }
-            session.setHover(node.id, isHovering: isHovering)
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.setHover(activeNode.id, isHovering: isHovering)
             if let eventName {
-                session.dispatchCustomEvent(
-                    node.id,
+                activeSession.dispatchCustomEvent(
+                    activeNode.id,
                     name: eventName,
                     detail: ["isHovering": isHovering]
                 )

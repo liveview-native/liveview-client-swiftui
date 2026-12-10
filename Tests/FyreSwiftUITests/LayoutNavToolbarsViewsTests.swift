@@ -25,16 +25,23 @@ struct LayoutNavToolbarsViewsTests {
 
     // MARK: - Helper
 
-    private func captureDiagnostics(_ body: () throws -> Void) async rethrows -> [FyreDiagnosticEvent] {
-        var events: [FyreDiagnosticEvent] = []
-        let token = FyreDiagnostics.addObserver { events.append($0) }
-        defer {
-            FyreDiagnostics.removeObserver(token)
+    private func captureDiagnostics(
+        _ body: @MainActor () throws -> Void
+    ) async rethrows -> [FyreDiagnosticEvent] {
+        try await TestGlobalStateGate.withDiagnosticsIsolation(
+            minimumSeverity: .warning,
+            resetDeduplication: true
+        ) {
+            var events: [FyreDiagnosticEvent] = []
+            let token = FyreDiagnostics.addObserver { events.append($0) }
+            defer {
+                FyreDiagnostics.removeObserver(token)
+            }
+            try body()
+            await Task.yield()
+            await Task.yield()
+            return events
         }
-        try body()
-        await Task.yield()
-        await Task.yield()
-        return events
     }
 
     // MARK: - 1. GridItemParseStrategy & LazyVGrid / LazyHGrid

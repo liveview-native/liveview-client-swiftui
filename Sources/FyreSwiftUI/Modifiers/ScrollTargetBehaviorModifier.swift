@@ -11,9 +11,20 @@ extension ScrollTargetBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollTargetBehavior" }
 
     public init(syntax: ModifierCall) throws {
-        guard let firstArg = syntax.arguments.first,
-              let behavior = AnyScrollTargetBehavior(syntax: firstArg.expression) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "ScrollTargetBehaviorModifier"
+        )
+        guard let firstArg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ScrollTargetBehaviorModifier", argument: "behavior")
+        }
+        guard let behavior = AnyScrollTargetBehavior(syntax: firstArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "ScrollTargetBehaviorModifier",
+                argument: "behavior",
+                reason: "could not parse '\(firstArg.expression.boundedDescription())' as ScrollTargetBehavior"
+            )
         }
         self = .scrollTargetBehavior(behavior)
     }

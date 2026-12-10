@@ -12,10 +12,7 @@ struct PasteButton: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
-
-    private var activeSession: FyreTabSession? {
-        session ?? fyreContext.session
-    }
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var isDisabled: Bool {
         FyreControlHelpers.isDisabled(node)
@@ -26,14 +23,16 @@ struct PasteButton: View {
         SwiftUI.PasteButton(payloadType: String.self) { strings in
             Task { @MainActor in
                 guard !isDisabled else { return }
-                activeSession?.dispatchCustomEvent(
-                    node.id,
+                FyreControlHelpers.dispatchCustomEvent(
+                    node,
                     name: "paste",
-                    detail: ["strings": strings]
+                    detail: ["strings": strings],
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
                 )
             }
         }
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif

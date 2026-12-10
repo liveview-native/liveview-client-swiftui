@@ -12,6 +12,7 @@ extension PresentedWindowStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "presentedWindowStyle" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "PresentedWindowStyleModifier")
         var errors: [Error] = []
         do {
             guard let style = syntax.unlabeledArgument(at: 0).flatMap({ AnyWindowStyle(syntax: $0.expression) }) else {

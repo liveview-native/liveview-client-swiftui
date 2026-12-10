@@ -5,8 +5,8 @@ import SwiftUI
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension ToolbarPlacement: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        // Parse member access like .automatic, .navigationBar, .bottomBar, etc.
-        guard case .member(_, let name) = syntax else {
+        // Parse member access like .automatic, .navigationBar, .bottomBar, ToolbarPlacement.tabBar, etc.
+        guard let name = syntax.memberName(allowingBase: "ToolbarPlacement") else {
             return nil
         }
 
@@ -40,7 +40,7 @@ extension ToolbarPlacement: SyntaxConvertible {
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension ToolbarRole: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ToolbarRole") else {
             return nil
         }
 
@@ -70,7 +70,7 @@ extension ToolbarRole: SyntaxConvertible {
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 extension ToolbarTitleDisplayMode: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ToolbarTitleDisplayMode") else {
             return nil
         }
 
@@ -97,7 +97,7 @@ extension ToolbarTitleDisplayMode: SyntaxConvertible {
 
 extension Visibility: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "Visibility") else {
             return nil
         }
 
@@ -116,11 +116,11 @@ extension Visibility: SyntaxConvertible {
 
 // MARK: - ContentToolbarPlacement
 
-@available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
+@available(iOS 18.4, macOS 15.4, tvOS 18.4, watchOS 11.4, visionOS 2.4, *)
 extension ContentToolbarPlacement: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         #if os(iOS) || os(visionOS)
-        if case .member(_, let name) = syntax {
+        if let name = syntax.memberName(allowingBase: "ContentToolbarPlacement") {
             switch name {
             case "tabViewSidebar":
                 self = .tabViewSidebar
@@ -138,7 +138,7 @@ extension ContentToolbarPlacement: SyntaxConvertible {
 
 extension ColorScheme: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ColorScheme") else {
             return nil
         }
 

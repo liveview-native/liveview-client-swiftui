@@ -7,7 +7,6 @@ import SwiftUI
 /// <scrollview modifiers="scrollBounceBehavior(.basedOnSize)">...</scrollview>
 /// <scrollview modifiers="scrollBounceBehavior(.automatic, axes: .horizontal)">...</scrollview>
 /// ```
-#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 16.4, macOS 13.3, tvOS 16.4, watchOS 9.4, *)
 public enum ScrollBounceBehaviorModifier: @unchecked Sendable {
     case scrollBounceBehavior(ScrollBounceBehavior, axes: Axis.Set)
@@ -18,10 +17,26 @@ extension ScrollBounceBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollBounceBehavior" }
 
     public init(syntax: ModifierCall) throws {
-        guard let behavior = syntax.arguments.first.flatMap({ ScrollBounceBehavior(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: ["axes"],
+            maxUnlabeled: 1,
+            modifier: "ScrollBounceBehaviorModifier"
+        )
+        guard let firstArg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ScrollBounceBehaviorModifier", argument: "behavior")
         }
-        let axes: Axis.Set = syntax.argument(named: "axes").flatMap({ Axis.Set(syntax: $0.expression) }) ?? [.vertical]
+        guard let behavior = ScrollBounceBehavior(syntax: firstArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "ScrollBounceBehaviorModifier",
+                argument: "behavior",
+                reason: "could not parse '\(firstArg.expression.boundedDescription())' as ScrollBounceBehavior"
+            )
+        }
+        let axes: Axis.Set = try syntax.parseDefaultArgument(
+            named: "axes",
+            default: [.vertical],
+            modifier: "ScrollBounceBehaviorModifier"
+        )
         self = .scrollBounceBehavior(behavior, axes: axes)
     }
 
@@ -33,4 +48,3 @@ extension ScrollBounceBehaviorModifier: RuntimeViewModifier {
         }
     }
 }
-#endif

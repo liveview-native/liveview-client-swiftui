@@ -5,24 +5,20 @@ import Accessibility
 
 extension AccessibilityTraits: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        // Handle single trait like .isButton
-        if case .member(_, let name) = syntax {
-            if let trait = Self.trait(for: name) {
-                self = trait
-                return
-            }
-            return nil
+        // Handle single trait like .isButton or AccessibilityTraits.isButton
+        if let single = Self.parseSingle(syntax) {
+            self = single
+            return
         }
 
-        // Handle array of traits like [.isButton, .isHeader]
+        // Handle flat array of traits like [.isButton, .isHeader] or [] (rejects nested arrays)
         if case .array(let elements) = syntax {
             var combined = AccessibilityTraits()
             for element in elements {
-                if let trait = AccessibilityTraits(syntax: element) {
-                    _ = combined.insert(trait)
-                } else {
+                guard let trait = Self.parseSingle(element) else {
                     return nil
                 }
+                _ = combined.insert(trait)
             }
             self = combined
             return
@@ -30,7 +26,14 @@ extension AccessibilityTraits: SyntaxConvertible {
 
         return nil
     }
-    
+
+    private static func parseSingle(_ syntax: ModifierExpr) -> AccessibilityTraits? {
+        guard let name = syntax.memberName(allowingBase: "AccessibilityTraits") else {
+            return nil
+        }
+        return Self.trait(for: name)
+    }
+
     private static func trait(for name: String) -> AccessibilityTraits? {
         switch name {
         case "isButton":
@@ -63,14 +66,18 @@ extension AccessibilityTraits: SyntaxConvertible {
             return .causesPageTurn
         case "isModal":
             return .isModal
-        #if os(iOS) || os(tvOS) || os(visionOS)
         case "isToggle":
-            if #available(iOS 17.0, tvOS 17.0, *) {
+            if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 1.0, *) {
                 return .isToggle
             } else {
                 return nil
             }
-        #endif
+        case "isTabBar":
+            if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 1.0, *) {
+                return .isTabBar
+            } else {
+                return nil
+            }
         default:
             return nil
         }
@@ -81,20 +88,20 @@ extension AccessibilityTraits: SyntaxConvertible {
 
 extension AccessibilityChildBehavior: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        if case .member(_, let name) = syntax {
-            switch name {
-            case "ignore":
-                self = .ignore
-            case "combine":
-                self = .combine
-            case "contain":
-                self = .contain
-            default:
-                return nil
-            }
-            return
+        guard let name = syntax.memberName(allowingBase: "AccessibilityChildBehavior") else {
+            return nil
         }
-        return nil
+
+        switch name {
+        case "ignore":
+            self = .ignore
+        case "combine":
+            self = .combine
+        case "contain":
+            self = .contain
+        default:
+            return nil
+        }
     }
 }
 
@@ -102,7 +109,7 @@ extension AccessibilityChildBehavior: SyntaxConvertible {
 
 extension AccessibilityHeadingLevel: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "AccessibilityHeadingLevel") else {
             return nil
         }
 
@@ -123,7 +130,7 @@ extension AccessibilityHeadingLevel: SyntaxConvertible {
 
 extension AccessibilityTextContentType: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "AccessibilityTextContentType") else {
             return nil
         }
 
@@ -145,13 +152,34 @@ extension AccessibilityTextContentType: SyntaxConvertible {
 
 extension AccessibilityDirectTouchOptions: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        if let single = Self.parseSingle(syntax) {
+            self = single
+            return
+        }
+
+        if case .array(let elements) = syntax {
+            var combined = AccessibilityDirectTouchOptions()
+            for element in elements {
+                guard let option = Self.parseSingle(element) else {
+                    return nil
+                }
+                combined.formUnion(option)
+            }
+            self = combined
+            return
+        }
+
+        return nil
+    }
+
+    private static func parseSingle(_ syntax: ModifierExpr) -> AccessibilityDirectTouchOptions? {
+        guard let name = syntax.memberName(allowingBase: "AccessibilityDirectTouchOptions") else {
             return nil
         }
 
         switch name {
-        case "silentOnTouch": self = .silentOnTouch
-        case "requiresActivation": self = .requiresActivation
+        case "silentOnTouch": return .silentOnTouch
+        case "requiresActivation": return .requiresActivation
         default: return nil
         }
     }
@@ -161,7 +189,7 @@ extension AccessibilityDirectTouchOptions: SyntaxConvertible {
 
 extension AccessibilityActionCategory: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "AccessibilityActionCategory") else {
             return nil
         }
 
@@ -177,7 +205,7 @@ extension AccessibilityActionCategory: SyntaxConvertible {
 
 extension AccessibilitySystemRotor: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "AccessibilitySystemRotor") else {
             return nil
         }
 
@@ -204,8 +232,9 @@ extension AccessibilityCustomContentKey: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         // Handle AccessibilityCustomContentKey("label") constructor
         if case .call(let functionCall) = syntax,
-           functionCall.name == "AccessibilityCustomContentKey",
-           let firstArg = functionCall.arguments.first,
+           functionCall.isInitializerCall(for: "AccessibilityCustomContentKey"),
+           functionCall.arguments.count == 1,
+           let firstArg = functionCall.unlabeledArgument(at: 0),
            let stringValue = String(syntax: firstArg.expression) {
             self.init(LocalizedStringKey(stringValue))
             return
@@ -225,7 +254,9 @@ extension AccessibilityCustomContentKey: SyntaxConvertible {
 
 extension AXCustomContent.Importance: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(
+            allowingBases: ["AXCustomContent.Importance", "Accessibility.AXCustomContent.Importance"]
+        ) else {
             return nil
         }
 

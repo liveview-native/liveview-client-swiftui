@@ -11,8 +11,16 @@ extension DefaultWheelPickerItemHeightModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultWheelPickerItemHeight" }
 
     public init(syntax: ModifierCall) throws {
-        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DefaultWheelPickerItemHeightModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DefaultWheelPickerItemHeightModifier", argument: "height")
+        }
+        guard let value0 = CoreFoundation.CGFloat(positiveFiniteSyntax: arg0.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "DefaultWheelPickerItemHeightModifier",
+                argument: "height",
+                reason: "height must be finite and > 0"
+            )
         }
         self = .defaultWheelPickerItemHeight(value0)
     }
@@ -21,7 +29,11 @@ extension DefaultWheelPickerItemHeightModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .defaultWheelPickerItemHeight(let value0):
-            _content.defaultWheelPickerItemHeight(value0)
+            if value0.isFinite, value0 > 0 {
+                _content.defaultWheelPickerItemHeight(value0)
+            } else {
+                _content
+            }
         }
     }
 }

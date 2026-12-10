@@ -24,14 +24,17 @@ extension InspectorModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS)
-        if let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
-           let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {
-            self = .isPresented(isPresented: isPresented, content: content)
-            return
+        try syntax.validateArguments(allowedLabels: ["isPresented", "content"], maxUnlabeled: 0, modifier: "InspectorModifier")
+        guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "InspectorModifier", argument: "isPresented")
         }
-        #endif
-
+        guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "InspectorModifier", argument: "content")
+        }
+        self = .isPresented(isPresented: isPresented, content: content)
+        #else
         throw ModifierParseError.noMatchingVariant(modifier: "InspectorModifier", errors: [])
+        #endif
     }
 
     @ViewBuilder
@@ -52,13 +55,29 @@ private struct InspectorModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(false)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: false)
             switch modifier {
             case .isPresented(let isPresented, let inspectorContent):
-                content.inspector(isPresented: isPresented.binding(node: node, session: session)) {
+                content.inspector(isPresented: isPresented.binding(node: activeNode, session: activeSession)) {
                     inspectorContent
+                        .environment(activeNode)
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                        .environment(\.fyreContext, resolvedContext)
+                        .environment(\.fyreIsFrozenSnapshot, false)
+                        .environment(\.fyreStackAxis, nil)
                 }
             }
         } else {

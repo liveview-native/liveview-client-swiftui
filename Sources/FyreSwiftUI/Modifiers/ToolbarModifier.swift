@@ -20,24 +20,66 @@ extension ToolbarModifier: RuntimeViewModifier {
     public static var baseName: String { "toolbar" }
 
     public init(syntax: ModifierCall) throws {
-        if let id = syntax.argument(named: "id").flatMap({ String(syntax: $0.expression) }),
-           let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) })
-        {
+        if let idArg = syntax.argument(named: "id") {
+            try syntax.validateArguments(
+                allowedLabels: ["id", "content"],
+                maxUnlabeled: 0,
+                modifier: "ToolbarModifier"
+            )
+            guard let id = String(syntax: idArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "ToolbarModifier",
+                    argument: "id",
+                    reason: "expected a String literal"
+                )
+            }
+            guard let contentArg = syntax.argument(named: "content") else {
+                throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarModifier", argument: "content")
+            }
+            guard let content = ViewReference(syntax: contentArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "ToolbarModifier",
+                    argument: "content",
+                    reason: "expected a template slot identifier"
+                )
+            }
             self = .customizable(id: id, content: content)
             return
         }
 
-        if let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {
+        if let contentArg = syntax.argument(named: "content") {
+            try syntax.validateArguments(
+                allowedLabels: ["content"],
+                maxUnlabeled: 0,
+                modifier: "ToolbarModifier"
+            )
+            guard let content = ViewReference(syntax: contentArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "ToolbarModifier",
+                    argument: "content",
+                    reason: "expected a template slot identifier"
+                )
+            }
             self = .content(content: content)
             return
         }
 
-        if let content = syntax.unlabeledArgument(at: 0).flatMap({ ViewReference(syntax: $0.expression) }) {
-            self = .content(content: content)
-            return
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "ToolbarModifier"
+        )
+        guard let contentArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarModifier", argument: "content")
         }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "ToolbarModifier", errors: [])
+        guard let content = ViewReference(syntax: contentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "ToolbarModifier",
+                argument: "content",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .content(content: content)
     }
 
     @ViewBuilder

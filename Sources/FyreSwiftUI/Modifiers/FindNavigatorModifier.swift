@@ -30,12 +30,11 @@ extension FindNavigatorModifier: RuntimeViewModifier {
     public static var baseName: String { "findNavigator" }
 
     public init(syntax: ModifierCall) throws {
-        if let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) {
-            self = .findNavigator(isPresented: isPresented)
-            return
+        try syntax.validateArguments(allowedLabels: ["isPresented"], maxUnlabeled: 0, modifier: "FindNavigatorModifier")
+        guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "FindNavigatorModifier", argument: "isPresented")
         }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "FindNavigatorModifier", errors: [])
+        self = .findNavigator(isPresented: isPresented)
     }
 
     @ViewBuilder
@@ -51,13 +50,19 @@ private struct FindNavigatorModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             switch modifier {
             case .findNavigator(let isPresented):
                 if #available(iOS 16.0, macOS 26.0, *) {
-                    content.findNavigator(isPresented: isPresented.binding(node: node, session: session))
+                    content.findNavigator(isPresented: isPresented.binding(node: activeNode, session: activeSession))
                 } else {
                     content
                 }

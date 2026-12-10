@@ -27,10 +27,21 @@ extension SearchModifier: RuntimeViewModifier {
     public static var baseName: String { "search" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(
+            allowedLabels: ["text"],
+            maxUnlabeled: 0,
+            modifier: "SearchModifier"
+        )
         // Parse text binding (required)
-        guard let textArg = syntax.argument(named: "text"),
-              let text = NodeBinding<String>(syntax: textArg.expression) else {
+        guard let textArg = syntax.argument(named: "text") else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SearchModifier", argument: "text")
+        }
+        guard let text = NodeBinding<String>(syntax: textArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SearchModifier",
+                argument: "text",
+                reason: "expected a $binding reference"
+            )
         }
 
         self = .search(text: text)
@@ -52,10 +63,24 @@ private struct SearchModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
-            content.searchable(text: text.binding(node: node, session: session))
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let binding: Binding<String> = if frozen {
+                Binding(
+                    get: { activeNode.attributeValue(for: text.attributeName) ?? "" },
+                    set: { _ in }
+                )
+            } else {
+                text.binding(node: activeNode, session: activeSession)
+            }
+            content.searchable(text: binding)
         } else {
             content
         }

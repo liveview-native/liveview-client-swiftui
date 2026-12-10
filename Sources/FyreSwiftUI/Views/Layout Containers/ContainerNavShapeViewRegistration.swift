@@ -33,6 +33,10 @@ extension FyreElementRegistry {
         registerView("Divider") { _ in SwiftUI.Divider() }
         registerView("ViewThatFits") { ViewThatFits(node: $0) }
         registerView("TabView") { TabView(node: $0) }
+        registerView("Tab") { _ in EmptyView() }
+        registerView("ToolbarItem") { _ in EmptyView() }
+        registerView("ToolbarItemGroup") { _ in EmptyView() }
+        registerView("ToolbarTitleMenu") { _ in EmptyView() }
         registerView("NavigationStack") { NavigationStack(node: $0) }
         registerView("NavigationSplitView") { NavigationSplitView(node: $0) }
         registerView("NavigationLink") { NavigationLink(node: $0) }
@@ -95,5 +99,32 @@ extension FyreNode {
         case .element, .document, .documentFragment, .documentType:
             return true
         }
+    }
+
+    /// Returns `true` when `style` declares a parsed `tag(...)` view modifier so enclosing
+    /// containers (`Picker`, `List`, `Section`, `Group`, `TabView`) do not overwrite it.
+    @MainActor
+    func hasExplicitStyleTag(using parser: ModifierParser? = nil) -> Bool {
+        guard let style, !style.isEmpty, style.contains("tag(") else { return false }
+        let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+        return parsed.modifiers.contains { $0.viewModifier?.modifier is TagModifier }
+    }
+
+    /// Extracts the string tag declared via `style="tag(...)"`, if any.
+    @MainActor
+    func explicitStyleStringTag(using parser: ModifierParser? = nil) -> String? {
+        guard let style, !style.isEmpty, style.contains("tag(") else { return nil }
+        let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+        var resolved: String?
+        for entry in parsed.modifiers {
+            if case .tag(let value, _) = entry.viewModifier?.modifier as? TagModifier {
+                if let str = value.base as? String {
+                    resolved = str
+                } else {
+                    resolved = String(describing: value.base)
+                }
+            }
+        }
+        return resolved
     }
 }

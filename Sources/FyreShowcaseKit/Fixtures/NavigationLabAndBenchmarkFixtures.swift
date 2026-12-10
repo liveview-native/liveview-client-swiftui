@@ -5,7 +5,7 @@ extension ShowcaseFixtures {
 
     public static let navigationRootVML: String = """
     <NavigationStack id="preview-nav" navigationTitle="Navigation &amp; Sheets">
-        <Form style="formStyle(.grouped)">
+        <Form style='formStyle(.grouped).navigationTitle("Navigation &amp; Sheets")'>
             <Section>
                 <Text template="header">Push Stack &amp; Swipe-Back Snapshots</Text>
                 <Button id="btn-nav-detail-1" style="buttonStyle(.plain)">

@@ -10,8 +10,9 @@ extension FillModifier: RuntimeShapeModifier {
     public static var baseName: String { "fill" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: AnyShapeStyle = syntax.unlabeledArgument(at: 0).flatMap({ AnyShapeStyle(syntax: $0.expression) }) ?? AnyShapeStyle(.foreground)
-        let style: SwiftUICore.FillStyle = syntax.argument(named: "style").flatMap({ SwiftUICore.FillStyle(syntax: $0.expression) }) ?? FillStyle()
+        try syntax.validateArguments(allowedLabels: ["style"], maxUnlabeled: 1, modifier: "FillModifier")
+        let value0: AnyShapeStyle = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "content", default: AnyShapeStyle(.foreground), modifier: "FillModifier")
+        let style: SwiftUICore.FillStyle = try syntax.parseDefaultArgument(named: "style", default: FillStyle(), modifier: "FillModifier")
         self = .fill(value0, style: style)
     }
 

@@ -8,14 +8,20 @@ extension AnyHashable: SyntaxConvertible {
             return
         }
 
+        // Try parsing as Bool
+        if let bool = Bool(syntax: syntax) {
+            self = AnyHashable(bool)
+            return
+        }
+
         // Try parsing as Int
         if let int = Int(syntax: syntax) {
             self = AnyHashable(int)
             return
         }
 
-        // Try parsing as Double
-        if let double = Double(syntax: syntax) {
+        // Try parsing as finite Double (rejects .infinity / -.infinity / NaN)
+        if let double = Double(finiteSyntax: syntax) {
             self = AnyHashable(double)
             return
         }

@@ -12,8 +12,38 @@ extension DropDestinationModifier: RuntimeViewModifier {
     public static var baseName: String { "dropDestination" }
 
     public init(syntax: ModifierCall) throws {
-        let action = syntax.argument(named: "action")?.expression.identifierName ?? "drop"
-        let isTargeted = syntax.argument(named: "isTargeted")?.expression.identifierName
+        try syntax.validateArguments(allowedLabels: ["action", "isTargeted"], maxUnlabeled: 0, modifier: "DropDestinationModifier")
+        let action: String
+        if let actionArg = syntax.argument(named: "action") {
+            guard let name = actionArg.expression.identifierName else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "DropDestinationModifier",
+                    argument: "action",
+                    reason: "expected event handler identifier"
+                )
+            }
+            action = name
+        } else {
+            action = "drop"
+        }
+
+        let isTargeted: String?
+        if let targetedArg = syntax.argument(named: "isTargeted") {
+            if targetedArg.expression.isNil {
+                isTargeted = nil
+            } else if let name = targetedArg.expression.identifierName {
+                isTargeted = name
+            } else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "DropDestinationModifier",
+                    argument: "isTargeted",
+                    reason: "expected event handler identifier or nil"
+                )
+            }
+        } else {
+            isTargeted = nil
+        }
+
         self = .dropDestination(action: action, isTargeted: isTargeted)
     }
 
@@ -37,23 +67,31 @@ private struct DropDestinationModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
         content.dropDestination(for: String.self) { items, location in
-            guard let node, let session else { return false }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !effectiveFrozen, let activeNode, let activeSession else { return false }
+            let x = location.x.isFinite ? Double(location.x) : 0
+            let y = location.y.isFinite ? Double(location.y) : 0
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: actionEvent,
                 detail: [
                     "items": items,
-                    "location": ["x": Double(location.x), "y": Double(location.y)]
+                    "location": ["x": x, "y": y]
                 ]
             )
             return true
         } isTargeted: { targeted in
-            guard let isTargetedEvent, let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !effectiveFrozen, let isTargetedEvent, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: isTargetedEvent,
                 detail: ["isTargeted": targeted]
             )

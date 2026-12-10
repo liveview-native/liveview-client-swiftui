@@ -124,8 +124,8 @@ struct ProgressView: View {
     private func bucketChildren() -> (label: [FyreNode], currentValue: [FyreNode]) {
         var label: [FyreNode] = []
         var currentValue: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case nil, "label":
                 label.append(child)
             case "currentValueLabel":
@@ -139,8 +139,10 @@ struct ProgressView: View {
 
     var body: some View {
         let buckets = bucketChildren()
-        let hasLabel = !buckets.label.isEmpty
-        let hasCurrent = !buckets.currentValue.isEmpty
+        let labelItems = FyreNode.disambiguatedChildren(buckets.label)
+        let currentItems = FyreNode.disambiguatedChildren(buckets.currentValue)
+        let hasLabel = !labelItems.isEmpty
+        let hasCurrent = !currentItems.isEmpty
 
         SwiftUI.Group {
             if let interval = resolveTimerInterval() {
@@ -155,9 +157,10 @@ struct ProgressView: View {
                         timerInterval: interval,
                         countsDown: countsDown
                     ) {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 case (false, true):
                     SwiftUI.ProgressView(
@@ -166,22 +169,25 @@ struct ProgressView: View {
                     ) {
                         EmptyView()
                     } currentValueLabel: {
-                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(currentItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 case (true, true):
                     SwiftUI.ProgressView(
                         timerInterval: interval,
                         countsDown: countsDown
                     ) {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     } currentValueLabel: {
-                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(currentItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 }
             } else if let value = resolveValue() {
@@ -198,9 +204,10 @@ struct ProgressView: View {
                         value: clampedValue,
                         total: safeTotal
                     ) {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 case (false, true):
                     SwiftUI.ProgressView(
@@ -209,22 +216,25 @@ struct ProgressView: View {
                     ) {
                         EmptyView()
                     } currentValueLabel: {
-                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(currentItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 case (true, true):
                     SwiftUI.ProgressView(
                         value: clampedValue,
                         total: safeTotal
                     ) {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     } currentValueLabel: {
-                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(currentItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 }
             } else {
@@ -233,9 +243,10 @@ struct ProgressView: View {
                 let _ = resolveTotal()
                 if hasLabel {
                     SwiftUI.ProgressView {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 } else {
                     SwiftUI.ProgressView()

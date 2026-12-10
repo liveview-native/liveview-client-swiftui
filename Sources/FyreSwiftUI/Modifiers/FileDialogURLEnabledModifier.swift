@@ -13,7 +13,8 @@ extension FileDialogURLEnabledModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogURLEnabled" }
 
     public init(syntax: ModifierCall) throws {
-        if let arg = syntax.arguments.first?.expression {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FileDialogURLEnabledModifier")
+        if let arg = syntax.unlabeledArgument(at: 0)?.expression {
             if let enabled = Bool(syntax: arg) {
                 self = .fileDialogURLEnabled(#Predicate<URL> { _ in enabled })
                 return

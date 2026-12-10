@@ -16,15 +16,15 @@ public struct AnyPrimitiveButtonStyle: PrimitiveButtonStyle, @preconcurrency Syn
             self.style = .borderedProminent
         case "borderless":
             self.style = .borderless
-        #if os(iOS)
+        #if !os(visionOS)
         case "glass":
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
                 self.style = .glass
             } else {
                 self.style = .bordered
             }
         case "glassProminent":
-            if #available(iOS 26.0, *) {
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
                 self.style = .glassProminent
             } else {
                 self.style = .borderedProminent

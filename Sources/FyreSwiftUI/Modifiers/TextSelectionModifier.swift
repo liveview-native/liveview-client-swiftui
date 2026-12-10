@@ -15,8 +15,20 @@ extension TextSelectionModifier: RuntimeViewModifier {
     public static var baseName: String { "textSelection" }
 
     public init(syntax: ModifierCall) throws {
-        guard let selectability = syntax.arguments.first.flatMap({ TextSelectabilityValue(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TextSelectionModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TextSelectionModifier", argument: "selectability")
+        }
+        guard let selectability = TextSelectabilityValue(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TextSelectionModifier",
+                argument: "selectability",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as TextSelectability"
+            )
         }
         switch selectability {
         case .enabled: self = .textSelectionEnabled

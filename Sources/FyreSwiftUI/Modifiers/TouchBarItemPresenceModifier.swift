@@ -16,6 +16,7 @@ extension TouchBarItemPresenceModifier: RuntimeViewModifier {
     public static var baseName: String { "touchBarItemPresence" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TouchBarItemPresenceModifier")
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ SwiftUI.TouchBarItemPresence(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TouchBarItemPresenceModifier", argument: "presence")

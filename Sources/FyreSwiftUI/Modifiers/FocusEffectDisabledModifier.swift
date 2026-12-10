@@ -19,7 +19,8 @@ extension FocusEffectDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "focusEffectDisabled" }
 
     public init(syntax: ModifierCall) throws {
-        let disabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FocusEffectDisabledModifier")
+        let disabled: Bool = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "disabled", default: true, modifier: "FocusEffectDisabledModifier")
         self = .focusEffectDisabled(disabled)
     }
 

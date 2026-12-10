@@ -17,7 +17,8 @@ extension CoordinateSpaceModifier: RuntimeViewModifier {
     public static var baseName: String { "coordinateSpace" }
 
     public init(syntax: ModifierCall) throws {
-        guard let space = syntax.arguments.first.flatMap({ NamedCoordinateSpace(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "CoordinateSpaceModifier")
+        guard let space = syntax.unlabeledArgument(at: 0).flatMap({ NamedCoordinateSpace(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "CoordinateSpaceModifier", argument: "name")
         }
         self = .coordinateSpace(space)

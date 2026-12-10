@@ -28,165 +28,97 @@ extension AccessibilityCustomContentModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityCustomContent" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.AccessibilityCustomContentKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "key")
-            }
-            let value1: SwiftUICore.Text? = syntax.unlabeledArgument(at: 1).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) ?? nil
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-            self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeySwiftUICoreTextOptionalAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["importance"], maxUnlabeled: 2, modifier: "AccessibilityCustomContentModifier")
+        let importance: Accessibility.AXCustomContent.Importance = try syntax.parseDefaultArgument(
+            named: "importance",
+            default: .default,
+            modifier: "AccessibilityCustomContentModifier"
+        )
+
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "key or label")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.AccessibilityCustomContentKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "key")
-            }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "valueKey")
-            }
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-            self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeySwiftUICoreLocalizedStringKeyAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
-            return
-        } catch {
-            errors.append(error)
-        }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.AccessibilityCustomContentKey(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "key")
-                }
-                guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "valueResource")
-                }
-                let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeyFoundationLocalizedStringResourceAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
+        let arg1 = syntax.unlabeledArgument(at: 1)
+
+        // AccessibilityCustomContentKey overloads
+        if let key = SwiftUICore.AccessibilityCustomContentKey(syntax: arg0.expression) {
+            guard let arg1 else {
+                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeySwiftUICoreTextOptionalAccessibilityAXCustomContentImportance(key, nil, importance: importance)
                 return
-            } catch {
-                errors.append(error)
             }
+            if arg1.expression.isNil {
+                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeySwiftUICoreTextOptionalAccessibilityAXCustomContentImportance(key, nil, importance: importance)
+                return
+            }
+            if let value1 = SwiftUICore.Text(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeySwiftUICoreTextOptionalAccessibilityAXCustomContentImportance(key, value1, importance: importance)
+                return
+            }
+            if let value1 = SwiftUICore.LocalizedStringKey(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeySwiftUICoreLocalizedStringKeyAccessibilityAXCustomContentImportance(key, value1, importance: importance)
+                return
+            }
+            #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+               let value1 = Foundation.LocalizedStringResource(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeyFoundationLocalizedStringResourceAccessibilityAXCustomContentImportance(key, value1, importance: importance)
+                return
+            }
+            #endif
+            if let value1 = String(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeyStringAccessibilityAXCustomContentImportance(key, value1, importance: importance)
+                return
+            }
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "AccessibilityCustomContentModifier",
+                argument: "value",
+                reason: "expected Text, LocalizedStringKey, LocalizedStringResource, String, or nil"
+            )
         }
-        #endif
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.AccessibilityCustomContentKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "key")
-            }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
-            }
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-            self = .accessibilityCustomContentWithSwiftUICoreAccessibilityCustomContentKeyStringAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
-            return
-        } catch {
-            errors.append(error)
+
+        // Label + Value overloads require both positional arguments
+        guard let arg1 else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "label")
-            }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
-            }
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
+
+        if let value0 = SwiftUICore.Text(syntax: arg0.expression),
+           let value1 = SwiftUICore.Text(syntax: arg1.expression) {
             self = .accessibilityCustomContentWithSwiftUICoreTextSwiftUICoreTextAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "labelKey")
+        if let value0 = SwiftUICore.LocalizedStringKey(syntax: arg0.expression) {
+            if let value1 = SwiftUICore.Text(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreLocalizedStringKeySwiftUICoreTextAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
+                return
             }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
+            if let value1 = SwiftUICore.LocalizedStringKey(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreLocalizedStringKeySwiftUICoreLocalizedStringKeyAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
+                return
             }
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-            self = .accessibilityCustomContentWithSwiftUICoreLocalizedStringKeySwiftUICoreTextAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
-            return
-        } catch {
-            errors.append(error)
+            if let value1 = String(syntax: arg1.expression) {
+                self = .accessibilityCustomContentWithSwiftUICoreLocalizedStringKeyStringAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
+                return
+            }
         }
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "label")
-                }
-                guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
-                }
-                let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
+        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+           let value0 = Foundation.LocalizedStringResource(syntax: arg0.expression) {
+            if let value1 = SwiftUICore.Text(syntax: arg1.expression) {
                 self = .accessibilityCustomContentWithFoundationLocalizedStringResourceSwiftUICoreTextAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
                 return
-            } catch {
-                errors.append(error)
             }
-        }
-        #endif
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "labelKey")
-            }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "valueKey")
-            }
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-            self = .accessibilityCustomContentWithSwiftUICoreLocalizedStringKeySwiftUICoreLocalizedStringKeyAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
-            return
-        } catch {
-            errors.append(error)
-        }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "label")
-                }
-                guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "valueResource")
-                }
-                let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
+            if let value1 = Foundation.LocalizedStringResource(syntax: arg1.expression) {
                 self = .accessibilityCustomContentWithFoundationLocalizedStringResourceFoundationLocalizedStringResourceAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
                 return
-            } catch {
-                errors.append(error)
             }
-        }
-        #endif
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "labelKey")
-            }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
-            }
-            let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
-            self = .accessibilityCustomContentWithSwiftUICoreLocalizedStringKeyStringAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
-            return
-        } catch {
-            errors.append(error)
-        }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "label")
-                }
-                guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ String(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityCustomContentModifier", argument: "value")
-                }
-                let importance: Accessibility.AXCustomContent.Importance = syntax.argument(named: "importance").flatMap({ Accessibility.AXCustomContent.Importance(syntax: $0.expression) }) ?? .default
+            if let value1 = String(syntax: arg1.expression) {
                 self = .accessibilityCustomContentWithFoundationLocalizedStringResourceStringAccessibilityAXCustomContentImportance(value0, value1, importance: importance)
                 return
-            } catch {
-                errors.append(error)
             }
         }
         #endif
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityCustomContentModifier", errors: errors)
+
+        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityCustomContentModifier", errors: [])
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

@@ -10,6 +10,7 @@ extension ControlSizeModifier: RuntimeViewModifier {
     public static var baseName: String { "controlSize" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ControlSizeModifier")
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ ControlSize(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ControlSizeModifier", argument: "controlSize")
         }

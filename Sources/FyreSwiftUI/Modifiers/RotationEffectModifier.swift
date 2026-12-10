@@ -9,18 +9,27 @@ extension RotationEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "rotationEffect" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Angle(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "RotationEffectModifier", argument: "angle")
-            }
-            let anchor: SwiftUICore.UnitPoint = syntax.argument(named: "anchor").flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) ?? .center
-            self = .rotationEffect(value0, anchor: anchor)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["anchor"],
+            maxUnlabeled: 1,
+            modifier: "RotationEffectModifier"
+        )
+        guard let angleArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "RotationEffectModifier", argument: "angle")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "RotationEffectModifier", errors: errors)
+        guard let value0 = SwiftUICore.Angle(syntax: angleArg.expression), value0.degrees.isFinite else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "RotationEffectModifier",
+                argument: "angle",
+                reason: "angle must be a finite Angle"
+            )
+        }
+        let anchor: SwiftUICore.UnitPoint = try syntax.parseDefaultArgument(
+            named: "anchor",
+            default: .center,
+            modifier: "RotationEffectModifier"
+        )
+        self = .rotationEffect(value0, anchor: anchor)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

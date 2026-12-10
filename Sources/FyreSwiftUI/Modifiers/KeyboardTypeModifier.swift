@@ -20,6 +20,7 @@ extension KeyboardTypeModifier: RuntimeViewModifier {
     public static var baseName: String { "keyboardType" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "KeyboardTypeModifier")
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ UIKeyboardType(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "KeyboardTypeModifier", argument: "type")
@@ -38,7 +39,7 @@ extension KeyboardTypeModifier: RuntimeViewModifier {
 
 extension UIKeyboardType: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(nil, let name) = syntax else { return nil }
+        guard let name = syntax.memberName(allowingBase: "UIKeyboardType") else { return nil }
 
         switch name {
         case "default":

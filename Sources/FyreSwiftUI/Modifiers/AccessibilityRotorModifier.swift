@@ -12,35 +12,30 @@ extension AccessibilityRotorModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityRotor" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
+        try syntax.validateArguments(allowedLabels: ["entries"], maxUnlabeled: 1, modifier: "AccessibilityRotorModifier")
 
-        do {
-            guard let systemRotor = (syntax.arguments.first).flatMap({ AccessibilitySystemRotor(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorModifier", argument: "systemRotor")
-            }
-            guard let entries = syntax.argument(named: "entries").flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorModifier", argument: "entries")
-            }
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorModifier", argument: "label or systemRotor")
+        }
+        guard let entries = syntax.argument(named: "entries").flatMap({ String(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorModifier", argument: "entries")
+        }
+
+        if let systemRotor = AccessibilitySystemRotor(syntax: arg0.expression) {
             self = .systemRotorEntries(systemRotor: systemRotor, entries: entries)
             return
-        } catch {
-            errors.append(error)
         }
 
-        do {
-            guard let label = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorModifier", argument: "label")
-            }
-            guard let entries = syntax.argument(named: "entries").flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorModifier", argument: "entries")
-            }
+        if let label = String(syntax: arg0.expression) {
             self = .labelEntries(label: label, entries: entries)
             return
-        } catch {
-            errors.append(error)
         }
 
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityRotorModifier", errors: errors)
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "AccessibilityRotorModifier",
+            argument: "label",
+            reason: "expected AccessibilitySystemRotor or String"
+        )
     }
 
     @ViewBuilder
@@ -54,18 +49,21 @@ private struct AccessibilityRotorModifierBody: View {
     let content: AccessibilityRotorModifier.Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
     @Environment(\.namespaces) private var namespaces
 
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+
     var body: some View {
-        if let node {
+        if let activeNode {
             switch modifier {
             case .labelEntries(let label, let entries):
                 content.accessibilityRotor(label) {
-                    makeEntries(entries, node: node)
+                    makeEntries(entries, node: activeNode)
                 }
             case .systemRotorEntries(let systemRotor, let entries):
                 content.accessibilityRotor(systemRotor) {
-                    makeEntries(entries, node: node)
+                    makeEntries(entries, node: activeNode)
                 }
             }
         } else {

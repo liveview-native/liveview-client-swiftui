@@ -12,14 +12,107 @@ extension OnDropModifier: RuntimeViewModifier {
     public static var baseName: String { "onDrop" }
 
     public init(syntax: ModifierCall) throws {
-        guard let supportedTypes = syntax.argument(named: "of").flatMap({ [UTType](syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: ["of", "isTargeted", "perform"],
+            maxUnlabeled: 0,
+            modifier: "OnDropModifier"
+        )
+
+        guard let ofArg = syntax.argument(named: "of") else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnDropModifier", argument: "of")
         }
-        let isTargeted = syntax.argument(named: "isTargeted")
-            .flatMap({ $0.expression.identifierName })
-        let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.identifierName }) ?? "drop"
+        let supportedTypes = try Self.parseContentTypes(from: ofArg.expression)
+
+        let isTargeted: String?
+        if let targetArg = syntax.argument(named: "isTargeted") {
+            if targetArg.expression.isNil {
+                isTargeted = nil
+            } else if let rawName = targetArg.expression.identifierName ?? String(syntax: targetArg.expression) {
+                let stripped = rawName.hasPrefix("$") ? String(rawName.dropFirst()) : rawName
+                guard !stripped.isEmpty else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "OnDropModifier",
+                        argument: "isTargeted",
+                        reason: "empty binding or event identifier"
+                    )
+                }
+                isTargeted = stripped
+            } else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnDropModifier",
+                    argument: "isTargeted",
+                    reason: "expected a $binding, identifier, string literal, or nil"
+                )
+            }
+        } else {
+            isTargeted = nil
+        }
+
+        let perform: String
+        if let performArg = syntax.argument(named: "perform") {
+            guard let name = performArg.expression.identifierName ?? String(syntax: performArg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnDropModifier",
+                    argument: "perform",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            perform = name
+        } else {
+            perform = "drop"
+        }
+
         self = .onDrop(of: supportedTypes, isTargeted: isTargeted, perform: perform)
+    }
+
+    private static func parseContentTypes(from expr: ModifierExpr) throws -> [UTType] {
+        guard case .array(let elements) = expr else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OnDropModifier",
+                argument: "of",
+                reason: "expected an array of UTType or UTI identifier strings"
+            )
+        }
+        var result: [UTType] = []
+        result.reserveCapacity(elements.count)
+        for element in elements {
+            if let utType = UTType(syntax: element) {
+                result.append(utType)
+            } else if let member = element.memberName(allowingBase: "UTType"),
+                      let fallback = Self.additionalUTType(named: member) {
+                result.append(fallback)
+            } else if let identifier = String(syntax: element) {
+                guard !identifier.isEmpty, let utType = UTType(identifier) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "OnDropModifier",
+                        argument: "of",
+                        reason: "unknown UTI identifier '\(identifier)'"
+                    )
+                }
+                result.append(utType)
+            } else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnDropModifier",
+                    argument: "of",
+                    reason: "could not parse '\(element.boundedDescription())' as UTType or UTI string"
+                )
+            }
+        }
+        return result
+    }
+
+    private static func additionalUTType(named name: String) -> UTType? {
+        switch name {
+        case "url": return .url
+        case "fileURL": return .fileURL
+        case "utf8PlainText": return .utf8PlainText
+        case "utf16PlainText": return .utf16PlainText
+        case "commaSeparatedText": return .commaSeparatedText
+        case "tabSeparatedText": return .tabSeparatedText
+        case "utf8TabSeparatedText": return .utf8TabSeparatedText
+        default: return nil
+        }
     }
 
     @ViewBuilder
@@ -44,17 +137,25 @@ private struct OnDropModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     @State private var isTargeted = false
 
     var body: some View {
-        content.onDrop(of: supportedTypes, isTargeted: isTargetedBinding) { providers, location in
-            guard let node, let session else { return false }
-            session.dispatchCustomEvent(
-                node.id,
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        content.onDrop(of: supportedTypes, isTargeted: makeIsTargetedBinding(activeNode: activeNode, activeSession: activeSession, frozen: frozen)) { providers, location in
+            guard !frozen, let activeNode, let activeSession else { return false }
+            let x = Double(location.x)
+            let y = Double(location.y)
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: performEvent,
                 detail: [
-                    "location": ["x": Double(location.x), "y": Double(location.y)],
+                    "location": ["x": x.isFinite ? x : 0, "y": y.isFinite ? y : 0],
                     "providerCount": providers.count
                 ]
             )
@@ -62,15 +163,20 @@ private struct OnDropModifierBody<Content: View>: View {
         }
     }
 
-    private var isTargetedBinding: Binding<Bool>? {
-        guard isTargetedEvent != nil else { return nil }
+    private func makeIsTargetedBinding(
+        activeNode: FyreNode?,
+        activeSession: FyreTabSession?,
+        frozen: Bool
+    ) -> Binding<Bool>? {
+        guard let isTargetedEvent else { return nil }
         return Binding(
             get: { isTargeted },
             set: { newValue in
+                guard isTargeted != newValue else { return }
                 isTargeted = newValue
-                guard let isTargetedEvent, let node, let session else { return }
-                session.dispatchCustomEvent(
-                    node.id,
+                guard !frozen, let activeNode, let activeSession else { return }
+                activeSession.dispatchCustomEvent(
+                    activeNode.id,
                     name: isTargetedEvent,
                     detail: ["isTargeted": newValue]
                 )

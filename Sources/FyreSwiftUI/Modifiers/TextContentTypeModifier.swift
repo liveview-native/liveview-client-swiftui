@@ -11,7 +11,7 @@ import UIKit
 /// <textfield modifiers="textContentType(.password)">
 /// <textfield modifiers="textContentType(.telephoneNumber)">
 /// ```
-#if os(iOS) || os(tvOS)
+#if os(iOS) || os(tvOS) || os(visionOS)
 public enum TextContentTypeModifier: @unchecked Sendable {
     case textContentType(UITextContentType?)
 }
@@ -20,8 +20,16 @@ extension TextContentTypeModifier: RuntimeViewModifier {
     public static var baseName: String { "textContentType" }
 
     public init(syntax: ModifierCall) throws {
-        let value = syntax.unlabeledArgument(at: 0)
-            .flatMap({ UITextContentType(syntax: $0.expression) })
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TextContentTypeModifier"
+        )
+        let value: UITextContentType? = try syntax.parseOptionalUnlabeledArgument(
+            at: 0,
+            name: "textContentType",
+            modifier: "TextContentTypeModifier"
+        )
         self = .textContentType(value)
     }
 
@@ -36,8 +44,9 @@ extension TextContentTypeModifier: RuntimeViewModifier {
 
 extension UITextContentType: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else { return nil }
+        guard let name = syntax.memberName(allowingBase: "UITextContentType") else {
+            return nil
+        }
 
         switch name {
         case "name":

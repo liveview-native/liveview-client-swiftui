@@ -18,7 +18,62 @@ extension ListRowBackgroundModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .listRowBackground(let value0):
-            _content.listRowBackground(value0)
+            if let value0 {
+                ListRowBackgroundSlotBody(content: _content, viewRef: value0)
+            } else {
+                _content.listRowBackground(Optional<EmptyView>.none)
+            }
+        }
+    }
+}
+
+private struct ListRowBackgroundSlotBody<Content: View>: View {
+    let content: Content
+    let viewRef: ViewReference
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    var body: some View {
+        content.listRowBackground(slotView)
+    }
+
+    @ViewBuilder
+    private var slotView: some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

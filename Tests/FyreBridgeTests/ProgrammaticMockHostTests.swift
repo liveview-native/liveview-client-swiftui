@@ -439,4 +439,282 @@ struct ProgrammaticMockHostTests {
             .init(tabID: tabID, action: .goForward),
         ])
     }
+
+    @Test("Re-entrant capabilityID getter and deinit do not deadlock ProgrammaticMockHost Mutex (P0-5)")
+    func reentrantCapabilityGetterAndDeinitNeverDeadlock() async throws {
+        final class AtomicCounterBox: Sendable {
+            private let storage = Mutex<Int>(0)
+            var value: Int { storage.withLock { $0 } }
+            func increment() { storage.withLock { $0 += 1 } }
+        }
+
+        final class ReentrantCapability: FyreCapabilityProvider, Sendable {
+            private let id: String
+            private let host: ProgrammaticMockHost
+            private let getterReentries: AtomicCounterBox
+            private let deinitReentries: AtomicCounterBox
+
+            init(
+                id: String,
+                host: ProgrammaticMockHost,
+                getterReentries: AtomicCounterBox,
+                deinitReentries: AtomicCounterBox
+            ) {
+                self.id = id
+                self.host = host
+                self.getterReentries = getterReentries
+                self.deinitReentries = deinitReentries
+            }
+
+            var capabilityID: String {
+                // Re-enter the host Mutex synchronously from the property getter.
+                _ = host.isStarted
+                host.emitConsole(level: .debug, message: "getter-\(id)")
+                getterReentries.increment()
+                return id
+            }
+
+            deinit {
+                // Re-enter the host Mutex synchronously from deinit when evicted or shut down.
+                _ = host.isShutdown
+                host.emitConsole(level: .debug, message: "deinit-\(id)")
+                deinitReentries.increment()
+            }
+        }
+
+        let host = ProgrammaticMockHost()
+        let delegate = SpyHostDelegate()
+        host.delegate = delegate
+        try await host.start()
+
+        let getterCount = AtomicCounterBox()
+        let deinitCount = AtomicCounterBox()
+
+        do {
+            let cap1 = ReentrantCapability(id: "reentrant", host: host, getterReentries: getterCount, deinitReentries: deinitCount)
+            await host.registerCapability(cap1)
+            // Replacing with same ID evicts cap1; cap1.deinit must run outside state.withLock.
+            let cap2 = ReentrantCapability(id: "reentrant", host: host, getterReentries: getterCount, deinitReentries: deinitCount)
+            await host.registerCapability(cap2)
+        }
+        #expect(deinitCount.value == 1)
+
+        // Unregistering evicts cap2; cap2.deinit must run outside state.withLock.
+        await host.unregisterCapability(id: "reentrant")
+        #expect(deinitCount.value == 2)
+
+        do {
+            let cap3 = ReentrantCapability(id: "shutdown-cap", host: host, getterReentries: getterCount, deinitReentries: deinitCount)
+            await host.registerCapability(cap3)
+        }
+        // Shutdown evicts cap3; cap3.deinit must run outside state.withLock.
+        await host.shutdown()
+        #expect(getterCount.value == 3)
+        #expect(deinitCount.value == 3)
+    }
+
+    @Test("Default goHistory handles Int.min, Int.max, huge deltas safely with 1,024-step cap and stops on cancellation (P0-10)")
+    func defaultGoHistoryHandlesExtremesAndCancellation() async throws {
+        let host = ProgrammaticMockHost()
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        // Int.min must NOT trap on abs(Int.min) or hang indefinitely; capped at 1,024 steps.
+        await host.goHistory(tabID: tabID, delta: Int.min)
+        #expect(host.recordedNavigations.count == 1_024)
+        #expect(host.recordedNavigations.allSatisfy { $0.action == .goBack })
+
+        host.resetRecordings()
+        await host.goHistory(tabID: tabID, delta: Int.max)
+        #expect(host.recordedNavigations.count == 1_024)
+        #expect(host.recordedNavigations.allSatisfy { $0.action == .goForward })
+
+        // Pre-cancelled task executes 0 steps.
+        host.resetRecordings()
+        let preCancelled = Task {
+            await withTaskCancellationHandler {
+                while !Task.isCancelled {
+                    await Task.yield()
+                }
+                await host.goHistory(tabID: tabID, delta: -500)
+            } onCancel: {}
+        }
+        preCancelled.cancel()
+        await preCancelled.value
+        #expect(host.recordedNavigations.isEmpty)
+
+        // Mid-loop cancellation stops traversal promptly.
+        final class SelfCancellingHost: FyreEngineHost, Sendable {
+            private struct State: Sendable {
+                var goBackCount: Int = 0
+                var taskToCancel: Task<Void, Never>?
+            }
+            private let inner = ProgrammaticMockHost()
+            private let state = Mutex(State())
+
+            var delegate: (any FyreHostDelegate)? {
+                get { inner.delegate }
+                set { inner.delegate = newValue }
+            }
+            var goBackCount: Int { state.withLock { $0.goBackCount } }
+
+            func setTaskToCancel(_ task: Task<Void, Never>) {
+                state.withLock { $0.taskToCancel = task }
+            }
+
+            func start() async throws { try await inner.start() }
+            func shutdown() async { await inner.shutdown() }
+            func createTab(initialURL: URL?, geometry: GeometrySnapshot) async throws -> FyreTabID {
+                try await inner.createTab(initialURL: initialURL, geometry: geometry)
+            }
+            func closeTab(_ tabID: FyreTabID) async { await inner.closeTab(tabID) }
+            func navigate(tabID: FyreTabID, url: URL) async { await inner.navigate(tabID: tabID, url: url) }
+            func reload(tabID: FyreTabID) async { await inner.reload(tabID: tabID) }
+            func goBack(tabID: FyreTabID) async {
+                let taskToCancel = state.withLock { s -> Task<Void, Never>? in
+                    s.goBackCount += 1
+                    return s.goBackCount >= 3 ? s.taskToCancel : nil
+                }
+                taskToCancel?.cancel()
+                await Task.yield()
+            }
+            func goForward(tabID: FyreTabID) async {}
+            func requestResync(tabID: FyreTabID) async {}
+            func dispatchInput(tabID: FyreTabID, event: FyreInputEvent) async {}
+            func respondToDialog(requestID: UInt64, response: FyreDialogResponse) async {}
+            func notifyLayoutUpdated(tabID: FyreTabID) async {}
+            func setVisibility(tabID: FyreTabID, visible: Bool) async {}
+            func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async {}
+            func setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) async {}
+            func setPreferences(_ preferences: FyreUserPreferences) async {}
+            func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async {}
+            func flushStorage() async {}
+            func registerCapability(_ provider: any FyreCapabilityProvider) async {}
+            func unregisterCapability(id: String) async {}
+        }
+
+        let cancelHost = SelfCancellingHost()
+        let cancelTab = try await cancelHost.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let midLoopTask = Task {
+            await cancelHost.goHistory(tabID: cancelTab, delta: -500)
+        }
+        cancelHost.setTaskToCancel(midLoopTask)
+        await midLoopTask.value
+        #expect(cancelHost.goBackCount < 500)
+        #expect(cancelHost.goBackCount >= 1)
+    }
+
+    @Test("closeTab purges queued pendingDeliveries for the closed tab while delivering other tabs (P1-19)")
+    func closeTabPurgesQueuedDeliveriesForClosedTab() async throws {
+        final class QueuePurgeDelegate: FyreHostDelegate, Sendable {
+            private struct State: Sendable {
+                var delivered: [(FyreTabID, UInt64)] = []
+                var triggered: Bool = false
+            }
+            let host: ProgrammaticMockHost
+            let tabA: FyreTabID
+            let tabB: FyreTabID
+            private let state = Mutex(State())
+
+            init(host: ProgrammaticMockHost, tabA: FyreTabID, tabB: FyreTabID) {
+                self.host = host
+                self.tabA = tabA
+                self.tabB = tabB
+            }
+
+            var delivered: [(FyreTabID, UInt64)] { state.withLock { $0.delivered } }
+
+            func hostDidEmitCommit(_ commit: RenderCommit) {
+                let shouldTrigger = state.withLock { s -> Bool in
+                    s.delivered.append((commit.tabID, commit.sequence))
+                    if !s.triggered && commit.tabID == tabA && commit.sequence == 1 {
+                        s.triggered = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldTrigger {
+                    // While isDelivering == true, enqueue a second commit for tabA and a commit for tabB.
+                    host.emitOps(tabID: tabA, ops: [.setFocus(nodeID: 2)])
+                    host.emitOps(tabID: tabB, ops: [.setFocus(nodeID: 3)])
+                    // Synchronously close tabA before returning so its queued commit is purged.
+                    let closed = DispatchSemaphore(value: 0)
+                    let hostRef = host
+                    let tabToClose = tabA
+                    Task.detached {
+                        await hostRef.closeTab(tabToClose)
+                        closed.signal()
+                    }
+                    closed.wait()
+                }
+            }
+
+            func hostDidEmitNavigation(_ event: FyreNavigationEvent) {}
+            func hostDidRequestDialog(_ request: FyreDialogRequest) {}
+            func hostDidEmitConsole(level: FyreConsoleLevel, message: String) {}
+            func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String) {}
+        }
+
+        let host = ProgrammaticMockHost()
+        let tabA = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let tabB = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let delegate = QueuePurgeDelegate(host: host, tabA: tabA, tabB: tabB)
+        host.delegate = delegate
+
+        host.emitOps(tabID: tabA, ops: [.setFocus(nodeID: 1)])
+
+        let delivered = delegate.delivered
+        #expect(delivered.count == 2)
+        #expect(delivered[0].0 == tabA && delivered[0].1 == 1)
+        #expect(delivered[1].0 == tabB && delivered[1].1 == 1)
+    }
+
+    @Test("Closed-tab and post-shutdown guards ignore all tab-scoped and host-scoped operations (P1-20)")
+    func closedTabAndPostShutdownGuardsIgnoreAllOperations() async throws {
+        let host = ProgrammaticMockHost()
+        let delegate = SpyHostDelegate()
+        host.delegate = delegate
+
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let url = try #require(URL(string: "https://example.com/guarded"))
+
+        await host.closeTab(tabID)
+        host.resetRecordings()
+
+        // Tab-scoped operations on closed tab must be no-ops.
+        await host.navigate(tabID: tabID, url: url)
+        await host.reload(tabID: tabID)
+        await host.goBack(tabID: tabID)
+        await host.goForward(tabID: tabID)
+        await host.requestResync(tabID: tabID)
+        await host.dispatchInput(tabID: tabID, event: .activate(nodeID: 1))
+        await host.notifyLayoutUpdated(tabID: tabID)
+        host.emitNavigation(FyreNavigationEvent(tabID: tabID, kind: .committed, url: url, entryIndex: 0, entryKey: "k"))
+        host.emitDialog(FyreDialogRequest(id: 50, tabID: tabID, kind: .alert(message: "Closed")))
+        host.emitNavigationFailure(tabID: tabID, url: url, errorDescription: "Closed")
+
+        #expect(host.recordedNavigations.isEmpty)
+        #expect(host.recordedInputs.isEmpty)
+        #expect(host.resyncRequestCount == 0)
+        #expect(host.layoutUpdateCount == 0)
+        #expect(delegate.navigations.isEmpty)
+        #expect(delegate.dialogs.isEmpty)
+        #expect(delegate.navigationFailures.isEmpty)
+
+        // Post-shutdown host-scoped operations must also be no-ops.
+        await host.shutdown()
+        await host.respondToDialog(requestID: 51, response: .dismissed)
+        await host.setPreferences(FyreUserPreferences(colorScheme: .dark))
+        await host.notifyMemoryPressure(.critical)
+        await host.flushStorage()
+        await host.registerCapability(MockClipboardCapability())
+        await host.unregisterCapability(id: "clipboard")
+        host.emitConsole(level: .error, message: "Ignored after shutdown")
+
+        #expect(host.recordedDialogResponses.isEmpty)
+        #expect(host.preferencesHistory.isEmpty)
+        #expect(host.memoryPressureEvents.isEmpty)
+        #expect(host.flushStorageCount == 0)
+        #expect(host.registeredCapabilities.isEmpty)
+        #expect(delegate.consoleMessages.isEmpty)
+    }
 }

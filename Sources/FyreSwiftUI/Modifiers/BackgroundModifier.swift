@@ -11,8 +11,6 @@ public enum BackgroundModifier: @unchecked Sendable {
     case backgroundWithAnyShapeStyleSwiftUICoreEdgeSet(AnyShapeStyle, ignoresSafeAreaEdges: SwiftUICore.Edge.Set)
     case backgroundWithAnyShapeSwiftUICoreFillStyle(in: AnyShape, fillStyle: SwiftUICore.FillStyle)
     case backgroundWithAnyShapeStyleAnyShapeSwiftUICoreFillStyle(AnyShapeStyle, in: AnyShape, fillStyle: SwiftUICore.FillStyle)
-    case backgroundWithAnyShapeSwiftUICoreFillStyle1(in: AnyShape, fillStyle: SwiftUICore.FillStyle)
-    case backgroundWithAnyShapeStyleAnyShapeSwiftUICoreFillStyle1(AnyShapeStyle, in: AnyShape, fillStyle: SwiftUICore.FillStyle)
 }
 
 extension BackgroundModifier: RuntimeViewModifier {
@@ -100,7 +98,9 @@ extension BackgroundModifier: RuntimeViewModifier {
         case .backgroundWithViewSwiftUICoreAlignment(let value0Any, alignment: let alignmentAny):
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
                 if let value0 = value0Any as? ViewReference, let alignment = alignmentAny as? SwiftUICore.Alignment {
-                    _content.background(value0.environment(\.fyreStackAxis, nil), alignment: alignment)
+                    _content.background(alignment: alignment) {
+                        BackgroundSlotView(viewRef: value0)
+                    }
                 } else {
                     _content
                 }
@@ -109,7 +109,9 @@ extension BackgroundModifier: RuntimeViewModifier {
             }
         #endif
         case .backgroundWithSwiftUICoreAlignmentView(alignment: let alignment, content: let content):
-            _content.background(alignment: alignment, content: { content.environment(\.fyreStackAxis, nil) })
+            _content.background(alignment: alignment) {
+                BackgroundSlotView(viewRef: content)
+            }
         case .backgroundWithSwiftUICoreEdgeSet(ignoresSafeAreaEdges: let ignoresSafeAreaEdges):
             _content.background(ignoresSafeAreaEdges: ignoresSafeAreaEdges)
         case .backgroundWithAnyShapeStyleSwiftUICoreEdgeSet(let value0, ignoresSafeAreaEdges: let ignoresSafeAreaEdges):
@@ -118,10 +120,51 @@ extension BackgroundModifier: RuntimeViewModifier {
             _content.background(in: `in`, fillStyle: fillStyle)
         case .backgroundWithAnyShapeStyleAnyShapeSwiftUICoreFillStyle(let value0, in: let `in`, fillStyle: let fillStyle):
             _content.background(value0, in: `in`, fillStyle: fillStyle)
-        case .backgroundWithAnyShapeSwiftUICoreFillStyle1(in: let `in`, fillStyle: let fillStyle):
-            _content.background(in: `in`, fillStyle: fillStyle)
-        case .backgroundWithAnyShapeStyleAnyShapeSwiftUICoreFillStyle1(let value0, in: let `in`, fillStyle: let fillStyle):
-            _content.background(value0, in: `in`, fillStyle: fillStyle)
+        }
+    }
+}
+
+private struct BackgroundSlotView: View {
+    let viewRef: ViewReference
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    var body: some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

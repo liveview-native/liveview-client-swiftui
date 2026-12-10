@@ -44,10 +44,22 @@ public final class FyreEngine {
     private var startTask: Task<Void, Error>?
 
     @ObservationIgnored
+    private var startTaskID: UInt64 = 0
+
+    @ObservationIgnored
+    private var shutdownTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var shutdownTaskID: UInt64 = 0
+
+    @ObservationIgnored
+    private var maintenanceTask: Task<Void, Never>?
+
+    @ObservationIgnored
     private var shutdownEpoch: UInt64 = 0
 
     @ObservationIgnored
-    private var delegateBridge: FyreHostDelegateBridge?
+    nonisolated(unsafe) private var delegateBridge: FyreHostDelegateBridge?
 
     public init(
         host: any FyreEngineHost,
@@ -62,13 +74,40 @@ public final class FyreEngine {
         self.host.delegate = bridge
     }
 
+    deinit {
+        if let bridge = delegateBridge {
+            let discarded = bridge.takeAndDiscardPendingEvents()
+            let dialogIDs = discarded.compactMap { event -> UInt64? in
+                if case .dialog(let request) = event { return request.id }
+                return nil
+            }
+            if !dialogIDs.isEmpty {
+                let host = self.host
+                Task {
+                    for requestID in dialogIDs {
+                        await host.respondToDialog(requestID: requestID, response: .dismissed)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - Lifecycle
 
     /// Starts the engine host and registers all capabilities from ``registry``.
     ///
-    /// Safe to call multiple times or concurrently; concurrent callers coalesce onto
-    /// a single startup task, and subsequent calls after startup are no-ops.
+    /// Safe to call multiple times or concurrently; waits for any active ``shutdown()``
+    /// to complete first, coalesces concurrent callers onto a single startup task, and
+    /// subsequent calls after startup are no-ops.
     public func start() async throws {
+        while let activeShutdown = shutdownTask {
+            await activeShutdown.value
+            if shutdownTask == activeShutdown {
+                shutdownTask = nil
+            }
+            try Task.checkCancellation()
+        }
+
         if isStarted {
             return
         }
@@ -79,7 +118,14 @@ public final class FyreEngine {
         }
 
         let epoch = shutdownEpoch
+        startTaskID &+= 1
+        let thisStartID = startTaskID
         let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.startTaskID == thisStartID {
+                    self.startTask = nil
+                }
+            }
             guard let self else {
                 throw CancellationError()
             }
@@ -122,28 +168,38 @@ public final class FyreEngine {
 
     /// Opens a new tab on the host and creates a corresponding ``FyreTabSession``.
     ///
-    /// Automatically calls ``start()`` if the engine has not yet been started.
-    /// Any commits or navigation events emitted during `host.createTab` are
-    /// buffered and drained synchronously into the new session before returning.
-    /// If the calling task is cancelled or ``shutdown()`` runs while `host.createTab`
-    /// is in flight, the newly created tab is closed immediately and `CancellationError` is thrown.
+    /// Waits for any active ``shutdown()`` to finish, automatically calls ``start()``
+    /// if the engine has not yet been started, buffers and drains events emitted during
+    /// `host.createTab`, and cleans up (including dismissing buffered dialogs and closing
+    /// the host tab in an uncancelled task) if cancelled or racing with ``shutdown()``.
     public func openTab(url: URL? = nil) async throws -> FyreTabSession {
         pruneDeadSessions()
+
+        while let activeShutdown = shutdownTask {
+            await activeShutdown.value
+            if shutdownTask == activeShutdown {
+                shutdownTask = nil
+            }
+            try Task.checkCancellation()
+        }
+
         let epoch = shutdownEpoch
 
         if !isStarted {
             try await start()
         }
 
-        if Task.isCancelled || shutdownEpoch != epoch {
+        if Task.isCancelled || shutdownEpoch != epoch || shutdownTask != nil {
             throw CancellationError()
         }
 
         inFlightOpenTabs += 1
         defer {
             inFlightOpenTabs -= 1
-            if inFlightOpenTabs == 0 {
+            if inFlightOpenTabs == 0 && !pendingEventsByTab.isEmpty {
+                let leftovers = pendingEventsByTab
                 pendingEventsByTab.removeAll()
+                dismissDialogsInDroppedEvents(leftovers.values.flatMap { $0 })
             }
         }
 
@@ -158,9 +214,22 @@ public final class FyreEngine {
             throw error
         }
 
-        if Task.isCancelled || shutdownEpoch != epoch {
-            pendingEventsByTab.removeValue(forKey: tabID)
-            await host.closeTab(tabID)
+        if Task.isCancelled || shutdownEpoch != epoch || shutdownTask != nil {
+            let dropped = pendingEventsByTab.removeValue(forKey: tabID) ?? []
+            let droppedDialogIDs = dropped.compactMap { event -> UInt64? in
+                if case .dialog(let request) = event { return request.id }
+                return nil
+            }
+            let host = self.host
+            // Run cleanup in an uncancelled Task so host.closeTab and dialog dismissals
+            // complete reliably even when the calling openTab() task is cancelled.
+            let cleanupTask = Task {
+                for requestID in droppedDialogIDs {
+                    await host.respondToDialog(requestID: requestID, response: .dismissed)
+                }
+                await host.closeTab(tabID)
+            }
+            await cleanupTask.value
             throw CancellationError()
         }
 
@@ -177,57 +246,125 @@ public final class FyreEngine {
         return session
     }
 
-    /// Closes a single tab session, invalidates its pump/dialogs/watchdogs,
-    /// and removes it from tracking if it is still the active session for its tab ID.
+    /// Closes a single tab session, invalidates its pump/dialogs/watchdogs, awaits its
+    /// outbound pump drain, dismisses any buffered dialogs, and closes the host tab.
     public func closeTab(_ session: FyreTabSession) async {
         pruneDeadSessions()
         guard let box = sessions[session.id], box.value === session else {
             session.invalidate()
+            await session.awaitOutboundPumpDrained()
             return
         }
         sessions.removeValue(forKey: session.id)
-        pendingEventsByTab.removeValue(forKey: session.id)
+        let dropped = pendingEventsByTab.removeValue(forKey: session.id) ?? []
         session.invalidate()
+        await session.awaitOutboundPumpDrained()
+        for event in dropped {
+            if case .dialog(let request) = event {
+                await host.respondToDialog(requestID: request.id, response: .dismissed)
+            }
+        }
         await host.closeTab(session.id)
     }
 
-    /// Deterministically tears down the engine: invalidates and closes all live tabs,
-    /// discards pending host events, clears parser caches, and shuts down the underlying host.
+    /// Deterministically tears down the engine: marks `isStarted = false` synchronously,
+    /// cancels and awaits any in-flight startup, dismisses dropped dialogs, invalidates
+    /// and drains all live tabs, clears parser caches, and shuts down the underlying host.
     public func shutdown() async {
+        if let existingShutdown = shutdownTask {
+            await existingShutdown.value
+            return
+        }
+
+        isStarted = false
         shutdownEpoch &+= 1
-        startTask?.cancel()
+
+        let inFlightStart = startTask
+        inFlightStart?.cancel()
         startTask = nil
+
+        let pendingMaintenance = maintenanceTask
+        maintenanceTask = nil
 
         let openSessions = sessions.values.compactMap(\.value)
         sessions.removeAll()
+
+        let droppedPending = pendingEventsByTab
         pendingEventsByTab.removeAll()
-        delegateBridge?.discardPendingEvents()
+
+        let discardedFromBridge = delegateBridge?.takeAndDiscardPendingEvents() ?? []
+
+        var droppedDialogIDs: [UInt64] = []
+        for events in droppedPending.values {
+            for event in events {
+                if case .dialog(let request) = event {
+                    droppedDialogIDs.append(request.id)
+                }
+            }
+        }
+        for event in discardedFromBridge {
+            if case .dialog(let request) = event {
+                droppedDialogIDs.append(request.id)
+            }
+        }
 
         for session in openSessions {
             session.invalidate()
         }
 
-        for session in openSessions {
-            await host.closeTab(session.id)
+        shutdownTaskID &+= 1
+        let thisShutdownID = shutdownTaskID
+        let task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.shutdownTaskID == thisShutdownID {
+                    self.shutdownTask = nil
+                }
+            }
+            guard let self else { return }
+
+            if let inFlightStart {
+                _ = try? await inFlightStart.value
+            }
+
+            if let pendingMaintenance {
+                await pendingMaintenance.value
+            }
+
+            for requestID in droppedDialogIDs {
+                await self.host.respondToDialog(requestID: requestID, response: .dismissed)
+            }
+
+            for session in openSessions {
+                await session.awaitOutboundPumpDrained()
+                await self.host.closeTab(session.id)
+            }
+
+            self.modifierParser.clearCache()
+            await self.host.shutdown()
+            self.isStarted = false
         }
 
-        modifierParser.clearCache()
-        await host.shutdown()
-        isStarted = false
+        shutdownTask = task
+        defer {
+            if shutdownTask == task {
+                shutdownTask = nil
+            }
+        }
+        await task.value
     }
 
     // MARK: - Environment & Memory Pressure
 
-    /// Synchronizes user appearance and accessibility preferences with the host.
+    /// Synchronizes user appearance and accessibility preferences with the host in strict FIFO order.
     public func setPreferences(_ preferences: FyreUserPreferences) {
         let host = self.host
-        Task {
+        enqueueHostMaintenance {
             await host.setPreferences(preferences)
         }
     }
 
     /// Responds to system memory pressure by clearing modifier caches, evicting
-    /// all frozen navigation snapshots, shrinking node stores, and notifying the host.
+    /// all frozen navigation snapshots, shrinking node stores, and notifying the host in strict order.
     public func handleMemoryPressure(_ level: FyreMemoryPressureLevel) {
         modifierParser.clearCache()
         pruneDeadSessions()
@@ -236,8 +373,31 @@ public final class FyreEngine {
         }
 
         let host = self.host
-        Task {
+        enqueueHostMaintenance {
             await host.notifyMemoryPressure(level)
+        }
+    }
+
+    private func enqueueHostMaintenance(_ work: @escaping @Sendable () async -> Void) {
+        let previous = maintenanceTask
+        let next = Task {
+            await previous?.value
+            await work()
+        }
+        maintenanceTask = next
+    }
+
+    private func dismissDialogsInDroppedEvents(_ events: [FyreHostQueuedEvent]) {
+        let dialogIDs = events.compactMap { event -> UInt64? in
+            if case .dialog(let request) = event { return request.id }
+            return nil
+        }
+        guard !dialogIDs.isEmpty else { return }
+        let host = self.host
+        Task {
+            for requestID in dialogIDs {
+                await host.respondToDialog(requestID: requestID, response: .dismissed)
+            }
         }
     }
 
@@ -311,6 +471,13 @@ public final class FyreEngine {
             pendingEventsByTab[tabID, default: []].append(event)
         } else {
             Self.logger.debug("Ignoring host event for unknown or closed tab \(tabID)")
+            if case .dialog(let request) = event {
+                let host = self.host
+                let requestID = request.id
+                Task {
+                    await host.respondToDialog(requestID: requestID, response: .dismissed)
+                }
+            }
         }
     }
 
@@ -403,10 +570,12 @@ private final class FyreHostDelegateBridge: FyreHostDelegate, Sendable {
         }
     }
 
-    func discardPendingEvents() {
+    func takeAndDiscardPendingEvents() -> [FyreHostQueuedEvent] {
         queue.withLock { state in
+            let discarded = state.events
             state.events.removeAll(keepingCapacity: false)
             state.drainScheduled = false
+            return discarded
         }
     }
 

@@ -2,10 +2,11 @@ import SwiftUI
 
 extension ListItemTint: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        // Handle function calls like .fixed(.red) or .preferred(.blue)
+        // Handle function calls like .fixed(.red) or ListItemTint.preferred(.blue)
         if case .call(let call) = syntax,
-           case .member(_, let name) = call.callee,
-           let colorArg = call.arguments.first,
+           let name = call.callee.memberName(allowingBase: "ListItemTint"),
+           call.arguments.count == 1,
+           let colorArg = call.unlabeledArgument(at: 0),
            let color = Color(syntax: colorArg.expression) {
             switch name {
             case "fixed":
@@ -15,12 +16,12 @@ extension ListItemTint: SyntaxConvertible {
                 self = .preferred(color)
                 return
             default:
-                break
+                return nil
             }
         }
 
-        // Handle static properties like .monochrome
-        if case .member(_, "monochrome") = syntax {
+        // Handle static properties like .monochrome / ListItemTint.monochrome
+        if syntax.memberName(allowingBase: "ListItemTint") == "monochrome" {
             self = .monochrome
             return
         }

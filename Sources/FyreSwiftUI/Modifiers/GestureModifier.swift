@@ -39,13 +39,12 @@ extension GestureModifier: RuntimeViewModifier {
     public static var baseName: String { "gesture" }
 
     public init(syntax: ModifierCall) throws {
-        guard let gesture = syntax.arguments.first.flatMap({ ParsedGesture(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: ["including", "isEnabled"], maxUnlabeled: 1, modifier: "GestureModifier")
+        guard let gesture = syntax.unlabeledArgument(at: 0).flatMap({ ParsedGesture(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "GestureModifier", argument: "gesture")
         }
-        let including = syntax.argument(named: "including")
-            .flatMap({ GestureMask(syntax: $0.expression) }) ?? .all
-        let isEnabled = syntax.argument(named: "isEnabled")
-            .flatMap({ Bool(syntax: $0.expression) }) ?? true
+        let including: GestureMask = try syntax.parseDefaultArgument(named: "including", default: .all, modifier: "GestureModifier")
+        let isEnabled: Bool = try syntax.parseDefaultArgument(named: "isEnabled", default: true, modifier: "GestureModifier")
         self = .gesture(gesture, including: including, isEnabled: isEnabled)
     }
 
@@ -71,12 +70,21 @@ private struct GestureModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if isEnabled, let node, let session {
+        if let activeNode, let activeSession {
+            // Keep a single view branch when toggling `isEnabled` or frozen state so
+            // child SwiftUI `@State` is never destroyed by `_ConditionalContent` flips.
+            let effectiveMask: GestureMask = (isEnabled && !effectiveFrozen) ? including : .subviews
             content.gesture(
-                gesture.makeGesture(node: node, session: session),
-                including: including
+                gesture.makeGesture(node: activeNode, session: activeSession),
+                including: effectiveMask
             )
         } else {
             content

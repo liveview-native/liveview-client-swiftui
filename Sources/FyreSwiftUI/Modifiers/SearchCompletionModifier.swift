@@ -19,6 +19,7 @@ extension SearchCompletionModifier: RuntimeViewModifier {
     public static var baseName: String { "searchCompletion" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "SearchCompletionModifier")
         // searchCompletion(_ completion: String)
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SearchCompletionModifier", argument: "completion")

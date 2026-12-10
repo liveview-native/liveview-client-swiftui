@@ -23,6 +23,7 @@ extension ContentToolbarModifier: RuntimeViewModifier {
     public static var baseName: String { "contentToolbar" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: ["for", "content"], maxUnlabeled: 0, modifier: "ContentToolbarModifier")
         guard let placement = syntax.argument(named: "for").flatMap({ ContentToolbarPlacement(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ContentToolbarModifier", argument: "for")
         }

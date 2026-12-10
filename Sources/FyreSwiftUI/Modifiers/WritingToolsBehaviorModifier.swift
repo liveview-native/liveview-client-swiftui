@@ -11,6 +11,7 @@ extension WritingToolsBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "writingToolsBehavior" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "WritingToolsBehaviorModifier")
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(visionOS)
         if #available(iOS 18.0, macOS 15.0, visionOS 2.4, *) {

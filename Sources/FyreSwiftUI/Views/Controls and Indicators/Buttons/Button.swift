@@ -15,10 +15,7 @@ struct Button: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
-
-    private var activeSession: FyreTabSession? {
-        session ?? fyreContext.session
-    }
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var isDisabled: Bool {
         FyreControlHelpers.isDisabled(node)
@@ -31,24 +28,16 @@ struct Button: View {
     var body: some View {
         SwiftUI.Button(role: role) {
             guard !isDisabled else { return }
-            if let activeSession {
-                activeSession.activate(node.id)
-            } else {
-                FyreDiagnostics.emit(
-                    severity: .error,
-                    category: .environment,
-                    code: "FYRE-ENV-001",
-                    message: "Button tap ignored because FyreTabSession is missing from SwiftUI environment.",
-                    hint: "Host this view inside FyreView or propagate .fyreSessionEnvironment(session) across modal/navigation boundaries.",
-                    node: node,
-                    dedupeKey: "btn-no-session:\(node.id)"
-                )
-            }
+            FyreControlHelpers.activate(
+                node,
+                session: session,
+                fyreContext: fyreContext,
+                isFrozenSnapshot: isFrozenSnapshot
+            )
         } label: {
             node.childrenViews()
                 .environment(\.fyreStackAxis, nil)
         }
-        .disabled(isDisabled)
     }
 }
 
@@ -56,7 +45,7 @@ extension ParseStrategy where Self == ButtonRoleParseStrategy {
     static var buttonRole: ButtonRoleParseStrategy { ButtonRoleParseStrategy() }
 }
 
-struct ButtonRoleParseStrategy: ParseStrategy {
+struct ButtonRoleParseStrategy: ParseStrategy, Sendable {
     typealias ParseInput = String
     typealias ParseOutput = ButtonRole
 

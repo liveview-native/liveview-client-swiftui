@@ -9,17 +9,22 @@ extension ZIndexModifier: RuntimeViewModifier {
     public static var baseName: String { "zIndex" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Double(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ZIndexModifier", argument: "value")
-            }
-            self = .zIndex(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "ZIndexModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ZIndexModifier", argument: "value")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ZIndexModifier", errors: errors)
+        guard let value0 = Swift.Double(finiteSyntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "ZIndexModifier",
+                argument: "value",
+                reason: "zIndex value must be finite"
+            )
+        }
+        self = .zIndex(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

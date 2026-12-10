@@ -16,15 +16,12 @@ struct TextFieldLink: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     #if !os(watchOS)
     @State private var isPresentingInput = false
     @State private var draftText = ""
     #endif
-
-    private var activeSession: FyreTabSession? {
-        session ?? fyreContext.session
-    }
 
     private var isDisabled: Bool {
         FyreControlHelpers.isDisabled(node)
@@ -42,16 +39,7 @@ struct TextFieldLink: View {
     }
 
     private var meaningfulChildren: [FyreNode] {
-        node.nonTemplateChildren().filter { child in
-            switch child.kind {
-            case .comment:
-                return false
-            case .text:
-                return !child.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            default:
-                return true
-            }
-        }
+        node.renderableNonTemplateChildren()
     }
 
     @ViewBuilder
@@ -60,9 +48,10 @@ struct TextFieldLink: View {
         if children.isEmpty {
             SwiftUI.Text(prompt ?? "")
         } else {
-            ForEach(children, id: \.stableRenderID) { child in
-                NodeView(node: child)
+            ForEach(FyreNode.disambiguatedChildren(children)) { item in
+                NodeView(node: item.node)
             }
+            .environment(\.fyreStackAxis, nil)
         }
     }
 
@@ -70,7 +59,13 @@ struct TextFieldLink: View {
     private func submitMacOSDraft() {
         isPresentingInput = false
         guard !isDisabled else { return }
-        activeSession?.editControl(node.id, state: .text(value: draftText))
+        FyreControlHelpers.editControl(
+            node,
+            state: .text(value: draftText),
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
+        )
     }
     #endif
 
@@ -82,9 +77,14 @@ struct TextFieldLink: View {
             labelView
         } onSubmit: { newValue in
             guard !isDisabled else { return }
-            activeSession?.editControl(node.id, state: .text(value: newValue))
+            FyreControlHelpers.editControl(
+                node,
+                state: .text(value: newValue),
+                session: session,
+                fyreContext: fyreContext,
+                isFrozenSnapshot: isFrozenSnapshot
+            )
         }
-        .disabled(isDisabled)
         #elseif os(macOS)
         SwiftUI.Button {
             guard !isDisabled else { return }
@@ -94,7 +94,6 @@ struct TextFieldLink: View {
             labelView
                 .environment(\.fyreStackAxis, nil)
         }
-        .disabled(isDisabled)
         .popover(isPresented: $isPresentingInput) {
             SwiftUI.VStack(alignment: .leading, spacing: 12) {
                 if let prompt, !prompt.isEmpty {
@@ -129,12 +128,17 @@ struct TextFieldLink: View {
             labelView
                 .environment(\.fyreStackAxis, nil)
         }
-        .disabled(isDisabled)
         .alert(prompt ?? "", isPresented: $isPresentingInput) {
             SwiftUI.TextField(prompt ?? "", text: $draftText)
             SwiftUI.Button("OK") {
                 guard !isDisabled else { return }
-                activeSession?.editControl(node.id, state: .text(value: draftText))
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .text(value: draftText),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
             SwiftUI.Button("Cancel", role: .cancel) {}
         }

@@ -10,17 +10,11 @@ extension AccessibilityAdjustableActionModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityAdjustableAction" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let handler = syntax.unlabeledArgument(at: 0)?.expression.identifierName else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityAdjustableActionModifier", argument: "handler")
-            }
-            self = .accessibilityAdjustableAction(handler)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AccessibilityAdjustableActionModifier")
+        guard let handler = syntax.unlabeledArgument(at: 0)?.expression.identifierName else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityAdjustableActionModifier", argument: "handler")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityAdjustableActionModifier", errors: errors)
+        self = .accessibilityAdjustableAction(handler)
     }
 
     @ViewBuilder
@@ -35,13 +29,19 @@ extension AccessibilityAdjustableActionModifier: RuntimeViewModifier {
 private struct AccessibilityAdjustableActionBody<Content: View>: View {
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     let content: Content
     let eventName: String
 
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
     var body: some View {
         content.accessibilityAdjustableAction { direction in
-            guard let node, let session else { return }
+            guard !effectiveFrozen, let activeNode, let activeSession else { return }
             let directionValue: String
             switch direction {
             case .increment:
@@ -51,8 +51,8 @@ private struct AccessibilityAdjustableActionBody<Content: View>: View {
             @unknown default:
                 directionValue = "unknown"
             }
-            session.dispatchCustomEvent(
-                node.id,
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detailJSON: "\"\(directionValue)\""
             )

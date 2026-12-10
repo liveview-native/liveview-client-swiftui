@@ -3,7 +3,7 @@ import SwiftUI
 extension SwiftUI.AccessibilityLabeledPairRole: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         // Try parsing as a member access (e.g., .label, .content)
-        if case .member(_, let name) = syntax {
+        if let name = syntax.memberName(allowingBase: "AccessibilityLabeledPairRole") {
             switch name {
             case "label":
                 self = .label

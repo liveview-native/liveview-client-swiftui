@@ -6,8 +6,6 @@ public struct AnyControlGroupStyle: SyntaxConvertible, Sendable {
         case menu
         #if !os(tvOS) && !os(watchOS)
         case navigation
-        #endif
-        #if os(iOS) || os(macOS)
         case palette
         #endif
         #if os(macOS)
@@ -29,8 +27,6 @@ public struct AnyControlGroupStyle: SyntaxConvertible, Sendable {
         #if !os(tvOS) && !os(watchOS)
         case "navigation":
             self.style = .navigation
-        #endif
-        #if os(iOS) || os(macOS)
         case "palette":
             self.style = .palette
         #endif
@@ -63,8 +59,6 @@ extension View {
         #if !os(tvOS)
         case .navigation:
             return _unboxControlGroupStyle(style: .navigation, on: self)
-        #endif
-        #if os(iOS) || os(macOS)
         case .palette:
             return _unboxControlGroupStyle(style: .palette, on: self)
         #endif

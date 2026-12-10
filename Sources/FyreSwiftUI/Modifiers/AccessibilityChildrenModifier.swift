@@ -10,23 +10,17 @@ extension AccessibilityChildrenModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityChildren" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let children = syntax.argument(named: "children").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityChildrenModifier", argument: "children")
-            }
-            self = .accessibilityChildren(children: children)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["children"], maxUnlabeled: 0, modifier: "AccessibilityChildrenModifier")
+        guard let children = syntax.argument(named: "children").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityChildrenModifier", argument: "children")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityChildrenModifier", errors: errors)
+        self = .accessibilityChildren(children: children)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .accessibilityChildren(children: let children):
-            _content.accessibilityChildren(children: { children })
+            _content.accessibilityChildren(children: { children.environment(\.fyreStackAxis, nil) })
         }
     }
 }

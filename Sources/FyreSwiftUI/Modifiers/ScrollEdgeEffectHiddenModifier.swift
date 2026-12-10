@@ -15,8 +15,18 @@ extension ScrollEdgeEffectHiddenModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             do {
-                let value0: Swift.Bool = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
-                let `for`: SwiftUICore.Edge.Set = syntax.argument(named: "for").flatMap({ SwiftUICore.Edge.Set(syntax: $0.expression) }) ?? .all
+                try syntax.validateArguments(allowedLabels: ["for"], maxUnlabeled: 1, modifier: "ScrollEdgeEffectHiddenModifier")
+                let value0: Swift.Bool = try syntax.parseDefaultUnlabeledArgument(
+                    at: 0,
+                    name: "hidden",
+                    default: true,
+                    modifier: "ScrollEdgeEffectHiddenModifier"
+                )
+                let `for`: SwiftUICore.Edge.Set = try syntax.parseDefaultArgument(
+                    named: "for",
+                    default: .all,
+                    modifier: "ScrollEdgeEffectHiddenModifier"
+                )
                 self = .scrollEdgeEffectHidden(value0, for: `for`)
                 return
             } catch {

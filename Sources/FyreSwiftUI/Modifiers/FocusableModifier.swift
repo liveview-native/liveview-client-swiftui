@@ -9,8 +9,8 @@ extension FocusableModifier: RuntimeViewModifier {
     public static var baseName: String { "focusable" }
 
     public init(syntax: ModifierCall) throws {
-        let isFocusable = syntax.arguments.first
-            .flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FocusableModifier")
+        let isFocusable: Bool = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "isFocusable", default: true, modifier: "FocusableModifier")
         self = .focusable(isFocusable)
     }
 

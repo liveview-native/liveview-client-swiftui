@@ -19,6 +19,13 @@ extension OffsetModifier: RuntimeViewModifier {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGSize(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "OffsetModifier", argument: "offset")
             }
+            guard value0.width.isFinite, value0.height.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OffsetModifier",
+                    argument: "offset",
+                    reason: "CGSize dimensions must be finite"
+                )
+            }
             self = .offsetWithCoreFoundationCGSize(value0)
             return
         } catch {
@@ -28,6 +35,12 @@ extension OffsetModifier: RuntimeViewModifier {
             try syntax.validateArguments(allowedLabels: ["x", "y"], maxUnlabeled: 0, modifier: "OffsetModifier")
             let x: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "x", default: 0, modifier: "OffsetModifier")
             let y: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "y", default: 0, modifier: "OffsetModifier")
+            guard x.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "OffsetModifier", argument: "x", reason: "x offset must be finite")
+            }
+            guard y.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "OffsetModifier", argument: "y", reason: "y offset must be finite")
+            }
             self = .offsetWithCoreFoundationCGFloatCoreFoundationCGFloat(x: x, y: y)
             return
         } catch {

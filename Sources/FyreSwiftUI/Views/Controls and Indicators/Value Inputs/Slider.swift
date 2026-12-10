@@ -19,10 +19,15 @@ import FyreBridge
 /// * `minimumValueLabel`
 /// * `maximumValueLabel`
 struct Slider: View {
+    /// Maximum discrete step count allowed before falling back to a continuous `Slider`
+    /// so adversarial inputs like `min="0" max="1e20" step="1"` never trap or hang SwiftUI.
+    static let maxStepCount: Double = 100_000
+
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
@@ -141,16 +146,18 @@ struct Slider: View {
         guard let rawStep else { return nil }
 
         let span = bounds.upperBound - bounds.lowerBound
+        let stepCount = span / rawStep
         guard rawStep.isFinite,
               rawStep > 0,
               rawStep <= span,
-              (span / rawStep).isFinite else {
+              stepCount.isFinite,
+              stepCount <= Self.maxStepCount else {
             FyreDiagnostics.emit(
                 severity: .warning,
                 category: .attribute,
                 code: "FYRE-ATTR-001",
-                message: "Ignored invalid Slider step=\"\(rawStep)\" for range \(bounds.lowerBound)...\(bounds.upperBound).",
-                hint: "Provide a positive finite step <= (upperBound - lowerBound) with a finite step count.",
+                message: "Ignored invalid or excessive Slider step=\"\(rawStep)\" for range \(bounds.lowerBound)...\(bounds.upperBound) (step count must be finite and <= \(Int(Self.maxStepCount))).",
+                hint: "Provide a positive finite step <= (upperBound - lowerBound) producing at most \(Int(Self.maxStepCount)) steps.",
                 node: node,
                 session: session,
                 dedupeKey: "slider-step:\(node.id):\(rawStep):\(bounds.lowerBound):\(bounds.upperBound)",
@@ -203,16 +210,20 @@ struct Slider: View {
         return .numeric(value: value, min: nil, max: nil, step: nil)
     }
 
-    private func valueBinding(bounds: ClosedRange<Double>, current: Double) -> Binding<Double> {
+    private func valueBinding(bounds: ClosedRange<Double>) -> Binding<Double> {
         Binding(
-            get: { current },
+            get: { Self.resolveCurrentValue(for: node, in: bounds, session: activeSession) },
             set: { newValue in
                 guard !isDisabled, newValue.isFinite else { return }
                 let clamped = min(max(newValue, bounds.lowerBound), bounds.upperBound)
-                guard clamped != current else { return }
-                activeSession?.editControl(
-                    node.id,
-                    state: Self.updatedControlState(for: node, value: clamped)
+                let freshCurrent = Self.resolveCurrentValue(for: node, in: bounds, session: activeSession)
+                guard clamped != freshCurrent else { return }
+                FyreControlHelpers.editControl(
+                    node,
+                    state: Self.updatedControlState(for: node, value: clamped),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
                 )
             }
         )
@@ -220,10 +231,13 @@ struct Slider: View {
 
     private func handleEditingChanged(_ isEditing: Bool) {
         guard !isDisabled else { return }
-        activeSession?.dispatchCustomEvent(
-            node.id,
+        FyreControlHelpers.dispatchCustomEvent(
+            node,
             name: "editingChanged",
-            detail: ["editing": isEditing]
+            detail: ["editing": isEditing],
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
         )
     }
 
@@ -235,8 +249,8 @@ struct Slider: View {
         var label: [FyreNode] = []
         var minLabel: [FyreNode] = []
         var maxLabel: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case nil, "label":
                 label.append(child)
             case "minimumValueLabel":
@@ -254,10 +268,14 @@ struct Slider: View {
         #if !os(tvOS)
         let bounds = Self.resolveBounds(for: node, session: activeSession)
         let step = Self.resolveStep(for: node, in: bounds, session: activeSession)
-        let current = Self.resolveCurrentValue(for: node, in: bounds, session: activeSession)
-        let binding = valueBinding(bounds: bounds, current: current)
+        // Subscribe to current value on body evaluation while reading fresh value inside the binding.
+        let _ = Self.resolveCurrentValue(for: node, in: bounds, session: activeSession)
+        let binding = valueBinding(bounds: bounds)
         let buckets = bucketChildren()
-        let hasBoundaryLabels = !buckets.minLabel.isEmpty || !buckets.maxLabel.isEmpty
+        let labelItems = FyreNode.disambiguatedChildren(buckets.label)
+        let minItems = FyreNode.disambiguatedChildren(buckets.minLabel)
+        let maxItems = FyreNode.disambiguatedChildren(buckets.maxLabel)
+        let hasBoundaryLabels = !minItems.isEmpty || !maxItems.isEmpty
 
         SwiftUI.Group {
             if let step {
@@ -267,19 +285,22 @@ struct Slider: View {
                         in: bounds,
                         step: step,
                         label: {
-                            ForEach(buckets.label, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(labelItems) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         },
                         minimumValueLabel: {
-                            ForEach(buckets.minLabel, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(minItems) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         },
                         maximumValueLabel: {
-                            ForEach(buckets.maxLabel, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(maxItems) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         },
                         onEditingChanged: handleEditingChanged
                     )
@@ -290,9 +311,10 @@ struct Slider: View {
                         step: step,
                         onEditingChanged: handleEditingChanged
                     ) {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 }
             } else {
@@ -301,19 +323,22 @@ struct Slider: View {
                         value: binding,
                         in: bounds,
                         label: {
-                            ForEach(buckets.label, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(labelItems) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         },
                         minimumValueLabel: {
-                            ForEach(buckets.minLabel, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(minItems) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         },
                         maximumValueLabel: {
-                            ForEach(buckets.maxLabel, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(maxItems) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         },
                         onEditingChanged: handleEditingChanged
                     )
@@ -323,14 +348,14 @@ struct Slider: View {
                         in: bounds,
                         onEditingChanged: handleEditingChanged
                     ) {
-                        ForEach(buckets.label, id: \.stableRenderID) { child in
-                            NodeView(node: child)
+                        ForEach(labelItems) { item in
+                            NodeView(node: item.node)
                         }
+                        .environment(\.fyreStackAxis, nil)
                     }
                 }
             }
         }
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif

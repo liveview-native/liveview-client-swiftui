@@ -3,7 +3,7 @@ import SwiftUI
 extension SwiftUI.AccessibilityActionKind: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         // Try parsing as a member access (e.g., .default, .escape)
-        if case .member(_, let name) = syntax {
+        if let name = syntax.memberName(allowingBase: "AccessibilityActionKind") {
             switch name {
             case "default":
                 self = .default

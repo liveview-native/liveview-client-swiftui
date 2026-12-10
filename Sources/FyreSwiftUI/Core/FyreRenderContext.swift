@@ -26,6 +26,9 @@ public struct FyreRenderContext: @unchecked Sendable {
     /// The active matched-geometry namespace, if attached.
     public let namespace: Namespace.ID?
 
+    /// Whether this rendering context is inside a frozen navigation snapshot (events disabled).
+    public let isFrozenSnapshot: Bool
+
     /// Safe fallback context when a view or modifier is rendered outside a live `FyreView`.
     public static let detached = FyreRenderContext()
 
@@ -35,6 +38,7 @@ public struct FyreRenderContext: @unchecked Sendable {
         self.modifierParser = nil
         self.node = nil
         self.namespace = nil
+        self.isFrozenSnapshot = false
     }
 
     @MainActor
@@ -43,13 +47,15 @@ public struct FyreRenderContext: @unchecked Sendable {
         engine: FyreEngine? = nil,
         modifierParser: ModifierParser? = nil,
         node: FyreNode? = nil,
-        namespace: Namespace.ID? = nil
+        namespace: Namespace.ID? = nil,
+        isFrozenSnapshot: Bool = false
     ) {
         self.session = session
         self.engine = engine ?? session?.engine
         self.modifierParser = modifierParser ?? (engine ?? session?.engine)?.modifierParser
         self.node = node
         self.namespace = namespace
+        self.isFrozenSnapshot = isFrozenSnapshot
     }
 
     /// Returns a copy of this context bound to `node`.
@@ -60,7 +66,34 @@ public struct FyreRenderContext: @unchecked Sendable {
             engine: engine,
             modifierParser: modifierParser,
             node: node,
-            namespace: namespace
+            namespace: namespace,
+            isFrozenSnapshot: isFrozenSnapshot
+        )
+    }
+
+    /// Returns a copy of this context bound to `namespace`.
+    @MainActor
+    public func withNamespace(_ namespace: Namespace.ID?) -> FyreRenderContext {
+        FyreRenderContext(
+            session: session,
+            engine: engine,
+            modifierParser: modifierParser,
+            node: node,
+            namespace: namespace,
+            isFrozenSnapshot: isFrozenSnapshot
+        )
+    }
+
+    /// Returns a copy of this context with ``isFrozenSnapshot`` updated.
+    @MainActor
+    public func withFrozenSnapshot(_ isFrozenSnapshot: Bool) -> FyreRenderContext {
+        FyreRenderContext(
+            session: session,
+            engine: engine,
+            modifierParser: modifierParser,
+            node: node,
+            namespace: namespace,
+            isFrozenSnapshot: isFrozenSnapshot
         )
     }
 
@@ -73,6 +106,7 @@ public struct FyreRenderContext: @unchecked Sendable {
 
     @MainActor
     public func activate(_ nodeID: FyreNodeID) {
+        guard !isFrozenSnapshot else { return }
         guard let session else {
             FyreDiagnostics.emit(
                 severity: .error,
@@ -90,6 +124,7 @@ public struct FyreRenderContext: @unchecked Sendable {
 
     @MainActor
     public func editControl(_ nodeID: FyreNodeID, state: FyreControlState) {
+        guard !isFrozenSnapshot else { return }
         guard let session else {
             FyreDiagnostics.emit(
                 severity: .error,
@@ -107,16 +142,19 @@ public struct FyreRenderContext: @unchecked Sendable {
 
     @MainActor
     public func setFocus(_ nodeID: FyreNodeID?) {
+        guard !isFrozenSnapshot else { return }
         session?.setFocus(nodeID)
     }
 
     @MainActor
     public func setHover(_ nodeID: FyreNodeID, isHovering: Bool) {
+        guard !isFrozenSnapshot else { return }
         session?.setHover(nodeID, isHovering: isHovering)
     }
 
     @MainActor
     public func dispatchCustomEvent(_ nodeID: FyreNodeID, name: String, detailJSON: String? = nil) {
+        guard !isFrozenSnapshot else { return }
         guard let session else {
             FyreDiagnostics.emit(
                 severity: .error,
@@ -134,6 +172,7 @@ public struct FyreRenderContext: @unchecked Sendable {
 
     @MainActor
     public func dispatchCustomEvent(_ nodeID: FyreNodeID, name: String, detail: [String: Any]) {
+        guard !isFrozenSnapshot else { return }
         guard let session else {
             FyreDiagnostics.emit(
                 severity: .error,
@@ -157,6 +196,7 @@ public struct FyreRenderContext: @unchecked Sendable {
         eventName: String,
         detailJSON: String? = nil
     ) {
+        guard !isFrozenSnapshot else { return }
         guard let session else {
             FyreDiagnostics.emit(
                 severity: .error,
@@ -180,6 +220,7 @@ public struct FyreRenderContext: @unchecked Sendable {
 
     @MainActor
     public func navigate(to url: URL) {
+        guard !isFrozenSnapshot else { return }
         guard let session else {
             FyreDiagnostics.emit(
                 severity: .error,

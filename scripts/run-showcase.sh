@@ -15,6 +15,7 @@ usage() {
   cat <<'EOF'
 Fyre SwiftUI Showcase Multi-Device Launcher
 Supports iPhone, iPad, Mac, Apple Vision Pro, Apple Watch, and Apple TV.
+Minimum Simulator OS versions: iOS 18.0+, tvOS 18.0+, watchOS 11.0+, visionOS 2.0+.
 
 Usage:
   ./scripts/run-showcase.sh list                       List available Simulators across iOS, visionOS, watchOS & tvOS
@@ -46,18 +47,57 @@ ensure_project() {
     if command -v xcodegen >/dev/null 2>&1; then
       echo "Generating FyreShowcase.xcodeproj with xcodegen..."
       (cd "$PROJECT_DIR" && xcodegen generate)
+      return
     else
       echo "error: $PROJECT_PATH not found and xcodegen is not installed." >&2
       exit 1
     fi
-  elif [[ -f "$PROJECT_YML" && "$PROJECT_YML" -nt "$pbxproj" ]]; then
-    if command -v xcodegen >/dev/null 2>&1; then
-      echo "Regenerating FyreShowcase.xcodeproj (project.yml updated)..."
-      (cd "$PROJECT_DIR" && xcodegen generate)
-    else
-      echo "warning: $PROJECT_YML is newer than $pbxproj, but xcodegen is not installed; using existing project." >&2
+  fi
+
+  local regen_reason=""
+  if [[ -f "$PROJECT_YML" && "$PROJECT_YML" -nt "$pbxproj" ]]; then
+    regen_reason="project.yml updated"
+  else
+    local newer_input=""
+    newer_input="$(find "$PROJECT_DIR" -path "$PROJECT_PATH" -prune -o \( -not -path "$PROJECT_DIR" \) -newer "$pbxproj" -print -quit 2>/dev/null || true)"
+    if [[ -n "$newer_input" ]]; then
+      regen_reason="Example sources or resources updated ($(basename "$newer_input"))"
     fi
   fi
+
+  if [[ -n "$regen_reason" ]]; then
+    if command -v xcodegen >/dev/null 2>&1; then
+      echo "Regenerating FyreShowcase.xcodeproj ($regen_reason)..."
+      (cd "$PROJECT_DIR" && xcodegen generate)
+    else
+      echo "warning: FyreShowcase inputs are newer than $pbxproj ($regen_reason), but xcodegen is not installed; using existing project." >&2
+    fi
+  fi
+}
+
+print_build_errors() {
+  local log_file="$1"
+  python3 - "$log_file" <<'PY' >&2
+from collections import deque
+import re, sys
+
+path = sys.argv[1]
+pattern = re.compile(r"error:|fatal error:")
+matched = deque(maxlen=30)
+tail = deque(maxlen=30)
+
+try:
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            tail.append(line)
+            if pattern.search(line):
+                matched.append(line)
+except OSError as exc:
+    sys.stderr.write(f"error: unable to read build log {path}: {exc}\n")
+    sys.exit(0)
+
+sys.stdout.writelines(matched if matched else tail)
+PY
 }
 
 list_simulators() {
@@ -68,8 +108,18 @@ raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available"
 data = json.loads(raw)
 
 platform_order = {"iOS": 0, "visionOS": 1, "watchOS": 2, "tvOS": 3}
-grouped = []
+min_versions = {
+    "iOS": (18, 0),
+    "visionOS": (2, 0),
+    "watchOS": (11, 0),
+    "tvOS": (18, 0),
+}
 
+def meets_min_version(ver_tuple, min_ver):
+    padded = ver_tuple + (0,) * max(0, len(min_ver) - len(ver_tuple))
+    return padded[:len(min_ver)] >= min_ver
+
+grouped = []
 for rt, devices in data.get("devices", {}).items():
     avail = [d for d in devices if d.get("isAvailable", True)]
     if not avail:
@@ -90,11 +140,14 @@ for rt, devices in data.get("devices", {}).items():
         continue
 
     ver_tuple = tuple(int(p) for p in version.split(".") if p.isdigit())
-    grouped.append((platform_order[plat], tuple(-x for x in ver_tuple), plat, version, avail))
+    supported = meets_min_version(ver_tuple, min_versions[plat])
+    grouped.append((platform_order[plat], tuple(-x for x in ver_tuple), plat, version, supported, avail))
 
 grouped.sort()
-for _, _, plat, version, devices in grouped:
-    print(f"=== {plat} {version} ===")
+for _, _, plat, version, supported, devices in grouped:
+    min_ver = ".".join(str(x) for x in min_versions[plat])
+    suffix = "" if supported else f" [unsupported: requires {plat} {min_ver}+]"
+    print(f"=== {plat} {version}{suffix} ===")
     for d in devices:
         state = f" [{d['state']}]" if d.get("state") == "Booted" else ""
         print(f"  {d['name']:<34} {d['udid']}{state}")
@@ -120,10 +173,30 @@ if "@" in query:
     name_filter = name_filter.strip()
     os_filter = os_filter.strip()
 
+min_versions = {
+    "ios": (18, 0),
+    "tvos": (18, 0),
+    "watchos": (11, 0),
+    "visionos": (2, 0),
+}
+platform_labels = {
+    "ios": "iOS",
+    "tvos": "tvOS",
+    "watchos": "watchOS",
+    "visionos": "visionOS",
+}
+
+def meets_min_version(ver_tuple, min_ver):
+    if not ver_tuple:
+        return False
+    padded = ver_tuple + (0,) * max(0, len(min_ver) - len(ver_tuple))
+    return padded[:len(min_ver)] >= min_ver
+
 raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
 data = json.loads(raw)
 
 candidates = []
+incompatible_matches = []
 for rt, devices in data.get("devices", {}).items():
     if "SimRuntime.iOS-" in rt:
         plat = "ios"
@@ -144,6 +217,8 @@ for rt, devices in data.get("devices", {}).items():
     if os_filter and not (version == os_filter or version.startswith(os_filter + ".")):
         continue
 
+    is_supported_runtime = meets_min_version(ver_tuple, min_versions[plat])
+
     for d in devices:
         if not d.get("isAvailable", True):
             continue
@@ -161,13 +236,14 @@ for rt, devices in data.get("devices", {}).items():
             continue
 
         is_booted = 1 if d.get("state") == "Booted" else 0
+        entry = None
         if name_filter:
             if udid.lower() == name_filter.lower():
-                candidates.append((100, is_booted, ver_tuple, plat, udid, name, version))
+                entry = (100, is_booted, ver_tuple, plat, udid, name, version)
             elif name.lower() == name_filter.lower():
-                candidates.append((90, is_booted, ver_tuple, plat, udid, name, version))
+                entry = (90, is_booted, ver_tuple, plat, udid, name, version)
             elif name_filter.lower() in name.lower():
-                candidates.append((70, is_booted, ver_tuple, plat, udid, name, version))
+                entry = (70, is_booted, ver_tuple, plat, udid, name, version)
         else:
             rank = 0
             if plat == "ios":
@@ -178,17 +254,39 @@ for rt, devices in data.get("devices", {}).items():
                 rank = 2 if ("4K" in name and "1080p" not in name) else 1
             elif plat == "visionos":
                 rank = 2 if "2732" not in name else 1
-            candidates.append((rank, is_booted, ver_tuple, plat, udid, name, version))
+            entry = (rank, is_booted, ver_tuple, plat, udid, name, version)
+
+        if entry is None:
+            continue
+
+        if is_supported_runtime:
+            candidates.append(entry)
+        else:
+            incompatible_matches.append(entry)
 
 if not candidates:
-    sys.stderr.write(f"error: No available Simulator matched '{query or kind}'. Run './scripts/run-showcase.sh list' to inspect devices.\n")
+    if incompatible_matches:
+        incompatible_matches.sort(key=lambda item: (item[0], item[2], item[1]), reverse=True)
+        _, _, _, plat, udid, name, version = incompatible_matches[0]
+        min_ver = ".".join(str(x) for x in min_versions[plat])
+        label = platform_labels[plat]
+        sys.stderr.write(
+            f"error: Matched Simulator '{name}' ({label} {version}) [{udid}] is below the minimum deployment target ({label} {min_ver}+). "
+            "Run './scripts/run-showcase.sh list' to inspect supported devices.\n"
+        )
+    else:
+        sys.stderr.write(
+            f"error: No supported available Simulator matched '{query or kind}' "
+            "(minimums: iOS 18.0+, tvOS 18.0+, watchOS 11.0+, visionOS 2.0+). "
+            "Run './scripts/run-showcase.sh list' to inspect devices.\n"
+        )
     sys.exit(1)
 
 if name_filter:
-    # Explicit selector: best name match -> newest OS -> already booted
+    # Explicit selector: best name match -> newest compatible OS -> already booted
     candidates.sort(key=lambda item: (item[0], item[2], item[1]), reverse=True)
 else:
-    # Default selector: already booted first for instant launch -> flagship rank -> newest OS
+    # Default selector: already booted compatible simulator first -> flagship rank -> newest OS
     candidates.sort(key=lambda item: (item[1], item[0], item[2]), reverse=True)
 _, _, _, plat, udid, name, version = candidates[0]
 print(f"{plat}\t{udid}\t{name}\t{version}")
@@ -201,7 +299,7 @@ app_path_for_platform() {
     visionos) echo "$DERIVED_DATA/Build/Products/Debug-xrsimulator/FyreShowcase.app" ;;
     tvos)     echo "$DERIVED_DATA/Build/Products/Debug-appletvsimulator/FyreShowcase.app" ;;
     watchos)  echo "$DERIVED_DATA/Build/Products/Debug-watchsimulator/FyreShowcaseWatch.app" ;;
-    *)        echo "error: unknown platform $1" >&2; exit 1 ;;
+    *)        echo "error: unknown platform '$1'" >&2; exit 1 ;;
   esac
 }
 
@@ -232,6 +330,7 @@ build_simulator_platform() {
     visionos) dest="generic/platform=visionOS Simulator" ;;
     tvos)     dest="generic/platform=tvOS Simulator" ;;
     watchos)  scheme="$SCHEME_WATCH"; dest="generic/platform=watchOS Simulator" ;;
+    *)        echo "error: unknown simulator platform '$plat'" >&2; exit 1 ;;
   esac
 
   mkdir -p "$DERIVED_DATA"
@@ -248,7 +347,7 @@ build_simulator_platform() {
     CODE_SIGNING_ALLOWED=NO \
     build >"$log_file" 2>&1; then
     echo "error: Build failed for $plat Simulator. Last errors (full log: $log_file):" >&2
-    grep -E "error:|fatal error:" "$log_file" | tail -n 30 >&2 || tail -n 30 "$log_file" >&2
+    print_build_errors "$log_file"
     exit 1
   fi
   echo "Build succeeded ($plat)."
@@ -277,7 +376,7 @@ build_macos() {
     CODE_SIGN_IDENTITY="-" \
     build >"$log_file" 2>&1; then
     echo "error: Build failed for macOS. Last errors (full log: $log_file):" >&2
-    grep -E "error:|fatal error:" "$log_file" | tail -n 30 >&2 || tail -n 30 "$log_file" >&2
+    print_build_errors "$log_file"
     exit 1
   fi
   echo "Build succeeded (macOS)."
@@ -311,8 +410,13 @@ launch_on_simulator() {
   fi
 
   echo "Booting $name ($plat $version) [$udid]..."
-  xcrun simctl boot "$udid" 2>/dev/null || true
-  open_simulator_ui
+  local boot_err=""
+  if ! boot_err="$(xcrun simctl boot "$udid" 2>&1)"; then
+    if [[ "$boot_err" != *"Unable to boot device in current state: Booted"* ]]; then
+      echo "error: Failed to boot simulator $name [$udid]: $boot_err" >&2
+      exit 1
+    fi
+  fi
   xcrun simctl bootstatus "$udid" -b >/dev/null
 
   echo "Installing $(basename "$app_path") on $name..."
@@ -324,28 +428,55 @@ launch_on_simulator() {
 }
 
 launch_targets() {
-  local -a targets=("$@")
-  local built_ios=0 built_visionos=0 built_watchos=0 built_tvos=0
+  if [[ $# -eq 0 ]]; then
+    echo "error: No simulator targets provided to launch." >&2
+    exit 1
+  fi
 
-  for target in "${targets[@]}"; do
+  local -a unique_targets=()
+  local seen_udids="|"
+  local target plat udid name version
+
+  for target in "$@"; do
+    IFS=$'\t' read -r plat udid name version <<< "$target"
+    if [[ -z "$plat" || -z "$udid" ]]; then
+      echo "error: Invalid simulator target specification: '$target'" >&2
+      exit 1
+    fi
+    if [[ "$seen_udids" == *"|$udid|"* ]]; then
+      echo "Skipping duplicate simulator target: $name [$udid]"
+      continue
+    fi
+    seen_udids="${seen_udids}${udid}|"
+    unique_targets+=("$target")
+  done
+
+  if [[ ${#unique_targets[@]} -eq 0 ]]; then
+    echo "error: No valid simulator targets to launch." >&2
+    exit 1
+  fi
+
+  local built_ios=0 built_visionos=0 built_watchos=0 built_tvos=0
+  for target in "${unique_targets[@]}"; do
     IFS=$'\t' read -r plat _ _ _ <<< "$target"
     case "$plat" in
       ios)      if [[ $built_ios -eq 0 ]]; then build_simulator_platform ios; built_ios=1; fi ;;
       visionos) if [[ $built_visionos -eq 0 ]]; then build_simulator_platform visionos; built_visionos=1; fi ;;
       watchos)  if [[ $built_watchos -eq 0 ]]; then build_simulator_platform watchos; built_watchos=1; fi ;;
       tvos)     if [[ $built_tvos -eq 0 ]]; then build_simulator_platform tvos; built_tvos=1; fi ;;
+      *)        echo "error: unknown platform '$plat'" >&2; exit 1 ;;
     esac
   done
 
   open_simulator_ui
 
-  for target in "${targets[@]}"; do
+  for target in "${unique_targets[@]}"; do
     IFS=$'\t' read -r plat udid name version <<< "$target"
     launch_on_simulator "$plat" "$udid" "$name" "$version"
   done
 
   echo ""
-  echo "Launched FyreShowcase across ${#targets[@]} simulator device(s)!"
+  echo "Launched FyreShowcase across ${#unique_targets[@]} simulator device(s)!"
 }
 
 cmd="${1:-help}"
@@ -364,7 +495,9 @@ case "$cmd" in
   macos)
     build_macos
     APP_PATH="$DERIVED_DATA/Build/Products/Debug/FyreShowcase.app"
-    MACOS_BIN_PATTERN="FyreShowcase\.app/Contents/MacOS/FyreShowcase"
+    APP_BIN="$APP_PATH/Contents/MacOS/FyreShowcase"
+    ESCAPED_BIN="$(printf '%s' "$APP_BIN" | sed -e 's/[][\.^$*+?(){}|/]/\\&/g')"
+    MACOS_BIN_PATTERN="^${ESCAPED_BIN}($|[[:space:]])"
     if pgrep -f "$MACOS_BIN_PATTERN" >/dev/null 2>&1; then
       echo "Terminating existing macOS FyreShowcase instance..."
       osascript -e 'tell application id "'"$BUNDLE_ID_MAIN"'" to quit' >/dev/null 2>&1 || true
@@ -381,33 +514,41 @@ case "$cmd" in
     ;;
 
   iphone)
-    launch_targets "$(resolve_simulator "${1:-}" "iphone")"
+    target="$(resolve_simulator "${1:-}" "iphone")" || exit 1
+    launch_targets "$target"
     ;;
 
   ipad)
-    launch_targets "$(resolve_simulator "${1:-}" "ipad")"
+    target="$(resolve_simulator "${1:-}" "ipad")" || exit 1
+    launch_targets "$target"
     ;;
 
   vision|visionos)
-    launch_targets "$(resolve_simulator "${1:-}" "vision")"
+    target="$(resolve_simulator "${1:-}" "vision")" || exit 1
+    launch_targets "$target"
     ;;
 
   watch|watchos)
-    launch_targets "$(resolve_simulator "${1:-}" "watch")"
+    target="$(resolve_simulator "${1:-}" "watch")" || exit 1
+    launch_targets "$target"
     ;;
 
   tv|tvos)
-    launch_targets "$(resolve_simulator "${1:-}" "tv")"
+    target="$(resolve_simulator "${1:-}" "tv")" || exit 1
+    launch_targets "$target"
     ;;
 
   multi)
     declare -a targets=()
     if [[ $# -eq 0 ]]; then
-      targets+=("$(resolve_simulator "" "iphone")")
-      targets+=("$(resolve_simulator "" "ipad")")
+      target="$(resolve_simulator "" "iphone")" || exit 1
+      targets+=("$target")
+      target="$(resolve_simulator "" "ipad")" || exit 1
+      targets+=("$target")
     else
       for q in "$@"; do
-        targets+=("$(resolve_simulator "$q" "any")")
+        target="$(resolve_simulator "$q" "any")" || exit 1
+        targets+=("$target")
       done
     fi
     launch_targets "${targets[@]}"
@@ -419,11 +560,11 @@ case "$cmd" in
       if target="$(resolve_simulator "" "$kind" 2>/dev/null)"; then
         targets+=("$target")
       else
-        echo "warning: Skipping $kind — no available Simulator runtime/device found." >&2
+        echo "warning: Skipping $kind — no supported available Simulator runtime/device found." >&2
       fi
     done
     if [[ ${#targets[@]} -eq 0 ]]; then
-      echo "error: No available Simulator runtimes found for any platform. Run './scripts/run-showcase.sh list' to inspect devices." >&2
+      echo "error: No supported available Simulator runtimes found for any platform. Run './scripts/run-showcase.sh list' to inspect devices." >&2
       exit 1
     fi
     launch_targets "${targets[@]}"

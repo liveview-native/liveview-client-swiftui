@@ -58,14 +58,23 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
     /// Minimum safe floor for `.adaptive(minimum:)` to prevent SwiftUI division/OOM hangs.
     static let adaptiveMinimumFloor: CGFloat = 1.0
 
+    /// Minimum positive floor for `.fixed(...)` and `.flexible(minimum:)` so tiny positive
+    /// `Double` values (e.g. `1e-300`) never underflow to `0` on 32-bit `CGFloat` (watchOS).
+    static let minimumPositiveDimension: CGFloat = 0.000_001
+
     /// Upper bound for finite grid dimensions to avoid overflow or layout hangs.
     static let maxFiniteDimension: CGFloat = 100_000.0
 
     private static let maxCacheEntries = 64
     private static let maxCachedInputLength = 4096
 
+    private struct CachedParseResult: Sendable {
+        let items: [GridItem]
+        let droppedCount: Int
+    }
+
     private struct CacheState: Sendable {
-        var entries: [String: [GridItem]] = [:]
+        var entries: [String: CachedParseResult] = [:]
         var order: [String] = []
     }
 
@@ -73,7 +82,7 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
 
     /// Resolves parsed `[GridItem]` for `attributeName` on `node`, falling back to
     /// `[GridItem(.flexible())]` (and emitting `FYRE-ATTR-001` if the attribute was
-    /// present but parsed to an empty array).
+    /// present and either parsed to empty or skipped invalid items).
     @MainActor
     static func resolveGridItems(
         attributeName: String,
@@ -83,25 +92,42 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
         guard let raw = node.attributeValue(for: attributeName) else {
             return [GridItem(.flexible())]
         }
-        let parsed = (try? GridItemParseStrategy().parse(raw)) ?? []
-        if !parsed.isEmpty {
-            return parsed
+        let result = GridItemParseStrategy().parseDetailed(raw)
+        if result.items.isEmpty {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored invalid or empty <\(node.tagName)> \(attributeName)=\"\(raw)\" — falling back to a single flexible item.",
+                hint: "Provide valid grid items such as \(attributeName)=\"flexible, flexible\", \(attributeName)=\"adaptive(minimum: 80)\", or a JSON array.",
+                node: node,
+                session: session,
+                dedupeKey: "grid-items:\(node.id):\(attributeName):\(raw)",
+                deferSessionRecord: true
+            )
+            return [GridItem(.flexible())]
         }
-        FyreDiagnostics.emit(
-            severity: .warning,
-            category: .attribute,
-            code: "FYRE-ATTR-001",
-            message: "Ignored invalid or empty <\(node.tagName)> \(attributeName)=\"\(raw)\" — falling back to a single flexible item.",
-            hint: "Provide valid grid items such as \(attributeName)=\"flexible, flexible\", \(attributeName)=\"adaptive(minimum: 80)\", or a JSON array.",
-            node: node,
-            session: session,
-            dedupeKey: "grid-items:\(node.id):\(attributeName):\(raw)",
-            deferSessionRecord: true
-        )
-        return [GridItem(.flexible())]
+        if result.droppedCount > 0 {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Skipped \(result.droppedCount) invalid grid item(s) in <\(node.tagName)> \(attributeName)=\"\(raw)\".",
+                hint: "Verify each grid item uses valid 'flexible', 'fixed(...)', 'adaptive(...)', or JSON syntax.",
+                node: node,
+                session: session,
+                dedupeKey: "grid-items-partial:\(node.id):\(attributeName):\(raw)",
+                deferSessionRecord: true
+            )
+        }
+        return result.items
     }
 
     func parse(_ value: String) throws -> [GridItem] {
+        parseDetailed(value).items
+    }
+
+    private func parseDetailed(_ value: String) -> CachedParseResult {
         if value.utf8.count <= Self.maxCachedInputLength,
            let cached = Self.cache.withLock({ $0.entries[value] })
         {
@@ -126,86 +152,118 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
         return parsed
     }
 
-    private func parseUncached(_ value: String) -> [GridItem] {
+    private func parseUncached(_ value: String) -> CachedParseResult {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty else { return CachedParseResult(items: [], droppedCount: 0) }
 
-        // Parse JSON array of grid items:
+        // Parse JSON array or single JSON object of grid items:
         // [{"size": "flexible"}, {"size": {"fixed": 100}}, {"size": {"adaptive": {"minimum": 50}}}]
+        // or {"size": {"fixed": 100}}
         if trimmed.hasPrefix("[") || trimmed.hasPrefix("{") {
             guard let data = trimmed.data(using: .utf8),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+                  let object = try? JSONSerialization.jsonObject(with: data)
             else {
-                return []
+                return CachedParseResult(items: [], droppedCount: 1)
             }
-            return parseJSONItems(json)
+            if let array = object as? [Any] {
+                var dicts: [[String: Any]] = []
+                var dropped = 0
+                for element in array {
+                    if let dict = element as? [String: Any] {
+                        dicts.append(dict)
+                    } else {
+                        dropped += 1
+                    }
+                }
+                let parsed = parseJSONItems(dicts)
+                return CachedParseResult(items: parsed.items, droppedCount: parsed.droppedCount + dropped)
+            }
+            if let single = object as? [String: Any] {
+                return parseJSONItems([single])
+            }
+            return CachedParseResult(items: [], droppedCount: 1)
         }
 
         return parseSimpleFormat(trimmed)
     }
 
-    private func parseJSONItems(_ json: [[String: Any]]) -> [GridItem] {
-        json.compactMap { item -> GridItem? in
-            guard let size = item["size"] else { return nil }
-
-            let spacing = Self.nonNegativeCGFloatValue(item["spacing"])
-            let alignment = FyreContainerParsing.parseAlignment(item["alignment"] as? String)
-
-            if let sizeString = size as? String {
-                switch FyreContainerParsing.normalizeToken(sizeString) {
-                case "flexible":
-                    return GridItem(.flexible(), spacing: spacing, alignment: alignment)
-                default:
-                    return nil
-                }
-            } else if let sizeDict = size as? [String: Any] {
-                if let rawFixed = sizeDict["fixed"] {
-                    guard let fixed = Self.positiveDimensionValue(rawFixed) else { return nil }
-                    return GridItem(.fixed(fixed), spacing: spacing, alignment: alignment)
-                } else if let flexibleDict = sizeDict["flexible"] as? [String: Any] {
-                    let minimum: CGFloat
-                    if let rawMin = flexibleDict["minimum"] {
-                        guard let parsedMin = Self.positiveDimensionValue(rawMin) else { return nil }
-                        minimum = parsedMin
-                    } else {
-                        minimum = 10
-                    }
-                    if let rawMax = flexibleDict["maximum"], Self.isBoolean(rawMax) {
-                        return nil
-                    }
-                    let maximum = Self.safeMaxCGFloatValue(flexibleDict["maximum"], minimum: minimum)
-                    return GridItem(.flexible(minimum: minimum, maximum: maximum), spacing: spacing, alignment: alignment)
-                } else if let adaptiveDict = sizeDict["adaptive"] as? [String: Any] {
-                    let minimum: CGFloat
-                    if let rawMin = adaptiveDict["minimum"] {
-                        guard let parsedMin = Self.positiveDimensionValue(rawMin) else { return nil }
-                        minimum = max(Self.adaptiveMinimumFloor, parsedMin)
-                    } else {
-                        minimum = 10
-                    }
-                    if let rawMax = adaptiveDict["maximum"], Self.isBoolean(rawMax) {
-                        return nil
-                    }
-                    let maximum = Self.safeMaxCGFloatValue(adaptiveDict["maximum"], minimum: minimum)
-                    // Guarantee minimum + (spacing ?? 0) >= 1.0 even defensively.
-                    let safeSpacing: CGFloat? = spacing.flatMap { (minimum + $0) >= Self.adaptiveMinimumFloor ? $0 : nil }
-                    return GridItem(.adaptive(minimum: minimum, maximum: maximum), spacing: safeSpacing, alignment: alignment)
-                }
+    private func parseJSONItems(_ json: [[String: Any]]) -> CachedParseResult {
+        var items: [GridItem] = []
+        var dropped = 0
+        for item in json {
+            guard let parsed = parseSingleJSONItem(item) else {
+                dropped += 1
+                continue
             }
-
-            return nil
+            items.append(parsed)
         }
+        return CachedParseResult(items: items, droppedCount: dropped)
     }
 
-    private func parseSimpleFormat(_ value: String) -> [GridItem] {
-        let rawItems = Self.splitTopLevel(value, separator: ",")
-        return rawItems.compactMap { rawItem -> GridItem? in
-            let item = FyreContainerParsing.normalizeToken(rawItem)
-            if item.isEmpty {
+    private func parseSingleJSONItem(_ item: [String: Any]) -> GridItem? {
+        guard let size = item["size"] else { return nil }
+
+        let spacing = Self.nonNegativeCGFloatValue(item["spacing"])
+        let alignment = FyreContainerParsing.parseAlignment(item["alignment"] as? String)
+
+        if let sizeString = size as? String {
+            switch FyreContainerParsing.normalizeToken(sizeString) {
+            case "flexible":
+                return GridItem(.flexible(), spacing: spacing, alignment: alignment)
+            default:
                 return nil
             }
+        } else if let sizeDict = size as? [String: Any] {
+            if let rawFixed = sizeDict["fixed"] {
+                guard let fixed = Self.positiveDimensionValue(rawFixed) else { return nil }
+                return GridItem(.fixed(fixed), spacing: spacing, alignment: alignment)
+            } else if let flexibleDict = sizeDict["flexible"] as? [String: Any] {
+                let minimum: CGFloat
+                if let rawMin = flexibleDict["minimum"] {
+                    guard let parsedMin = Self.positiveDimensionValue(rawMin) else { return nil }
+                    minimum = parsedMin
+                } else {
+                    minimum = 10
+                }
+                if let rawMax = flexibleDict["maximum"], Self.isBoolean(rawMax) {
+                    return nil
+                }
+                let maximum = Self.safeMaxCGFloatValue(flexibleDict["maximum"], minimum: minimum)
+                return GridItem(.flexible(minimum: minimum, maximum: maximum), spacing: spacing, alignment: alignment)
+            } else if let adaptiveDict = sizeDict["adaptive"] as? [String: Any] {
+                let minimum: CGFloat
+                if let rawMin = adaptiveDict["minimum"] {
+                    guard let parsedMin = Self.positiveDimensionValue(rawMin, floor: Self.adaptiveMinimumFloor) else { return nil }
+                    minimum = parsedMin
+                } else {
+                    minimum = 10
+                }
+                if let rawMax = adaptiveDict["maximum"], Self.isBoolean(rawMax) {
+                    return nil
+                }
+                let maximum = Self.safeMaxCGFloatValue(adaptiveDict["maximum"], minimum: minimum)
+                // Guarantee minimum + (spacing ?? 0) >= 1.0 even defensively.
+                let safeSpacing: CGFloat? = spacing.flatMap { (minimum + $0) >= Self.adaptiveMinimumFloor ? $0 : nil }
+                return GridItem(.adaptive(minimum: minimum, maximum: maximum), spacing: safeSpacing, alignment: alignment)
+            }
+        }
+
+        return nil
+    }
+
+    private func parseSimpleFormat(_ value: String) -> CachedParseResult {
+        let rawItems = Self.splitTopLevel(value, separator: ",")
+        var items: [GridItem] = []
+        var dropped = 0
+
+        for rawItem in rawItems {
+            let item = FyreContainerParsing.normalizeToken(rawItem)
+            if item.isEmpty {
+                dropped += 1
+                continue
+            }
             if item == "flexible" {
-                return GridItem(.flexible())
+                items.append(GridItem(.flexible()))
             } else if item.hasPrefix("fixed("), item.hasSuffix(")") {
                 var inner = item.dropFirst(6).dropLast()
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -213,36 +271,41 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
                     inner = inner.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
                 if let size = FyreNumberParsing.parseDouble(inner), size > 0 {
-                    let clamped = min(CGFloat(size), Self.maxFiniteDimension)
-                    return GridItem(.fixed(clamped))
+                    let clamped = Self.clampedPositiveDimension(size)
+                    items.append(GridItem(.fixed(clamped)))
+                } else {
+                    dropped += 1
                 }
-                return nil
             } else if item.hasPrefix("flexible("), item.hasSuffix(")") {
                 let params = String(item.dropFirst(9).dropLast())
-                guard let bounds = Self.parseMinMaxParameters(
+                if let bounds = Self.parseMinMaxParameters(
                     params,
                     defaultMin: 10,
-                    minFloor: 0.000_001,
+                    minFloor: Self.minimumPositiveDimension,
                     allowEmpty: true
-                ) else {
-                    return nil
+                ) {
+                    items.append(GridItem(.flexible(minimum: bounds.minimum, maximum: bounds.maximum)))
+                } else {
+                    dropped += 1
                 }
-                return GridItem(.flexible(minimum: bounds.minimum, maximum: bounds.maximum))
             } else if item.hasPrefix("adaptive("), item.hasSuffix(")") {
                 let params = String(item.dropFirst(9).dropLast())
-                guard let bounds = Self.parseMinMaxParameters(
+                if let bounds = Self.parseMinMaxParameters(
                     params,
                     defaultMin: nil,
                     minFloor: Self.adaptiveMinimumFloor,
                     allowEmpty: false
-                ) else {
-                    return nil
+                ) {
+                    items.append(GridItem(.adaptive(minimum: bounds.minimum, maximum: bounds.maximum)))
+                } else {
+                    dropped += 1
                 }
-                return GridItem(.adaptive(minimum: bounds.minimum, maximum: bounds.maximum))
+            } else {
+                dropped += 1
             }
-
-            return nil
         }
+
+        return CachedParseResult(items: items, droppedCount: dropped)
     }
 
     private static func splitTopLevel(_ value: String, separator: Character) -> [String] {
@@ -303,7 +366,6 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
             minToken = colonParts[0]
             maxToken = colonParts[1]
         } else {
-            var positionalIndex = 0
             for part in commaParts {
                 guard !part.isEmpty else { return nil }
                 if part.hasPrefix("minimum:") {
@@ -312,14 +374,10 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
                 } else if part.hasPrefix("maximum:") {
                     guard maxToken == nil else { return nil }
                     maxToken = part.dropFirst(8).trimmingCharacters(in: .whitespacesAndNewlines)
-                } else if positionalIndex == 0 {
-                    guard minToken == nil else { return nil }
+                } else if minToken == nil {
                     minToken = part
-                    positionalIndex += 1
-                } else if positionalIndex == 1 {
-                    guard maxToken == nil else { return nil }
+                } else if maxToken == nil {
                     maxToken = part
-                    positionalIndex += 1
                 } else {
                     return nil
                 }
@@ -331,7 +389,7 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
             guard let parsed = FyreNumberParsing.parseDouble(minToken), parsed > 0 else {
                 return nil
             }
-            minimum = max(minFloor, min(CGFloat(parsed), maxFiniteDimension))
+            minimum = clampedPositiveDimension(parsed, floor: minFloor)
         } else if let defaultMin {
             minimum = max(minFloor, defaultMin)
         } else {
@@ -369,7 +427,7 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
         return false
     }
 
-    private static func cgFloatValue(_ raw: Any?) -> CGFloat? {
+    private static func finiteDoubleValue(_ raw: Any?) -> Double? {
         guard let raw, !isBoolean(raw) else { return nil }
         let parsed: Double?
         if let value = raw as? Double {
@@ -384,17 +442,29 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
             parsed = nil
         }
         guard let parsed, parsed.isFinite else { return nil }
-        return CGFloat(parsed)
+        return parsed
+    }
+
+    private static func clampedPositiveDimension(
+        _ value: Double,
+        floor: CGFloat = minimumPositiveDimension
+    ) -> CGFloat {
+        let clampedDouble = min(max(value, Double(floor)), Double(maxFiniteDimension))
+        return CGFloat(clampedDouble)
     }
 
     private static func nonNegativeCGFloatValue(_ raw: Any?) -> CGFloat? {
-        guard let value = cgFloatValue(raw), value >= 0 else { return nil }
-        return min(value, maxFiniteDimension)
+        guard let value = finiteDoubleValue(raw), value >= 0 else { return nil }
+        let clampedDouble = min(value, Double(maxFiniteDimension))
+        return CGFloat(clampedDouble)
     }
 
-    private static func positiveDimensionValue(_ raw: Any?) -> CGFloat? {
-        guard let value = cgFloatValue(raw), value > 0 else { return nil }
-        return min(value, maxFiniteDimension)
+    private static func positiveDimensionValue(
+        _ raw: Any?,
+        floor: CGFloat = minimumPositiveDimension
+    ) -> CGFloat? {
+        guard let value = finiteDoubleValue(raw), value > 0 else { return nil }
+        return clampedPositiveDimension(value, floor: floor)
     }
 
     private static func safeMaxCGFloatValue(_ raw: Any?, minimum: CGFloat) -> CGFloat {
@@ -404,8 +474,8 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
                 return .infinity
             }
         }
-        guard let value = cgFloatValue(raw), value > 0 else { return .infinity }
-        return max(minimum, min(value, maxFiniteDimension))
+        guard let value = finiteDoubleValue(raw), value > 0 else { return .infinity }
+        return clampedPositiveDimension(value, floor: minimum)
     }
 
     private static func parseMaxTokenStrict(_ token: String, minimum: CGFloat) -> CGFloat? {
@@ -414,6 +484,6 @@ struct GridItemParseStrategy: ParseStrategy, Sendable {
             return .infinity
         }
         guard let parsed = FyreNumberParsing.parseDouble(token), parsed > 0 else { return nil }
-        return max(minimum, min(CGFloat(parsed), maxFiniteDimension))
+        return clampedPositiveDimension(parsed, floor: minimum)
     }
 }

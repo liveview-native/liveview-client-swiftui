@@ -30,31 +30,25 @@ extension AccessibilityLabeledPairModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityLabeledPair" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let role = syntax.argument(named: "role").flatMap({ SwiftUI.AccessibilityLabeledPairRole(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabeledPairModifier", argument: "role")
-            }
-            guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabeledPairModifier", argument: "id")
-            }
-
-            // Parse namespace as identifier (e.g., myAccessibility) or string literal (e.g., "myAccessibility")
-            let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
-                namespaceId = identifierName
-            } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
-                namespaceId = stringLiteral
-            } else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabeledPairModifier", argument: "in")
-            }
-
-            self = .accessibilityLabeledPair(role: role, id: id, in: namespaceId)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["role", "id", "in"], maxUnlabeled: 0, modifier: "AccessibilityLabeledPairModifier")
+        guard let role = syntax.argument(named: "role").flatMap({ SwiftUI.AccessibilityLabeledPairRole(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabeledPairModifier", argument: "role")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityLabeledPairModifier", errors: errors)
+        guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabeledPairModifier", argument: "id")
+        }
+
+        // Parse namespace as identifier (e.g., myAccessibility) or string literal (e.g., "myAccessibility")
+        let namespaceId: String
+        if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
+            namespaceId = identifierName
+        } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
+            namespaceId = stringLiteral
+        } else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabeledPairModifier", argument: "in")
+        }
+
+        self = .accessibilityLabeledPair(role: role, id: id, in: namespaceId)
     }
 
     @ViewBuilder

@@ -11,6 +11,7 @@ extension FileDialogBrowserOptionsModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogBrowserOptions" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FileDialogBrowserOptionsModifier")
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.FileDialogBrowserOptions(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FileDialogBrowserOptionsModifier", argument: "options")
         }

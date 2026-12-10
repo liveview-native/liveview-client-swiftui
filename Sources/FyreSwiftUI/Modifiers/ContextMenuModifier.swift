@@ -49,16 +49,78 @@ extension ContextMenuModifier: RuntimeViewModifier {
     
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
-        case .menuItems(let menuItems):
-            _content.contextMenu { menuItems }
-        case .menuItemsWithPreview(let menuItems, let preview):
-            #if !os(watchOS)
-            _content.contextMenu(menuItems: { menuItems }, preview: { preview })
-            #else
-            let _ = preview
-            _content.contextMenu { menuItems }
-            #endif
+        ContextMenuModifierBody(modifier: self, content: _content)
+    }
+}
+
+private struct ContextMenuModifierBody<Content: View>: View {
+    let modifier: ContextMenuModifier
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @ViewBuilder
+    private func propagated(_ viewRef: ViewReference) -> some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+
+    var body: some View {
+        if effectiveFrozen {
+            content
+        } else {
+            switch modifier {
+            case .menuItems(let menuItems):
+                content.contextMenu {
+                    propagated(menuItems)
+                }
+            case .menuItemsWithPreview(let menuItems, let preview):
+                #if !os(watchOS)
+                content.contextMenu(
+                    menuItems: { propagated(menuItems) },
+                    preview: { propagated(preview) }
+                )
+                #else
+                let _ = preview
+                content.contextMenu {
+                    propagated(menuItems)
+                }
+                #endif
+            }
         }
     }
 }

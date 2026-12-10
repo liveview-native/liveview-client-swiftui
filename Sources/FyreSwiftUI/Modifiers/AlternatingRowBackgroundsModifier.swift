@@ -17,7 +17,7 @@ public enum AlternatingRowBackgroundBehaviorValue: Sendable {
 
 extension AlternatingRowBackgroundBehaviorValue: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "AlternatingRowBackgroundBehavior") else {
             return nil
         }
         switch name {
@@ -37,7 +37,13 @@ extension AlternatingRowBackgroundsModifier: RuntimeViewModifier {
     public static var baseName: String { "alternatingRowBackgrounds" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: AlternatingRowBackgroundBehaviorValue = syntax.unlabeledArgument(at: 0).flatMap({ AlternatingRowBackgroundBehaviorValue(syntax: $0.expression) }) ?? .enabled
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AlternatingRowBackgroundsModifier")
+        let value0: AlternatingRowBackgroundBehaviorValue = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "behavior",
+            default: .enabled,
+            modifier: "AlternatingRowBackgroundsModifier"
+        )
         self = .alternatingRowBackgrounds(value0)
     }
     

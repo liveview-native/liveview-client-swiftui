@@ -7,7 +7,6 @@ import SwiftUI
 /// <scrollview modifiers="scrollClipDisabled(true)">...</scrollview>
 /// <scrollview modifiers="scrollClipDisabled(false)">...</scrollview>
 /// ```
-#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 public enum ScrollClipDisabledModifier: @unchecked Sendable {
     case scrollClipDisabled(Bool)
@@ -18,7 +17,17 @@ extension ScrollClipDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollClipDisabled" }
 
     public init(syntax: ModifierCall) throws {
-        let disabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "ScrollClipDisabledModifier"
+        )
+        let disabled: Bool = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "disabled",
+            default: true,
+            modifier: "ScrollClipDisabledModifier"
+        )
         self = .scrollClipDisabled(disabled)
     }
 
@@ -30,4 +39,3 @@ extension ScrollClipDisabledModifier: RuntimeViewModifier {
         }
     }
 }
-#endif

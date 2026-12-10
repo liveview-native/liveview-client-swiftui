@@ -22,6 +22,7 @@ extension AutocapitalizationModifier: RuntimeViewModifier {
     public static var baseName: String { "autocapitalization" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AutocapitalizationModifier")
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ UITextAutocapitalizationType(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "AutocapitalizationModifier", argument: "style")
@@ -40,7 +41,7 @@ extension AutocapitalizationModifier: RuntimeViewModifier {
 
 extension UITextAutocapitalizationType: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(nil, let name) = syntax else { return nil }
+        guard let name = syntax.memberName(allowingBase: "UITextAutocapitalizationType") else { return nil }
 
         switch name {
         case "none":

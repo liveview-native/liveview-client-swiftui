@@ -18,8 +18,16 @@ extension TextInputAutocapitalizationModifier: RuntimeViewModifier {
     public static var baseName: String { "textInputAutocapitalization" }
 
     public init(syntax: ModifierCall) throws {
-        let value = syntax.unlabeledArgument(at: 0)
-            .flatMap({ TextInputAutocapitalization(syntax: $0.expression) })
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TextInputAutocapitalizationModifier"
+        )
+        let value: TextInputAutocapitalization? = try syntax.parseOptionalUnlabeledArgument(
+            at: 0,
+            name: "autocapitalization",
+            modifier: "TextInputAutocapitalizationModifier"
+        )
         self = .textInputAutocapitalization(value)
     }
 
@@ -34,8 +42,9 @@ extension TextInputAutocapitalizationModifier: RuntimeViewModifier {
 
 extension TextInputAutocapitalization: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else { return nil }
+        guard let name = syntax.memberName(allowingBase: "TextInputAutocapitalization") else {
+            return nil
+        }
 
         switch name {
         case "never":

@@ -37,7 +37,8 @@ extension AnyShape: SyntaxConvertible {
                 // .capsule(style: RoundedCornerStyle)
                 let style: RoundedCornerStyle
                 if let styleArg = functionCall.argument(named: "style") {
-                    guard let parsed = RoundedCornerStyle(syntax: styleArg.expression) else {
+                    guard functionCall.arguments.count == 1,
+                          let parsed = RoundedCornerStyle(syntax: styleArg.expression) else {
                         return nil
                     }
                     style = parsed
@@ -59,96 +60,93 @@ extension AnyShape: SyntaxConvertible {
     }
 
     private static func parseNonNegativeFiniteRadius(_ arg: ModifierArgument) -> CGFloat? {
-        guard let value = CGFloat(syntax: arg.expression),
-              value.isFinite,
-              value >= 0 else {
-            return nil
-        }
-        return value
+        CGFloat(nonNegativeFiniteSyntax: arg.expression)
     }
 
     private static func parseRect(from functionCall: ModifierCall) -> AnyShape? {
         let args = functionCall.arguments
-
-        let hasCornerRadius = args.contains { $0.label == "cornerRadius" }
-        let hasCornerSize = args.contains { $0.label == "cornerSize" }
-        let hasCornerRadii = args.contains { $0.label == "cornerRadii" }
-        let hasUnevenCornerRadius = args.contains {
-            let label = $0.label
-            return label == "topLeadingRadius"
-                || label == "bottomLeadingRadius"
-                || label == "bottomTrailingRadius"
-                || label == "topTrailingRadius"
+        if args.isEmpty {
+            return AnyShape(.rect)
         }
 
-        let style: RoundedCornerStyle
-        if let styleArg = functionCall.argument(named: "style") {
-            guard let parsedStyle = RoundedCornerStyle(syntax: styleArg.expression) else {
-                return nil
-            }
-            style = parsedStyle
-        } else {
-            style = .circular
-        }
+        var cornerRadius: CGFloat?
+        var cornerSize: CGSize?
+        var cornerRadii: RectangleCornerRadii?
+        var topLeading: CGFloat?
+        var bottomLeading: CGFloat?
+        var bottomTrailing: CGFloat?
+        var topTrailing: CGFloat?
+        var style: RoundedCornerStyle?
 
-        if hasCornerRadius {
-            guard let cornerRadiusArg = functionCall.argument(named: "cornerRadius"),
-                  let cornerRadius = parseNonNegativeFiniteRadius(cornerRadiusArg) else {
-                return nil
-            }
-            return AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: style))
-        }
-
-        if hasCornerSize {
-            guard let cornerSize: CGSize = functionCall.argument(named: "cornerSize"),
-                  cornerSize.width.isFinite, cornerSize.width >= 0,
-                  cornerSize.height.isFinite, cornerSize.height >= 0 else {
-                return nil
-            }
-            return AnyShape(RoundedRectangle(cornerSize: cornerSize, style: style))
-        }
-
-        if hasCornerRadii {
-            guard let cornerRadii: RectangleCornerRadii = functionCall.argument(named: "cornerRadii") else {
-                return nil
-            }
-            return AnyShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: style))
-        }
-
-        if hasUnevenCornerRadius {
-            var topLeading: CGFloat = 0
-            var bottomLeading: CGFloat = 0
-            var bottomTrailing: CGFloat = 0
-            var topTrailing: CGFloat = 0
-
-            if let arg = functionCall.argument(named: "topLeadingRadius") {
-                guard let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+        for arg in args {
+            switch arg.label {
+            case "cornerRadius":
+                guard cornerRadius == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+                cornerRadius = v
+            case "cornerSize":
+                guard cornerSize == nil,
+                      let size = CGSize(syntax: arg.expression),
+                      size.width.isFinite, size.width >= 0,
+                      size.height.isFinite, size.height >= 0 else {
+                    return nil
+                }
+                cornerSize = size
+            case "cornerRadii":
+                guard cornerRadii == nil,
+                      let radii = RectangleCornerRadii(syntax: arg.expression) else {
+                    return nil
+                }
+                cornerRadii = radii
+            case "topLeadingRadius":
+                guard topLeading == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
                 topLeading = v
-            }
-            if let arg = functionCall.argument(named: "bottomLeadingRadius") {
-                guard let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+            case "bottomLeadingRadius":
+                guard bottomLeading == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
                 bottomLeading = v
-            }
-            if let arg = functionCall.argument(named: "bottomTrailingRadius") {
-                guard let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+            case "bottomTrailingRadius":
+                guard bottomTrailing == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
                 bottomTrailing = v
-            }
-            if let arg = functionCall.argument(named: "topTrailingRadius") {
-                guard let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+            case "topTrailingRadius":
+                guard topTrailing == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
                 topTrailing = v
+            case "style":
+                guard style == nil, let parsed = RoundedCornerStyle(syntax: arg.expression) else { return nil }
+                style = parsed
+            default:
+                return nil
             }
-
-            let cornerRadii = RectangleCornerRadii(
-                topLeading: topLeading,
-                bottomLeading: bottomLeading,
-                bottomTrailing: bottomTrailing,
-                topTrailing: topTrailing
-            )
-            return AnyShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: style))
         }
 
-        // Plain .rect() with zero arguments
-        guard args.isEmpty else { return nil }
-        return AnyShape(.rect)
+        let hasUneven = topLeading != nil || bottomLeading != nil || bottomTrailing != nil || topTrailing != nil
+        let variantCount = (cornerRadius != nil ? 1 : 0)
+            + (cornerSize != nil ? 1 : 0)
+            + (cornerRadii != nil ? 1 : 0)
+            + (hasUneven ? 1 : 0)
+
+        guard variantCount == 1 else {
+            return nil
+        }
+
+        let resolvedStyle = style ?? .circular
+
+        if let cornerRadius {
+            return AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: resolvedStyle))
+        }
+
+        if let cornerSize {
+            return AnyShape(RoundedRectangle(cornerSize: cornerSize, style: resolvedStyle))
+        }
+
+        if let cornerRadii {
+            return AnyShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: resolvedStyle))
+        }
+
+        let unevenRadii = RectangleCornerRadii(
+            topLeading: topLeading ?? 0,
+            bottomLeading: bottomLeading ?? 0,
+            bottomTrailing: bottomTrailing ?? 0,
+            topTrailing: topTrailing ?? 0
+        )
+        return AnyShape(UnevenRoundedRectangle(cornerRadii: unevenRadii, style: resolvedStyle))
     }
 }

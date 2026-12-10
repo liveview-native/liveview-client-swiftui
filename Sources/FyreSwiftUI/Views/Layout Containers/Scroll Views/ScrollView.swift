@@ -60,9 +60,14 @@ struct ScrollView: View {
                     viewportHeight: finite(geometry.visibleRect.size.height)
                 )
             } action: { _, newMetrics in
-                guard !isFrozenSnapshot else { return }
-                activeSession?.geometry.updateScroll(node.id, metrics: newMetrics)
-                activeSession?.notifyLayoutUpdated()
+                guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
+                guard let activeSession,
+                      activeSession.store.node(for: node.id) === node
+                else {
+                    return
+                }
+                activeSession.geometry.updateScroll(node.id, metrics: newMetrics)
+                activeSession.notifyLayoutUpdated()
             }
             .onAppear {
                 guard let scrollPosition, !scrollPosition.isEmpty else { return }

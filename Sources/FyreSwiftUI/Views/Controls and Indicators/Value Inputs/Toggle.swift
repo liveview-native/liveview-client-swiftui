@@ -15,10 +15,7 @@ struct Toggle: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
-
-    private var activeSession: FyreTabSession? {
-        session ?? fyreContext.session
-    }
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var isDisabled: Bool {
         FyreControlHelpers.isDisabled(node)
@@ -44,7 +41,13 @@ struct Toggle: View {
             get: { currentIsOn },
             set: { newValue in
                 guard !isDisabled, newValue != currentIsOn else { return }
-                activeSession?.editControl(node.id, state: .checked(newValue))
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .checked(newValue),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
@@ -52,7 +55,7 @@ struct Toggle: View {
     var body: some View {
         SwiftUI.Toggle(isOn: isOn) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
-        .disabled(isDisabled)
     }
 }

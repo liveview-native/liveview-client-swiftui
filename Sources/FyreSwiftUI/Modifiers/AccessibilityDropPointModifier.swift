@@ -17,116 +17,63 @@ extension AccessibilityDropPointModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityDropPoint" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
-            }
-            guard let description = syntax.argument(named: "description").flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "isEnabled")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreTextSwiftBool(value0, description: description, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["description", "isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityDropPointModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }),
+              value0.x.isFinite, value0.y.isFinite else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
-            }
-            guard let description = syntax.argument(named: "description").flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "isEnabled")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreLocalizedStringKeySwiftBool(value0, description: description, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        guard let descriptionArg = syntax.argument(named: "description") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
+
+        let isEnabled: Swift.Bool?
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let parsed = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityDropPointModifier", argument: "isEnabled", reason: "expected Bool")
             }
-            guard let description = syntax.argument(named: "description").flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "isEnabled")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointFoundationLocalizedStringResourceSwiftBool(value0, description: description, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+            isEnabled = parsed
+        } else {
+            isEnabled = nil
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
+
+        let expr = descriptionArg.expression
+        if let isEnabled {
+            if let description = SwiftUICore.Text(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreTextSwiftBool(value0, description: description, isEnabled: isEnabled)
+                return
             }
-            guard let description = syntax.argument(named: "description").flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
+            if let description = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreLocalizedStringKeySwiftBool(value0, description: description, isEnabled: isEnabled)
+                return
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "isEnabled")
+            if let description = Foundation.LocalizedStringResource(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointFoundationLocalizedStringResourceSwiftBool(value0, description: description, isEnabled: isEnabled)
+                return
             }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointStringSwiftBool(value0, description: description, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+            if let description = String(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointStringSwiftBool(value0, description: description, isEnabled: isEnabled)
+                return
+            }
+        } else {
+            if let description = SwiftUICore.Text(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreText(value0, description: description)
+                return
+            }
+            if let description = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreLocalizedStringKey(value0, description: description)
+                return
+            }
+            if let description = Foundation.LocalizedStringResource(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointFoundationLocalizedStringResource(value0, description: description)
+                return
+            }
+            if let description = String(syntax: expr) {
+                self = .accessibilityDropPointWithSwiftUICoreUnitPointString(value0, description: description)
+                return
+            }
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
-            }
-            guard let description = syntax.argument(named: "description").flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreText(value0, description: description)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
-            }
-            guard let description = syntax.argument(named: "description").flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointSwiftUICoreLocalizedStringKey(value0, description: description)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
-            }
-            guard let description = syntax.argument(named: "description").flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointFoundationLocalizedStringResource(value0, description: description)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "point")
-            }
-            guard let description = syntax.argument(named: "description").flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityDropPointModifier", argument: "description")
-            }
-            self = .accessibilityDropPointWithSwiftUICoreUnitPointString(value0, description: description)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityDropPointModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityDropPointModifier", argument: "description", reason: "expected Text, LocalizedStringKey, LocalizedStringResource, or String")
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

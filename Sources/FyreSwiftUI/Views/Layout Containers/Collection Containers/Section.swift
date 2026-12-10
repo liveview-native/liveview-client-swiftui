@@ -11,8 +11,11 @@ struct Section: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @Environment(\.fyreListTagDirectRows) private var tagDirectListRows
+    @Environment(\.fyreDynamicListActions) private var dynamicListActions
 
     @State private var localExpanded: Bool
     @State private var detachedOverride: DetachedExpandedOverride?
@@ -30,6 +33,10 @@ struct Section: View {
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
+    }
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var isCollapsible: Bool {
@@ -61,14 +68,19 @@ struct Section: View {
                 let current = currentExpanded
                 guard newValue != current else { return }
                 localExpanded = newValue
-                if let activeSession {
-                    activeSession.editControl(node.id, state: .checked(newValue))
-                } else {
+                if activeSession == nil {
                     detachedOverride = DetachedExpandedOverride(
                         authoritativeAtOverride: authoritativeExpanded,
                         value: newValue
                     )
                 }
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .checked(newValue),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
@@ -145,22 +157,34 @@ struct Section: View {
 
     @ViewBuilder
     private var sectionContent: some View {
-        if tagDirectListRows {
-            let children = node.childNodes(in: "content", default: true).filter(\.isRenderableInContainer)
-            ForEach(children, id: \.stableRenderID) { child in
+        let children = node.childNodes(in: "content", default: true).filter(\.isRenderableInContainer)
+        FyreDynamicListRows(
+            ownerNode: node,
+            items: FyreNode.disambiguatedChildren(children),
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot,
+            dynamicListActions: dynamicListActions
+        ) { child in
+            if tagDirectListRows {
                 if child.kind == .element && (child.tagName == "Section" || child.tagName == "Group") {
                     NodeView(node: child)
                         .environment(\.fyreListTagDirectRows, true)
+                        .environment(\.fyreStackAxis, nil)
+                } else if child.attributeValue(for: "tag") == nil && child.hasExplicitStyleTag(using: activeModifierParser) {
+                    NodeView(node: child)
+                        .environment(\.fyreListTagDirectRows, false)
+                        .environment(\.fyreStackAxis, nil)
                 } else {
                     NodeView(node: child)
                         .environment(\.fyreListTagDirectRows, false)
+                        .environment(\.fyreStackAxis, nil)
                         .tag(List.rowTag(for: child))
                 }
+            } else {
+                NodeView(node: child)
+                    .environment(\.fyreStackAxis, nil)
             }
-            .environment(\.fyreStackAxis, nil)
-        } else {
-            node.childrenViews(in: "content", default: true)
-                .environment(\.fyreStackAxis, nil)
         }
     }
 

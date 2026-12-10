@@ -208,7 +208,7 @@ private struct WeakLifecycleRefs {
 @MainActor
 private func waitUntil(
     maxAttempts: Int = 250,
-    condition: @MainActor () -> Bool
+    condition: @MainActor @escaping () -> Bool
 ) async -> Bool {
     if condition() {
         return true
@@ -381,42 +381,46 @@ struct FyreEngineAndSessionTests {
 
     @Test("Sequence gap automatically invokes host.requestResync(tabID:) and recovers on resetDocument")
     func sequenceGapTriggersAutomaticHostRequestResync() async throws {
-        let host = ProgrammaticMockHost()
-        let engine = FyreEngine(host: host, registry: .standard())
-        let session = try await engine.openTab()
+        try await TestGlobalStateGate.withDiagnosticsIsolation {
+            let host = ProgrammaticMockHost()
+            let engine = FyreEngine(host: host, registry: .standard())
+            let session = try await engine.openTab()
 
-        let initialRoot = FyreSubtreeNode(
-            id: 1,
-            kind: .document,
-            children: [FyreSubtreeNode(id: 2, kind: .element, tagName: "Text", children: [
-                FyreSubtreeNode(id: 3, kind: .text, textValue: "Healthy"),
-            ])]
-        )
-        host.emitOps(tabID: session.id, ops: [.resetDocument(root: initialRoot)], sequence: 1)
-        #expect(await waitUntil { session.store.lastSequence == 1 } == true)
+            let initialRoot = FyreSubtreeNode(
+                id: 1,
+                kind: .document,
+                children: [FyreSubtreeNode(id: 2, kind: .element, tagName: "Text", children: [
+                    FyreSubtreeNode(id: 3, kind: .text, textValue: "Healthy"),
+                ])]
+            )
+            host.emitOps(tabID: session.id, ops: [.resetDocument(root: initialRoot)], sequence: 1)
+            let initialReady = await waitUntil { session.store.lastSequence == 1 }
+            #expect(initialReady == true)
 
-        // Emit sequence 5 (skipping 2..4) -> triggers sequence gap & automatic requestResync.
-        host.emitOps(tabID: session.id, ops: [.setText(nodeID: 3, text: "Gap")], sequence: 5)
+            // Emit sequence 5 (skipping 2..4) -> triggers sequence gap & automatic requestResync.
+            host.emitOps(tabID: session.id, ops: [.setText(nodeID: 3, text: "Gap")], sequence: 5)
 
-        let resynced = await waitUntil { host.resyncRequestCount == 1 }
-        #expect(resynced == true)
-        #expect(session.store.lastSequence == 1)
-        #expect(session.store.node(for: 3)?.textValue == "Healthy")
-        #expect(session.debugDiagnostics.contains { $0.category == "commit" })
+            let resynced = await waitUntil { host.resyncRequestCount == 1 }
+            #expect(resynced == true)
+            #expect(session.store.lastSequence == 1)
+            #expect(session.store.node(for: 3)?.textValue == "Healthy")
+            #expect(session.debugDiagnostics.contains { $0.category == "commit" })
 
-        // Host responds with a full resetDocument at sequence 6 -> recovers cleanly.
-        let recoveredRoot = FyreSubtreeNode(
-            id: 10,
-            kind: .document,
-            children: [FyreSubtreeNode(id: 11, kind: .element, tagName: "Text", children: [
-                FyreSubtreeNode(id: 12, kind: .text, textValue: "Resynced"),
-            ])]
-        )
-        host.emitOps(tabID: session.id, ops: [.resetDocument(root: recoveredRoot)], sequence: 6)
-        #expect(await waitUntil { session.store.lastSequence == 6 } == true)
-        #expect(session.store.node(for: 12)?.textValue == "Resynced")
+            // Host responds with a full resetDocument at sequence 6 -> recovers cleanly.
+            let recoveredRoot = FyreSubtreeNode(
+                id: 10,
+                kind: .document,
+                children: [FyreSubtreeNode(id: 11, kind: .element, tagName: "Text", children: [
+                    FyreSubtreeNode(id: 12, kind: .text, textValue: "Resynced"),
+                ])]
+            )
+            host.emitOps(tabID: session.id, ops: [.resetDocument(root: recoveredRoot)], sequence: 6)
+            let recoveredReady = await waitUntil { session.store.lastSequence == 6 }
+            #expect(recoveredReady == true)
+            #expect(session.store.node(for: 12)?.textValue == "Resynced")
 
-        await engine.shutdown()
+            await engine.shutdown()
+        }
     }
 
     // MARK: - Trusted Input Dispatches

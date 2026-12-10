@@ -11,20 +11,14 @@ extension HandlesExternalEventsModifier: RuntimeViewModifier {
     public static var baseName: String { "handlesExternalEvents" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let preferring = syntax.argument(named: "preferring").flatMap({ Swift.Set<Swift.String>(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "HandlesExternalEventsModifier", argument: "preferring")
-            }
-            guard let allowing = syntax.argument(named: "allowing").flatMap({ Swift.Set<Swift.String>(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "HandlesExternalEventsModifier", argument: "allowing")
-            }
-            self = .handlesExternalEvents(preferring: preferring, allowing: allowing)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["preferring", "allowing"], maxUnlabeled: 0, modifier: "HandlesExternalEventsModifier")
+        guard let preferring = syntax.argument(named: "preferring").flatMap({ Swift.Set<Swift.String>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "HandlesExternalEventsModifier", argument: "preferring")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "HandlesExternalEventsModifier", errors: errors)
+        guard let allowing = syntax.argument(named: "allowing").flatMap({ Swift.Set<Swift.String>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "HandlesExternalEventsModifier", argument: "allowing")
+        }
+        self = .handlesExternalEvents(preferring: preferring, allowing: allowing)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

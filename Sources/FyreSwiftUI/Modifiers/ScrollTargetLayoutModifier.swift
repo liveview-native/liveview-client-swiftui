@@ -7,7 +7,6 @@ import SwiftUI
 /// <lazyvstack modifiers="scrollTargetLayout(isEnabled: true)">...</lazyvstack>
 /// <lazyvstack modifiers="scrollTargetLayout(isEnabled: false)">...</lazyvstack>
 /// ```
-#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 public enum ScrollTargetLayoutModifier: @unchecked Sendable {
     case scrollTargetLayout(isEnabled: Bool)
@@ -18,7 +17,16 @@ extension ScrollTargetLayoutModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollTargetLayout" }
 
     public init(syntax: ModifierCall) throws {
-        let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: ["isEnabled"],
+            maxUnlabeled: 0,
+            modifier: "ScrollTargetLayoutModifier"
+        )
+        let isEnabled: Bool = try syntax.parseDefaultArgument(
+            named: "isEnabled",
+            default: true,
+            modifier: "ScrollTargetLayoutModifier"
+        )
         self = .scrollTargetLayout(isEnabled: isEnabled)
     }
 
@@ -30,4 +38,3 @@ extension ScrollTargetLayoutModifier: RuntimeViewModifier {
         }
     }
 }
-#endif

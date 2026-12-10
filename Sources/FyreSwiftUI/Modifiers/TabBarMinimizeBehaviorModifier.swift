@@ -11,6 +11,7 @@ extension TabBarMinimizeBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "tabBarMinimizeBehavior" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TabBarMinimizeBehaviorModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.TabBarMinimizeBehavior(syntax: $0.expression) }) else {

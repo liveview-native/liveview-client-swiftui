@@ -1,7 +1,63 @@
 import Foundation
+import Observation
 import os
 import SwiftUI
+import Synchronization
 import FyreBridge
+
+/// Reports the layout frame (in global hosting coordinates) of the startup Retry button
+/// when `FyreView` is presenting its startup error fallback.
+struct FyreStartupRetryFramePreferenceKey: PreferenceKey {
+    static let defaultValue: CGRect? = nil
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        value = nextValue() ?? value
+    }
+}
+
+/// Reference-counted lifecycle owner for a `FyreView(url:engine:)`-managed session.
+///
+/// Stored in SwiftUI `@State` so transient `.onDisappear` transitions (tab switches,
+/// navigation pushes, window miniaturization) keep the session alive while permanent
+/// view-identity destruction closes the tab cleanly via an uncancelled `@MainActor` task.
+@Observable
+@MainActor
+private final class OwnedSessionBox {
+    private struct Storage: @unchecked Sendable {
+        var engine: FyreEngine?
+        var session: FyreTabSession?
+    }
+
+    @ObservationIgnored
+    private let storageLock = Mutex(Storage())
+
+    var session: FyreTabSession?
+
+    init() {}
+
+    func adopt(_ newSession: FyreTabSession?, engine: FyreEngine) -> FyreTabSession? {
+        let previous = session
+        storageLock.withLock { storage in
+            storage.engine = engine
+            storage.session = newSession
+        }
+        session = newSession
+        return previous
+    }
+
+    deinit {
+        let (engine, sessionToClose) = storageLock.withLock { storage -> (FyreEngine?, FyreTabSession?) in
+            let pair = (storage.engine, storage.session)
+            storage.engine = nil
+            storage.session = nil
+            return pair
+        }
+        if let engine, let sessionToClose {
+            Task { @MainActor in
+                await engine.closeTab(sessionToClose)
+            }
+        }
+    }
+}
 
 /// Embeds a live Fyre tab session inside a SwiftUI view hierarchy, synchronizing
 /// viewport geometry, system appearance/accessibility preferences, scene visibility,
@@ -10,14 +66,24 @@ import FyreBridge
 public struct FyreView: View {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "FyreView")
 
+    private struct OpenTaskID: Hashable {
+        let url: URL?
+        let retryNonce: UInt64
+    }
+
     private let engine: FyreEngine
     private let initialURL: URL?
     private let externalSession: FyreTabSession?
 
-    @State private var ownedSession: FyreTabSession?
+    @State private var ownedSessionBox = OwnedSessionBox()
     @State private var startupError: String?
-    @State private var isOpeningTab: Bool = false
+    @State private var openGeneration: UInt64 = 0
+    @State private var activeOpenGeneration: UInt64?
+    @State private var retryNonce: UInt64 = 0
+    @State private var lastAppliedInitialURL: URL?
+    @State private var hasAppliedInitialURL: Bool = false
     @State private var lastViewportSize: CGSize = .zero
+    @State private var isContentVisible: Bool = false
 
     @Namespace private var fyreNamespace
 
@@ -42,7 +108,7 @@ public struct FyreView: View {
     }
 
     private var activeSession: FyreTabSession? {
-        externalSession ?? ownedSession
+        externalSession ?? ownedSessionBox.session
     }
 
     public var body: some View {
@@ -57,32 +123,36 @@ public struct FyreView: View {
                     SwiftUI.Text(startupError)
                 } actions: {
                     SwiftUI.Button("Retry") {
-                        Task {
-                            await openOwnedTab(for: initialURL)
+                        retryNonce &+= 1
+                    }
+                    .accessibilityIdentifier("fyre.startup.retry")
+                    .disabled(activeOpenGeneration != nil)
+                    .background {
+                        SwiftUI.GeometryReader { proxy in
+                            SwiftUI.Color.clear.preference(
+                                key: FyreStartupRetryFramePreferenceKey.self,
+                                value: proxy.frame(in: .global)
+                            )
                         }
                     }
-                    .disabled(isOpeningTab)
                 }
             } else {
                 SwiftUI.ProgressView()
             }
         }
-        .task(id: initialURL) {
+        .task(id: OpenTaskID(url: initialURL, retryNonce: retryNonce)) {
             guard externalSession == nil else { return }
-            if let existing = ownedSession {
-                if let initialURL {
-                    existing.navigate(to: initialURL)
+            if let existing = ownedSessionBox.session {
+                if !hasAppliedInitialURL || initialURL != lastAppliedInitialURL {
+                    hasAppliedInitialURL = true
+                    lastAppliedInitialURL = initialURL
+                    if let initialURL {
+                        existing.navigate(to: initialURL)
+                    }
                 }
-            } else {
-                await openOwnedTab(for: initialURL)
+                return
             }
-        }
-        .onDisappear {
-            guard externalSession == nil, let sessionToClose = ownedSession else { return }
-            ownedSession = nil
-            Task {
-                await engine.closeTab(sessionToClose)
-            }
+            await openOwnedTab(for: initialURL)
         }
     }
 
@@ -109,12 +179,15 @@ public struct FyreView: View {
             }
         }
         .onAppear {
+            isContentVisible = true
             syncPreferences()
             session.noteFyreViewMounted(true)
             session.setVisibility(scenePhase == .active)
         }
         .onDisappear {
+            isContentVisible = false
             session.noteFyreViewMounted(false)
+            session.setVisibility(false)
         }
         .onChange(of: colorScheme) { _, _ in
             syncPreferences()
@@ -126,9 +199,15 @@ public struct FyreView: View {
             syncPreferences()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            session.setVisibility(newPhase == .active)
+            session.setVisibility(isContentVisible && newPhase == .active)
         }
-        .modifier(FyreDialogPresenter(session: session))
+        .modifier(
+            FyreDialogPresenter(
+                session: session,
+                isActiveHost: session.navigation.activeSheet == nil
+                    && session.navigation.activeFullScreenCover == nil
+            )
+        )
         #if DEBUG
         .overlay(alignment: .bottom) {
             FyreDiagnosticsOverlay(session: session)
@@ -137,21 +216,40 @@ public struct FyreView: View {
     }
 
     private func openOwnedTab(for url: URL?) async {
-        guard !isOpeningTab else { return }
-        isOpeningTab = true
-        defer { isOpeningTab = false }
+        openGeneration &+= 1
+        let generation = openGeneration
+        activeOpenGeneration = generation
+        startupError = nil
+
+        defer {
+            if activeOpenGeneration == generation {
+                activeOpenGeneration = nil
+            }
+        }
 
         do {
             let opened = try await engine.openTab(url: url)
-            guard !Task.isCancelled else {
-                await engine.closeTab(opened)
+            guard !Task.isCancelled, openGeneration == generation else {
+                let engineToClose = engine
+                Task { @MainActor in
+                    await engineToClose.closeTab(opened)
+                }
                 return
             }
-            ownedSession = opened
+            let previous = ownedSessionBox.adopt(opened, engine: engine)
+            if let previous, previous !== opened {
+                let engineToClose = engine
+                Task { @MainActor in
+                    await engineToClose.closeTab(previous)
+                }
+            }
+            hasAppliedInitialURL = true
+            lastAppliedInitialURL = url
             startupError = nil
         } catch is CancellationError {
             return
         } catch {
+            guard openGeneration == generation else { return }
             let description = error.localizedDescription
             Self.logger.error("Failed to open tab: \(description, privacy: .public)")
             startupError = description
@@ -271,14 +369,30 @@ private struct FyreNavigationErrorOverlay: View {
 
 /// Presents native alert/confirm/prompt dialogs for `session.activeDialog` in an isolated
 /// modifier scope so dialog changes do not invalidate `FyreView.body`.
+///
+/// Keying every response and dismissal by `request.id` guarantees that a late SwiftUI
+/// alert dismissal callback for a previous dialog can never dismiss a newly promoted dialog.
 @MainActor
-private struct FyreDialogPresenter: ViewModifier {
+struct FyreDialogPresenter: ViewModifier {
     let session: FyreTabSession
+    let isActiveHost: Bool
+
     @State private var promptInputText: String = ""
+    @State private var presentedDialogID: UInt64?
+
+    init(session: FyreTabSession, isActiveHost: Bool = true) {
+        self.session = session
+        self.isActiveHost = isActiveHost
+    }
+
+    private var presentedDialog: FyreDialogRequest? {
+        isActiveHost ? session.activeDialog : nil
+    }
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: session.activeDialog, initial: true) { _, newDialog in
+            .onChange(of: presentedDialog, initial: true) { _, newDialog in
+                presentedDialogID = newDialog?.id
                 if case .prompt(_, let defaultText) = newDialog?.kind {
                     promptInputText = defaultText
                 } else {
@@ -286,9 +400,9 @@ private struct FyreDialogPresenter: ViewModifier {
                 }
             }
             .alert(
-                dialogTitle(for: session.activeDialog),
+                dialogTitle(for: presentedDialog),
                 isPresented: dialogPresentedBinding,
-                presenting: session.activeDialog
+                presenting: presentedDialog
             ) { request in
                 dialogActions(for: request)
             } message: { request in
@@ -297,11 +411,12 @@ private struct FyreDialogPresenter: ViewModifier {
     }
 
     private var dialogPresentedBinding: Binding<Bool> {
-        Binding(
-            get: { session.activeDialog != nil },
+        let boundRequestID = presentedDialog?.id ?? presentedDialogID
+        return Binding(
+            get: { presentedDialog != nil },
             set: { isPresented in
-                if !isPresented, session.activeDialog != nil {
-                    session.respondToDialog(.dismissed)
+                if !isPresented, let requestID = boundRequestID {
+                    session.respondToDialog(requestID: requestID, response: .dismissed)
                 }
             }
         )
@@ -333,24 +448,24 @@ private struct FyreDialogPresenter: ViewModifier {
         switch request.kind {
         case .alert:
             SwiftUI.Button("OK") {
-                session.respondToDialog(.accepted(text: nil))
+                session.respondToDialog(requestID: request.id, response: .accepted(text: nil))
             }
 
         case .confirm:
             SwiftUI.Button("Cancel", role: .cancel) {
-                session.respondToDialog(.dismissed)
+                session.respondToDialog(requestID: request.id, response: .dismissed)
             }
             SwiftUI.Button("OK") {
-                session.respondToDialog(.accepted(text: nil))
+                session.respondToDialog(requestID: request.id, response: .accepted(text: nil))
             }
 
         case .prompt:
             SwiftUI.TextField("", text: $promptInputText)
             SwiftUI.Button("Cancel", role: .cancel) {
-                session.respondToDialog(.dismissed)
+                session.respondToDialog(requestID: request.id, response: .dismissed)
             }
             SwiftUI.Button("OK") {
-                session.respondToDialog(.accepted(text: promptInputText))
+                session.respondToDialog(requestID: request.id, response: .accepted(text: promptInputText))
             }
         }
     }
@@ -577,9 +692,18 @@ private struct FyreSessionModalHost<Content: View>: View {
                     isTop: navigation.activeFullScreenCover == nil
                 )
                 .fyreSessionEnvironment(session, namespace: namespace)
+                .environment(\.fyreZOrder, 1_800_000_000)
+                .modifier(
+                    FyreDialogPresenter(
+                        session: session,
+                        isActiveHost: navigation.activeFullScreenCover == nil
+                    )
+                )
                 .sheet(item: nestedCoverBinding) { coverEntry in
                     FyreNavigationModalContentView(entry: coverEntry, isTop: true)
                         .fyreSessionEnvironment(session, namespace: namespace)
+                        .environment(\.fyreZOrder, 1_950_000_000)
+                        .modifier(FyreDialogPresenter(session: session, isActiveHost: true))
                 }
             }
             .background(
@@ -587,6 +711,8 @@ private struct FyreSessionModalHost<Content: View>: View {
                     .sheet(item: directCoverBinding) { entry in
                         FyreNavigationModalContentView(entry: entry, isTop: true)
                             .fyreSessionEnvironment(session, namespace: namespace)
+                            .environment(\.fyreZOrder, 1_800_000_000)
+                            .modifier(FyreDialogPresenter(session: session, isActiveHost: true))
                     }
             )
         #else
@@ -597,14 +723,25 @@ private struct FyreSessionModalHost<Content: View>: View {
                     isTop: navigation.activeFullScreenCover == nil
                 )
                 .fyreSessionEnvironment(session, namespace: namespace)
+                .environment(\.fyreZOrder, 1_800_000_000)
+                .modifier(
+                    FyreDialogPresenter(
+                        session: session,
+                        isActiveHost: navigation.activeFullScreenCover == nil
+                    )
+                )
                 .fullScreenCover(item: nestedCoverBinding) { coverEntry in
                     FyreNavigationModalContentView(entry: coverEntry, isTop: true)
                         .fyreSessionEnvironment(session, namespace: namespace)
+                        .environment(\.fyreZOrder, 1_950_000_000)
+                        .modifier(FyreDialogPresenter(session: session, isActiveHost: true))
                 }
             }
             .fullScreenCover(item: directCoverBinding) { entry in
                 FyreNavigationModalContentView(entry: entry, isTop: true)
                     .fyreSessionEnvironment(session, namespace: namespace)
+                    .environment(\.fyreZOrder, 1_800_000_000)
+                    .modifier(FyreDialogPresenter(session: session, isActiveHost: true))
             }
         #endif
     }

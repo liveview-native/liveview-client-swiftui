@@ -9,6 +9,7 @@ extension TextFieldStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "textFieldStyle" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TextFieldStyleModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyTextFieldStyle(syntax: $0.expression) }) else {

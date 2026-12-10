@@ -1,20 +1,93 @@
 import SwiftUI
 import FyreBridge
+import UniformTypeIdentifiers
+
+/// Shared environment contract carrying dynamic list actions (`onDelete`, `onMove`, `onInsert`)
+/// from view modifiers to enclosing `List`, `Section`, and `Group` `ForEach` builders.
+public struct FyreDynamicListActions: Sendable, Equatable {
+    public struct DeleteAction: Sendable, Equatable {
+        public let ownerNodeID: FyreNodeID
+        public let eventName: String
+        public init(ownerNodeID: FyreNodeID, eventName: String) {
+            self.ownerNodeID = ownerNodeID
+            self.eventName = eventName
+        }
+    }
+
+    public struct MoveAction: Sendable, Equatable {
+        public let ownerNodeID: FyreNodeID
+        public let eventName: String
+        public init(ownerNodeID: FyreNodeID, eventName: String) {
+            self.ownerNodeID = ownerNodeID
+            self.eventName = eventName
+        }
+    }
+
+    public struct InsertAction: Sendable, Equatable {
+        public let ownerNodeID: FyreNodeID
+        public let contentTypes: [UTType]
+        public let eventName: String
+        public init(ownerNodeID: FyreNodeID, contentTypes: [UTType], eventName: String) {
+            self.ownerNodeID = ownerNodeID
+            self.contentTypes = contentTypes
+            self.eventName = eventName
+        }
+    }
+
+    public var onDelete: DeleteAction?
+    public var onMove: MoveAction?
+    public var onInsert: InsertAction?
+
+    public init(
+        onDelete: DeleteAction? = nil,
+        onMove: MoveAction? = nil,
+        onInsert: InsertAction? = nil
+    ) {
+        self.onDelete = onDelete
+        self.onMove = onMove
+        self.onInsert = onInsert
+    }
+}
+
+extension EnvironmentValues {
+    @Entry public var fyreDynamicListActions: FyreDynamicListActions = FyreDynamicListActions()
+}
 
 /// Modifier for handling delete actions on list items.
-/// Dispatches a custom event with the deleted indices via `FyreTabSession`.
-public enum OnDeleteModifier: @unchecked Sendable {
-    case onDelete(perform: String)
+/// Propagates the delete action through `EnvironmentValues.fyreDynamicListActions`
+/// without replacing `content`.
+public enum OnDeleteModifier: Sendable {
+    case onDelete(perform: String?)
 }
 
 extension OnDeleteModifier: RuntimeViewModifier {
     public static var baseName: String { "onDelete" }
 
     public init(syntax: ModifierCall) throws {
-        let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.identifierName })
-            ?? syntax.argument(named: "perform").flatMap({ String(syntax: $0.expression) })
-            ?? "delete"
+        try syntax.validateArguments(
+            allowedLabels: ["perform"],
+            maxUnlabeled: 0,
+            modifier: "OnDeleteModifier"
+        )
+
+        let perform: String?
+        if let performArg = syntax.argument(named: "perform") {
+            if performArg.expression.isNil {
+                perform = nil
+            } else if let name = performArg.expression.identifierName ?? String(syntax: performArg.expression),
+                      !name.isEmpty {
+                perform = name
+            } else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnDeleteModifier",
+                    argument: "perform",
+                    reason: "expected an event name identifier, string literal, or nil"
+                )
+            }
+        } else {
+            perform = "delete"
+        }
+
         self = .onDelete(perform: perform)
     }
 
@@ -27,30 +100,28 @@ extension OnDeleteModifier: RuntimeViewModifier {
     }
 }
 
-/// Helper view that creates a `ForEach` with `onDelete` support.
-/// Since `onDelete` only applies to `DynamicViewContent`, we render a `ForEach` over the node's children.
 private struct OnDeleteModifierBody<Content: View>: View {
-    let eventName: String
+    let eventName: String?
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
-    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node {
-            ForEach(node.nonTemplateChildren()) { child in
-                NodeView(node: child)
-            }
-            .onDelete { indexSet in
-                guard let session else { return }
-                session.dispatchCustomEvent(
-                    node.id,
-                    name: eventName,
-                    detail: ["indices": Array(indexSet)]
+        let activeNode = node ?? fyreContext.node
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        content.transformEnvironment(\.fyreDynamicListActions) { actions in
+            guard !frozen else { return }
+            if let eventName, let activeNode {
+                actions.onDelete = FyreDynamicListActions.DeleteAction(
+                    ownerNodeID: activeNode.id,
+                    eventName: eventName
                 )
+            } else if eventName == nil {
+                actions.onDelete = nil
             }
-        } else {
-            content
         }
     }
 }

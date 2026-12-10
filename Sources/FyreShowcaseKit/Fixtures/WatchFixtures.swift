@@ -898,7 +898,7 @@ extension ShowcaseFixtures {
 
                 <Button id="btn-media-load-async" style="buttonStyle(.borderedProminent).controlSize(.small)">
                     <Label systemImage="arrow.down.circle" style="frame(maxWidth: .infinity)">
-                        <Text style="font(.caption)">Load Image</Text>
+                        <Text id="btn-media-load-async-label" style="font(.caption)">Load Image</Text>
                     </Label>
                 </Button>
 
@@ -914,7 +914,7 @@ extension ShowcaseFixtures {
                     </VStack>
                 </AsyncImage>
 
-                <AsyncImage id="media-async-fallback" url="fyre-invalid://showcase/demo.png">
+                <AsyncImage id="media-async-fallback" url="https://127.0.0.1:1/fyre-demo-fallback.png">
                     <VStack template="phase.empty" spacing="4" style="frame(maxWidth: .infinity, minHeight: 56).background(.quaternary.opacity(0.65), in: .rect(cornerRadius: 10, style: .continuous))">
                         <ProgressView style="progressViewStyle(.circular)" />
                     </VStack>

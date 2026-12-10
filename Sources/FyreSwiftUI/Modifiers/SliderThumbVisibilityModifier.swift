@@ -11,6 +11,7 @@ extension SliderThumbVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "sliderThumbVisibility" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "SliderThumbVisibilityModifier")
         #if os(iOS) || os(macOS) || os(watchOS) || os(visionOS)
         var errors: [Error] = []
         if #available(iOS 26.0, macOS 26.0, visionOS 26.0, watchOS 26.0, *) {

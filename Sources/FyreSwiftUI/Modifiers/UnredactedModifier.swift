@@ -9,6 +9,7 @@ extension UnredactedModifier: RuntimeViewModifier {
     public static var baseName: String { "unredacted" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 0, modifier: "UnredactedModifier")
         self = .unredacted
     }
     @ViewBuilder

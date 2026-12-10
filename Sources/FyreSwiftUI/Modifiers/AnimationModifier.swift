@@ -25,7 +25,7 @@ extension AnimationModifier: RuntimeViewModifier {
         if let intVal = Int(syntax: expr) {
             return "int:\(intVal)"
         }
-        if let doubleVal = Double(syntax: expr), doubleVal.isFinite {
+        if let doubleVal = Double(finiteSyntax: expr) {
             return "double:\(doubleVal)"
         }
         if let stringVal = String(syntax: expr) {
@@ -109,7 +109,11 @@ extension AnimationModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .animation(let animation):
-            AnimationNodeChangeBody(animation: animation, content: _content)
+            if let animation {
+                AnimationNodeChangeBody(animation: animation, content: _content)
+            } else {
+                _content.transaction { $0.animation = nil }
+            }
         case .animationWithValue(let animation, let attributeName):
             AnimationModifierBody(animation: animation, attributeName: attributeName, content: _content)
         case .animationWithLiteralValue(let animation, let literalValue):
@@ -118,22 +122,60 @@ extension AnimationModifier: RuntimeViewModifier {
     }
 }
 
-/// Equatable snapshot token of a node's style, attributes, and text for 1-arg `.animation(_:)`.
+/// Lightweight, allocation-free Equatable fingerprint of a `FyreNode`'s visual state
+/// for 1-arg `.animation(_:)`. Avoids copying or retaining `node.attributes` (preserving CoW).
 private struct NodeAnimationToken: Equatable {
-    let attributes: [String: String]
+    let style: String?
     let textValue: String
+    let controlState: FyreControlState
+    let interactionStates: FyreInteractionStates
+    let attributeCount: Int
+    let attributeDigestSum: UInt64
+    let attributeDigestXor: UInt64
+
+    @MainActor
+    init(node: FyreNode) {
+        self.style = node.style
+        self.textValue = node.textValue
+        self.controlState = node.controlState
+        self.interactionStates = node.interactionStates
+        let attrs = node.attributes
+        self.attributeCount = attrs.count
+        var sum: UInt64 = 0
+        var xor: UInt64 = 0
+        for (key, value) in attrs {
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in key.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 0x0000_0100_0000_01b3
+            }
+            hash ^= 0xff
+            hash &*= 0x0000_0100_0000_01b3
+            for byte in value.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 0x0000_0100_0000_01b3
+            }
+            sum &+= hash
+            xor ^= (hash &* 0x9e37_79b9_7f4a_7c15) ^ (hash >> 27)
+        }
+        self.attributeDigestSum = sum
+        self.attributeDigestXor = xor
+    }
 }
 
 /// Helper view for 1-arg `.animation(_:)` that observes changes to the enclosing `FyreNode`.
 private struct AnimationNodeChangeBody<Content: View>: View {
-    let animation: Animation?
+    let animation: Animation
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
 
     var body: some View {
-        if let node {
-            let token = NodeAnimationToken(attributes: node.attributes, textValue: node.textValue)
+        if let activeNode {
+            let token = NodeAnimationToken(node: activeNode)
             content.animation(animation, value: token)
         } else {
             content
@@ -141,17 +183,21 @@ private struct AnimationNodeChangeBody<Content: View>: View {
     }
 }
 
-/// Helper view that reads the attribute value from the node environment.
+/// Helper view that reads the attribute value (`String?`) from the node environment
+/// so `nil` and empty string `""` remain distinct.
 private struct AnimationModifierBody<Content: View>: View {
     let animation: Animation?
     let attributeName: String
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
 
     var body: some View {
-        if let node {
-            let value = node.attributes[attributeName] ?? ""
+        if let activeNode {
+            let value: String? = activeNode.attributes[attributeName]
             content.animation(animation, value: value)
         } else {
             content

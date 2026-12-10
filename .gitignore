@@ -7,4 +7,8 @@ DerivedData/
 .swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
 .netrc
 
+_build/
+deps/
+.elixir_ls/
+
 lightpanda.xcframework

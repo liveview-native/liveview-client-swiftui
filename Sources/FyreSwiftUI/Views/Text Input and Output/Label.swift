@@ -31,8 +31,8 @@ struct Label: View {
     private func bucketChildren() -> (title: [FyreNode], icon: [FyreNode]) {
         var title: [FyreNode] = []
         var icon: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case nil, "title":
                 title.append(child)
             case "icon":
@@ -46,38 +46,44 @@ struct Label: View {
 
     var body: some View {
         let buckets = bucketChildren()
+        let disambiguatedTitle = FyreNode.disambiguatedChildren(buckets.title)
 
         if let systemImage {
             SwiftUI.Label {
-                ForEach(buckets.title, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(disambiguatedTitle) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } icon: {
                 SwiftUI.Image(systemName: systemImage)
             }
         } else if let image {
             SwiftUI.Label {
-                ForEach(buckets.title, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(disambiguatedTitle) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } icon: {
                 SwiftUI.Image(image)
             }
         } else if !buckets.icon.isEmpty {
             SwiftUI.Label {
-                ForEach(buckets.title, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(disambiguatedTitle) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } icon: {
-                ForEach(buckets.icon, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(FyreNode.disambiguatedChildren(buckets.icon)) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             }
         } else {
             SwiftUI.Label {
-                ForEach(buckets.title, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(disambiguatedTitle) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } icon: {
                 EmptyView()
             }

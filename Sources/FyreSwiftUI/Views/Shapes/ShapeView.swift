@@ -24,7 +24,7 @@ struct ShapeView: View {
     @Environment(\.fyreContext) private var fyreContext
 
     private var activeModifierParser: ModifierParser? {
-        modifierParser ?? fyreContext.modifierParser
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var activeSession: FyreTabSession? {
@@ -52,8 +52,8 @@ struct ShapeView: View {
 
     @ViewBuilder
     private func render<S: SwiftUI.Shape>(_ shape: S) -> some View {
-        if let style = node.style, !style.isEmpty, let parser = activeModifierParser {
-            let parsed = parser.parse(style)
+        if let style = node.style, !style.isEmpty {
+            let parsed = activeModifierParser?.parse(style) ?? ModifierParser.parseStatic(style)
             let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
             parsed.applyToShape(shape)
         } else {

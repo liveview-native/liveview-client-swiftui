@@ -13,7 +13,25 @@ extension OnWorldRecenterModifier: RuntimeViewModifier {
     public static var baseName: String { "onWorldRecenter" }
 
     public init(syntax: ModifierCall) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "worldRecenter"
+        try syntax.validateArguments(
+            allowedLabels: ["action"],
+            maxUnlabeled: 0,
+            modifier: "OnWorldRecenterModifier"
+        )
+        let action: String
+        if let arg = syntax.argument(named: "action") {
+            guard let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnWorldRecenterModifier",
+                    argument: "action",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            action = name
+        } else {
+            action = "worldRecenter"
+        }
         self = .onWorldRecenter(action: action)
     }
 
@@ -33,12 +51,18 @@ private struct OnWorldRecenterModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onWorldRecenter { phase in
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: ["phase": String(describing: phase)]
             )

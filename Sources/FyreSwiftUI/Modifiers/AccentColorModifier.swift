@@ -17,7 +17,8 @@ extension AccentColorModifier: RuntimeViewModifier {
     public static var baseName: String { "accentColor" }
 
     public init(syntax: ModifierCall) throws {
-        let color = syntax.arguments.first.flatMap({ Color(syntax: $0.expression) })
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AccentColorModifier")
+        let color: Color? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "accentColor", modifier: "AccentColorModifier")
         self = .accentColor(color)
     }
 

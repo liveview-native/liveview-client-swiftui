@@ -1,170 +1,151 @@
-# LightpandaClient
+# FyreSwiftUI
 
-## Adding Modifiers
+A zero-dependency Swift 6 multiplatform SwiftUI runtime that renders native Apple UIs from live VML (View Markup Language) trees and atomic `RenderOp` diffs across **iOS 18+, macOS 15+, tvOS 18+, watchOS 11+, and visionOS 2+**.
 
-Enable modifiers in `Package.swift`:
+## Highlights
 
-```swift
-let includeModifiers = [
-    "PaddingModifier",
-    "StrikethroughModifier",
-    "ButtonStyleModifier",
-    "ClipShapeModifier",
-    "MultilineTextAlignmentModifier",
-    "ForegroundStyleModifier",
-    "TintModifier",
-    
-    ...
-]
-```
+- **Zero External Dependencies** — Pure Swift 6 (`swift-tools-version: 6.2`) using only Apple platform frameworks (`SwiftUI`, `Observation`, `Synchronization`, `Foundation`, `os`).
+- **5 Apple Platforms** — Native support and platform-aware guards for iOS 18+, macOS 15+, tvOS 18+, watchOS 11+, and visionOS 2+.
+- **Atomic Tree Diffing** — `FyreNodeStore` applies sequenced `RenderCommit` / `RenderOp` batches (`resetDocument`, `insertSubtree`, `removeSubtree`, `setAttribute`, `removeAttribute`, `setText`, `setControlState`, `setInteractionStates`, `setFocus`) with fine-grained `@Observable` SwiftUI invalidation.
+- **Zero-Dependency Modifier Parser** — `ModifierSyntaxParser` and LRU-cached `ModifierParser` parse standard SwiftUI `style="..."` chains into **434 hand-maintained SwiftUI modifiers** across generic views, `Text`, `Image`, and `Shape` contexts, backed by 142 `SyntaxConvertible` type converters.
+- **Native Navigation, Sheets & Dialogs** — `NavigationCoordinator` bridges host history traversal with SwiftUI `NavigationStack`, frozen outgoing swipe-back snapshots, native `.sheet` / `.fullScreenCover` presentations, and `alert()` / `confirm()` / `prompt()` dialogs.
+- **Thread-Safe Layout Geometry** — `GeometrySnapshot` exposes layout boxes, scroll metrics, rendered text, and synchronous hit-testing via `Synchronization.Mutex` without hopping onto `@MainActor`.
+- **Browser-Grade Fault Isolation** — Unknown tags, casing typos, bad modifier arguments, `NaN`/inverted control ranges, and throwing view builders degrade cleanly while emitting structured `FyreDiagnostics`.
 
-Then fix any build errors that appear.
-Some types the modifier uses may need a `SyntaxConvertible` conformance.
-You can add these in `Sources/LightpandaRenderer/Modifiers/SyntaxConvertible/*.swift`.
+## Package Modules
 
-Once it builds, add the modifier type to `Sources/LightpandaRenderer/Modifiers/ModifierParser.swift`:
+| Module | Description |
+| --- | --- |
+| **`FyreBridge`** | Actor-agnostic host protocol (`FyreEngineHost`), `RenderCommit` / `RenderOp` diff wire types, `FyreInputEvent`, `FyreControlState`, `GeometrySnapshot`, `LocalVMLMockHost`, and `ProgrammaticMockHost`. |
+| **`FyreSwiftUI`** | Reactive SwiftUI runtime (`FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreNode`, `NavigationCoordinator`, `FyreElementRegistry`, `ModifierSyntaxParser`, `ModifierParser`, 434 modifiers, and built-in SwiftUI views). |
+| **`FyreShowcaseKit`** | Shared 12-screen interactive multiplatform showcase (`ShowcaseController`, `ShowcaseRootView`, and tailored VML fixtures for iOS/macOS/visionOS, tvOS, and watchOS). |
+| **`FyrePreviewApp`** | SwiftPM executable launching the showcase directly on macOS (`swift run FyrePreviewApp`). |
+| **`Example/FyreShowcase`** | Multiplatform Xcode app project (`project.yml` + XcodeGen) targeting iPhone, iPad, Mac, Apple Vision Pro, Apple TV, and Apple Watch. |
 
-```swift
-static let types: [any RuntimeViewModifier.Type] = [
-    PaddingModifier.self,
-    StrikethroughModifier.self,
-    ButtonStyleModifier.self,
-    ClipShapeModifier.self,
-    MultilineTextAlignmentModifier.self,
-    ForegroundStyleModifier.self,
-    TintModifier.self,
-    
-    ...
-]
-```
+## Quick Start
 
-> *NOTE* Modifiers are added using the `modifiers` attribute currently.
-> `style="..."` cannot be used due to limitations in some JS frameworks (such as React).
-> For example, use `modifiers=".buttonStyle(.borderedProminent).tint(.green)"`
-
-## Context-Specific Modifiers
-
-Some SwiftUI types have modifiers that only work on that specific type. These are handled by context-specific modifier protocols:
-
-- **Text**: `RuntimeTextModifier` - `bold()`, `italic()`, `font()`, etc.
-- **Image**: `RuntimeImageModifier` - `resizable()`, etc.
-- **Shape**: `RuntimeShapeModifier` - `stroke()`, `fill()`, etc.
-
-### How It Works
-
-Views with context-specific modifiers (text, image, shapes) handle their own modifier parsing:
-1. Apply context-specific modifiers until one fails
-2. Apply remaining modifiers as generic `ViewModifier`s
-
-For example, `resizable().frame(width: 50)` on `<image>`:
-- `resizable()` → Applied as Image modifier
-- `frame(width: 50)` → Not an Image modifier, applied as ViewModifier
-
-### Setup
-
-1. Add the protocol conformance to the modifier in its Generated file:
+### Rendering Local VML with `FyreEngine` and `FyreView`
 
 ```swift
-extension BoldModifier: RuntimeTextModifier {
-    func textBody(content: SwiftUI.Text) -> SwiftUI.Text {
-        switch self {
-        case .bold0:
-            return content.bold()
-        case .bold1(let isActive):
-            return content.bold(isActive)
-        }
+import SwiftUI
+import FyreBridge
+import FyreSwiftUI
+
+struct DemoView: View {
+    @State private var engine: FyreEngine
+
+    init() {
+        let host = LocalVMLMockHost()
+        host.registerRoute(
+            "/hello",
+            vml: """
+            <VStack spacing="16" style="padding(24)">
+                <Text style="font(.largeTitle).bold().foregroundStyle(.blue)">
+                    Hello from Fyre
+                </Text>
+                <Button id="btn-greet" style="buttonStyle(.borderedProminent)">
+                    <Label systemImage="sparkles">
+                        <Text>Tap Me</Text>
+                    </Label>
+                </Button>
+            </VStack>
+            """
+        )
+        _engine = State(initialValue: FyreEngine(host: host))
+    }
+
+    var body: some View {
+        FyreView(url: URL(string: "fyre://local/hello")!, engine: engine)
     }
 }
 ```
 
-2. Register in `Sources/LightpandaRenderer/Modifiers/ModifierParser.swift`:
+### Running the 12-Screen Multiplatform Showcase
 
-```swift
-// For text modifiers
-static let textModifierTypes: [any RuntimeTextModifier.Type] = [
-    BoldModifier.self,
-    // ...
-]
+Launch directly via SwiftPM on macOS:
 
-// For image modifiers
-static let imageModifierTypes: [any RuntimeImageModifier.Type] = [
-    ResizableModifier.self,
-    // ...
-]
-
-// For shape modifiers
-static let shapeModifierTypes: [any RuntimeShapeModifier.Type] = [
-    // ...
-]
+```bash
+swift run FyrePreviewApp
+swift run FyrePreviewApp --route /navigation
+swift run FyrePreviewApp --route=/benchmark
 ```
 
-### Usage
+Or build and run the bundled `.app` on macOS and all Apple Simulators using `./scripts/run-showcase.sh`:
 
-```html
-<!-- Text with nested styling -->
-<text>
-    <text modifiers='bold()'>Bold</text> and 
-    <text modifiers='italic()'>italic</text> text
-</text>
-
-<!-- Image with resizable + view modifiers -->
-<image systemname="star.fill" modifiers='resizable().frame(width: 50, height: 50)' />
-
-<!-- Mixed modifier chain -->
-<text modifiers='font(.title).bold().padding(10).background(.blue)'>
-    Hello World
-</text>
+```bash
+./scripts/run-showcase.sh list       # Inspect available simulators & supported OS versions
+./scripts/run-showcase.sh macos      # Build & launch native macOS .app
+./scripts/run-showcase.sh iphone     # Build & launch on iPhone Simulator (iOS 18.0+)
+./scripts/run-showcase.sh ipad       # Build & launch on iPad Simulator (iOS 18.0+)
+./scripts/run-showcase.sh vision     # Build & launch on Apple Vision Pro Simulator (visionOS 2.0+)
+./scripts/run-showcase.sh watch      # Build & launch on Apple Watch Simulator (watchOS 11.0+)
+./scripts/run-showcase.sh tv         # Build & launch on Apple TV Simulator (tvOS 18.0+)
+./scripts/run-showcase.sh multi      # Launch side-by-side on iPhone + iPad (or custom selectors)
+./scripts/run-showcase.sh all        # Launch across all 5 Apple simulator families
+./scripts/run-showcase.sh xcode      # Open Example/FyreShowcase/FyreShowcase.xcodeproj
 ```
 
-### Supported Context-Specific Modifiers
+### Running Tests
 
-**Text**: `bold()`, `italic()`, `underline()`, `strikethrough()`, `font()`, `foregroundStyle()`, `baselineOffset()`, `kerning()`, `tracking()`, `monospaced()`, `monospacedDigit()`
-
-**Image**: `resizable()`, `resizable(capInsets:)`, `resizable(resizingMode:)`
-
-**Shape**: (register as needed)
-
-## Modifier Bindings
-
-Modifiers that require `Binding` parameters use `$identifier` syntax to bind to element attributes.
-
-### Usage
-
-```html
-<vstack modifiers='alert("Delete?", isPresented: $showAlert, actions: alertActions)'>
-    <button template="alertActions">
-        <text template="label">Delete</text>
-    </button>
-</vstack>
+```bash
+swift test
 ```
 
-The `$showAlert` syntax:
-- Reads from the `showAlert` attribute on the element
-- Dispatches `showAlertChanged` event when the value changes
+## VML Markup Overview
 
-### JavaScript Integration
+### PascalCase Tags & `style="..."` Modifiers
 
-```javascript
-// Listen for binding changes
-element.addEventListener("showAlertChanged", (event) => {
-    console.log("Value:", event.detail.value);
-});
+VML uses exact case-sensitive SwiftUI tag names and applies modifiers via the `style` attribute:
 
-// Set the attribute to trigger the binding
-element.setAttribute("showAlert", "true");
+```xml
+<ScrollView>
+    <VStack alignment="leading" spacing="12" style="padding(20)">
+        <Text style="font(.title2).bold().foregroundStyle(.primary)">
+            Typography &amp; Layout
+        </Text>
+        <Text style="font(.body).foregroundStyle(.secondary)">
+            Nested <Text style="bold().foregroundStyle(.blue)">Text</Text> spans and
+            inline <Image systemName="bolt.fill" /> SF Symbols compose natively.
+        </Text>
+        <Image systemName="star.fill" style="resizable().scaledToFit().frame(width: 48, height: 48).foregroundStyle(.orange)" />
+        <Circle style="trim(from: 0, to: 0.75).stroke(.blue, lineWidth: 8).rotationEffect(.degrees(-90)).frame(width: 80, height: 80)" />
+    </VStack>
+</ScrollView>
 ```
 
-### Implementing Modifiers with Bindings
+### Named Templates
 
-1. Use `NodeBinding<Value>` instead of `Binding<Value>` in the modifier enum
-2. Parse with `NodeBinding<T>(syntax:)` in the initializer
-3. Resolve to `Binding` at runtime using a helper view with `@Environment(Node.self)` and `@Environment(LightpandaRuntime.self)`
+Containers with multiple view slots accept children marked with `template="..."`:
 
-See `AlertModifier.swift` for a complete example.
+```xml
+<Form style='formStyle(.grouped).navigationTitle("Settings")'>
+    <Section>
+        <Text template="header">Account</Text>
+        <LabeledContent>
+            <Text template="label">Status</Text>
+            <Text template="content" style="foregroundStyle(.green)">Connected</Text>
+        </LabeledContent>
+    </Section>
+</Form>
+```
 
-### Supported Value Types
+### Modifier Bindings (`$identifier`) & Events
 
-- `Bool` - Attribute presence or `"true"` = true
-- `String` - Direct attribute value
-- `String?` - Attribute value or nil
-- `Int` / `Double` - Parsed from attribute string
+Modifiers requiring `Binding` values bind to element attributes via `$attributeName`, and closure-based modifiers dispatch named custom events:
+
+```xml
+<VStack style='alert("Confirm Action?", isPresented: $showAlert, actions: alertActions).onTapGesture(perform: cardTapped)'>
+    <Button template="alertActions" role="destructive">
+        <Text>Confirm</Text>
+    </Button>
+    <Text>Tap to dispatch cardTapped</Text>
+</VStack>
+```
+
+## Extending FyreSwiftUI
+
+- **Custom Views**: Register PascalCase tags on `FyreElementRegistry` using `registry.registerView("MyCard") { node in MyCardView(node: node) }` or `registerThrowingView(...)` for automatic error-boundary fallback.
+- **Custom Modifiers**: Conform to `RuntimeViewModifier` (or `RuntimeTextModifier`, `RuntimeImageModifier`, `RuntimeShapeModifier`), implement `init(syntax: ModifierCall) throws`, and register on `FyreElementRegistry` (built-in modifiers live in `Sources/FyreSwiftUI/Modifiers/` and are registered in `Sources/FyreSwiftUI/Modifiers/ModifierRegistration.swift`).
+- **Custom Hosts**: Implement `FyreEngineHost` in `FyreBridge` to connect `FyreSwiftUI` to a live browser engine, WebSocket transport, or embedded runtime.
+
+See [CLAUDE.md](CLAUDE.md) for detailed architecture conventions and contributor guidelines.

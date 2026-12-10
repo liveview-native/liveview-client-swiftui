@@ -2,7 +2,7 @@ import SwiftUI
 
 extension Text.TruncationMode: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "Text.TruncationMode") else {
             return nil
         }
 

@@ -19,7 +19,8 @@ extension MenuOrderModifier: RuntimeViewModifier {
     public static var baseName: String { "menuOrder" }
 
     public init(syntax: ModifierCall) throws {
-        guard let order = syntax.arguments.first.flatMap({ MenuOrder(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "MenuOrderModifier")
+        guard let order = syntax.unlabeledArgument(at: 0).flatMap({ MenuOrder(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "MenuOrderModifier", argument: "order")
         }
         self = .menuOrder(order)

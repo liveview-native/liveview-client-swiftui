@@ -7,7 +7,7 @@ public struct AnyDatePickerStyle: SyntaxConvertible, Sendable {
         case compact
         case graphical
         #endif
-        #if os(iOS) || os(watchOS)
+        #if os(iOS) || os(watchOS) || os(visionOS)
         case wheel
         #endif
         #if os(macOS)
@@ -31,7 +31,7 @@ public struct AnyDatePickerStyle: SyntaxConvertible, Sendable {
         case "graphical":
             self.style = .graphical
         #endif
-        #if os(iOS) || os(watchOS)
+        #if os(iOS) || os(watchOS) || os(visionOS)
         case "wheel":
             self.style = .wheel
         #endif
@@ -67,7 +67,7 @@ extension View {
         case .graphical:
             return _unboxDatePickerStyle(style: GraphicalDatePickerStyle(), on: self)
         #endif
-        #if os(iOS) || os(watchOS)
+        #if os(iOS) || os(watchOS) || os(visionOS)
         case .wheel:
             return _unboxDatePickerStyle(style: WheelDatePickerStyle(), on: self)
         #endif

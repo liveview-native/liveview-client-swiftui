@@ -26,20 +26,28 @@ extension FocusScopeModifier: RuntimeViewModifier {
     public static var baseName: String { "focusScope" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FocusScopeModifier")
+        guard let firstArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "FocusScopeModifier", argument: "namespace")
+        }
+
         // Parse identifier like focusScope(loginForm)
-        if let scopeId = syntax.arguments.first?.expression.identifierName {
+        if let scopeId = firstArg.expression.identifierName {
             self = .focusScope(scopeId)
             return
         }
 
         // Also support string literal focusScope("loginForm")
-        if let scopeId = syntax.arguments.first
-            .flatMap({ String(syntax: $0.expression) }) {
+        if let scopeId = String(syntax: firstArg.expression) {
             self = .focusScope(scopeId)
             return
         }
 
-        throw ModifierParseError.missingRequiredArgument(modifier: "FocusScopeModifier", argument: "namespace")
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "FocusScopeModifier",
+            argument: "namespace",
+            reason: "expected scope identifier or string literal"
+        )
     }
 
     @ViewBuilder

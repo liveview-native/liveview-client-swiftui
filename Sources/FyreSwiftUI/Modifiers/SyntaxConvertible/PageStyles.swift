@@ -3,7 +3,7 @@ import SwiftUI
 #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
 extension PageTabViewStyle.IndexDisplayMode: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBases: ["PageTabViewStyle.IndexDisplayMode", "IndexDisplayMode"]) else {
             return nil
         }
 
@@ -18,7 +18,7 @@ extension PageTabViewStyle.IndexDisplayMode: SyntaxConvertible {
 
 extension PageIndexViewStyle.BackgroundDisplayMode: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBases: ["PageIndexViewStyle.BackgroundDisplayMode", "BackgroundDisplayMode"]) else {
             return nil
         }
 

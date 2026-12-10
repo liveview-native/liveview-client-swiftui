@@ -10,23 +10,28 @@ extension LineSpacingModifier: RuntimeViewModifier {
     public static var baseName: String { "lineSpacing" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "LineSpacingModifier", argument: "lineSpacing")
-            }
-            self = .lineSpacing(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "LineSpacingModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "LineSpacingModifier", argument: "lineSpacing")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "LineSpacingModifier", errors: errors)
+        guard let value0 = CoreFoundation.CGFloat(finiteSyntax: arg0.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "LineSpacingModifier",
+                argument: "lineSpacing",
+                reason: "lineSpacing must be a finite number"
+            )
+        }
+        self = .lineSpacing(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .lineSpacing(let value0):
-            _content.lineSpacing(value0)
+            if value0.isFinite {
+                _content.lineSpacing(value0)
+            } else {
+                _content
+            }
         }
     }
 }

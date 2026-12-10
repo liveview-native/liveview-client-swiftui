@@ -259,6 +259,8 @@ extension FyreElementRegistry {
         }
 
         if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
+            registerViewModifier(PersistentSystemOverlaysModifier.self)
+            registerViewModifier(RenameActionModifier.self)
             registerViewModifier(ScrollIndicatorsModifier.self)
             registerViewModifier(SearchSuggestionsModifier.self)
         }
@@ -267,8 +269,17 @@ extension FyreElementRegistry {
             registerViewModifier(PresentationDetentsModifier.self)
         }
 
+        if #available(iOS 16.4, macOS 13.3, tvOS 16.4, watchOS 9.4, *) {
+            registerViewModifier(ScrollBounceBehaviorModifier.self)
+        }
+
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
+            registerViewModifier(ContentMarginsModifier.self)
+            registerViewModifier(SafeAreaPaddingModifier.self)
+            registerViewModifier(ScrollClipDisabledModifier.self)
+            registerViewModifier(ScrollPositionModifier.self)
             registerViewModifier(ScrollTargetBehaviorModifier.self)
+            registerViewModifier(ScrollTargetLayoutModifier.self)
             registerViewModifier(ScrollTransitionModifier.self)
             registerViewModifier(SymbolEffectModifier.self)
             registerViewModifier(VisualEffectModifier.self)
@@ -325,8 +336,10 @@ extension FyreElementRegistry {
         registerViewModifier(ColorEffectModifier.self)
         registerViewModifier(DistortionEffectModifier.self)
         registerViewModifier(LayerEffectModifier.self)
-        registerViewModifier(TabViewSidebarFooterModifier.self)
-        registerViewModifier(TabViewSidebarHeaderModifier.self)
+        if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
+            registerViewModifier(TabViewSidebarFooterModifier.self)
+            registerViewModifier(TabViewSidebarHeaderModifier.self)
+        }
         #endif
 
         #if !os(visionOS)
@@ -382,25 +395,15 @@ extension FyreElementRegistry {
             registerViewModifier(BackgroundStyleModifier.self)
             registerViewModifier(InteractionActivityTrackingTagModifier.self)
             registerViewModifier(MenuOrderModifier.self)
-            registerViewModifier(PersistentSystemOverlaysModifier.self)
-            registerViewModifier(RenameActionModifier.self)
-        }
-        if #available(iOS 16.4, macOS 13.3, tvOS 16.4, watchOS 9.4, *) {
-            registerViewModifier(ScrollBounceBehaviorModifier.self)
         }
         if #available(iOS 17.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
             registerViewModifier(DefaultFocusModifier.self)
         }
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
             registerViewModifier(ContainerBackgroundModifier.self)
-            registerViewModifier(ContentMarginsModifier.self)
             registerViewModifier(CoordinateSpaceModifier.self)
             registerViewModifier(DefaultScrollAnchorModifier.self)
             registerViewModifier(FocusEffectDisabledModifier.self)
-            registerViewModifier(SafeAreaPaddingModifier.self)
-            registerViewModifier(ScrollClipDisabledModifier.self)
-            registerViewModifier(ScrollPositionModifier.self)
-            registerViewModifier(ScrollTargetLayoutModifier.self)
         }
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             registerViewModifier(ContentToolbarModifier.self)
@@ -462,7 +465,6 @@ extension FyreElementRegistry {
 
         #if os(iOS) || os(tvOS)
         registerViewModifier(KeyboardTypeModifier.self)
-        registerViewModifier(TextContentTypeModifier.self)
         #endif
 
         #if os(iOS) || os(tvOS) || os(visionOS)
@@ -470,6 +472,7 @@ extension FyreElementRegistry {
         registerViewModifier(HoverEffectDisabledModifier.self)
         registerViewModifier(ListRowSpacingModifier.self)
         registerViewModifier(NavigationBarItemsModifier.self)
+        registerViewModifier(TextContentTypeModifier.self)
         registerViewModifier(TextInputAutocapitalizationModifier.self)
         if #available(iOS 13.4, tvOS 16.0, *) {
             registerViewModifier(DefaultHoverEffectModifier.self)

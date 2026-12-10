@@ -10,32 +10,75 @@ extension SwipeActionsModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if !os(tvOS)
-        var errors: [Error] = []
-        do {
-            let edge: SwiftUICore.HorizontalEdge = syntax.argument(named: "edge").flatMap({ SwiftUICore.HorizontalEdge(syntax: $0.expression) }) ?? .trailing
-            let allowsFullSwipe: Swift.Bool = syntax.argument(named: "allowsFullSwipe").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "SwipeActionsModifier", argument: "content")
-            }
-            self = .swipeActions(edge: edge, allowsFullSwipe: allowsFullSwipe, content: content)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["edge", "allowsFullSwipe", "content"],
+            maxUnlabeled: 0,
+            modifier: "SwipeActionsModifier"
+        )
+        let edge: SwiftUICore.HorizontalEdge = try syntax.parseDefaultArgument(
+            named: "edge",
+            default: .trailing,
+            modifier: "SwipeActionsModifier"
+        )
+        let allowsFullSwipe: Swift.Bool = try syntax.parseDefaultArgument(
+            named: "allowsFullSwipe",
+            default: true,
+            modifier: "SwipeActionsModifier"
+        )
+        guard let contentArg = syntax.argument(named: "content") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SwipeActionsModifier", argument: "content")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "SwipeActionsModifier", errors: errors)
+        guard let content = ViewReference(syntax: contentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SwipeActionsModifier",
+                argument: "content",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .swipeActions(edge: edge, allowsFullSwipe: allowsFullSwipe, content: content)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "SwipeActionsModifier", errors: [])
         #endif
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         #if !os(tvOS)
         switch self {
         case .swipeActions(edge: let edge, allowsFullSwipe: let allowsFullSwipe, content: let content):
-            _content.swipeActions(edge: edge, allowsFullSwipe: allowsFullSwipe, content: { content })
+            SwipeActionsHost(
+                edge: edge,
+                allowsFullSwipe: allowsFullSwipe,
+                actionsContent: content,
+                content: _content
+            )
         }
         #else
         _content
         #endif
     }
 }
+
+#if !os(tvOS)
+private struct SwipeActionsHost<Content: View>: View {
+    let edge: SwiftUICore.HorizontalEdge
+    let allowsFullSwipe: Bool
+    let actionsContent: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.swipeActions(edge: edge, allowsFullSwipe: allowsFullSwipe) {
+            actionsContent
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+}
+#endif

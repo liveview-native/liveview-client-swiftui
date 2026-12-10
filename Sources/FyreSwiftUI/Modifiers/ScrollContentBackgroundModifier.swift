@@ -9,6 +9,7 @@ extension ScrollContentBackgroundModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollContentBackground" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ScrollContentBackgroundModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {

@@ -128,15 +128,28 @@ public struct FyreSubtreeNode: Sendable, Equatable {
                   a.textValue == b.textValue,
                   a.attributes == b.attributes,
                   a.controlState == b.controlState,
-                  a.interactionStates == b.interactionStates,
-                  a.children.count == b.children.count
+                  a.interactionStates == b.interactionStates
             else {
                 return false
             }
-            if !a.children.isEmpty {
-                for index in a.children.indices.reversed() {
-                    stack.append((a.children[index], b.children[index]))
+            if a.childrenBox === b.childrenBox {
+                continue
+            }
+            guard let lhsBox = a.childrenBox, let rhsBox = b.childrenBox else {
+                let lhsEmpty = a.childrenBox?.children.isEmpty ?? true
+                let rhsEmpty = b.childrenBox?.children.isEmpty ?? true
+                if lhsEmpty && rhsEmpty {
+                    continue
                 }
+                return false
+            }
+            let lhsChildren = lhsBox.children
+            let rhsChildren = rhsBox.children
+            guard lhsChildren.count == rhsChildren.count else {
+                return false
+            }
+            for index in lhsChildren.indices.reversed() {
+                stack.append((lhsChildren[index], rhsChildren[index]))
             }
         }
         return true

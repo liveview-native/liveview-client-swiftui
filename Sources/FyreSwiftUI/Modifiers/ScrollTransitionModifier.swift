@@ -42,18 +42,21 @@ extension ScrollTransitionModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollTransition" }
 
     public init(syntax: ModifierCall) throws {
-        // Parse configuration (first positional argument or default to .interactive)
-        let configuration: ScrollTransitionConfiguration
-        if let firstArg = syntax.arguments.first,
-           firstArg.label == nil,
-           let config = ScrollTransitionConfiguration(syntax: firstArg.expression) {
-            configuration = config
-        } else {
-            configuration = .interactive
-        }
-
-        // Parse axis (optional named argument)
-        let axis: Axis? = syntax.argument(named: "axis").flatMap({ Axis(syntax: $0.expression) })
+        try syntax.validateArguments(
+            allowedLabels: ["axis"],
+            maxUnlabeled: 1,
+            modifier: "ScrollTransitionModifier"
+        )
+        let configuration: ScrollTransitionConfiguration = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "configuration",
+            default: .interactive,
+            modifier: "ScrollTransitionModifier"
+        )
+        let axis: Axis? = try syntax.parseOptionalArgument(
+            named: "axis",
+            modifier: "ScrollTransitionModifier"
+        )
 
         self = .scrollTransition(configuration: configuration, axis: axis)
     }
@@ -77,8 +80,7 @@ extension ScrollTransitionModifier: RuntimeViewModifier {
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 extension ScrollTransitionConfiguration: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else {
+        guard let name = syntax.memberName(allowingBase: "ScrollTransitionConfiguration") else {
             return nil
         }
 

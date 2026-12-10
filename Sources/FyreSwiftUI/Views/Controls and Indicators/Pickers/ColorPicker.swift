@@ -16,10 +16,7 @@ struct ColorPicker: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
-
-    private var activeSession: FyreTabSession? {
-        session ?? fyreContext.session
-    }
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var isDisabled: Bool {
         FyreControlHelpers.isDisabled(node)
@@ -37,13 +34,11 @@ struct ColorPicker: View {
            !cssValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return cssValue
         }
-        if let selection = node.attributeValue(for: "selection")?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !selection.isEmpty {
-            return selection
-        }
-        if let value = node.attributeValue(for: "value")?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !value.isEmpty {
-            return value
+        for key in ["selection", "value", "color"] {
+            if let raw = node.attributeValue(for: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                return raw
+            }
         }
         return "#000000"
     }
@@ -61,7 +56,13 @@ struct ColorPicker: View {
                     supportsOpacity: supportsOpacity
                 )
                 guard cssValue != currentNormalized else { return }
-                activeSession?.editControl(node.id, state: .color(cssValue: cssValue))
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .color(cssValue: cssValue),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
@@ -73,8 +74,8 @@ struct ColorPicker: View {
             supportsOpacity: supportsOpacity
         ) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif

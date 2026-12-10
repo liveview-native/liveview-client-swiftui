@@ -30,12 +30,19 @@ public final class FyreNodeStore {
     /// Observable total number of live nodes indexed in this store.
     public private(set) var nodeCount: Int = 0
 
+    /// Indexed `<NavigationStack>` element nodes in document pre-order so views can
+    /// locate live stacks in O(K) without traversing the full DOM tree.
+    public private(set) var navigationStackNodes: [FyreNode] = []
+
     /// Optional geometry snapshot kept in sync on document reset and subtree removal.
     @ObservationIgnored
     public weak var geometry: GeometrySnapshot?
 
     @ObservationIgnored
     private var nodesByID: [FyreNodeID: FyreNode] = [:]
+
+    @ObservationIgnored
+    private var paintOrderDirty: Bool = false
 
     public init(geometry: GeometrySnapshot? = nil) {
         self.geometry = geometry
@@ -46,13 +53,57 @@ public final class FyreNodeStore {
         nodesByID[id]
     }
 
+    /// Resolves a live `<NavigationStack>` node from the indexed list without full-tree DFS.
+    ///
+    /// - When `preferredID` is non-empty (after trimming whitespace), returns the first
+    ///   `<NavigationStack>` whose trimmed explicit `id` matches `preferredID`, falling back
+    ///   only to an anonymous `<NavigationStack>` (never one declaring a different `id`).
+    /// - When `preferredID` is `nil` or empty, returns the first `<NavigationStack>` in document order.
+    public func navigationStackNode(id preferredID: String? = nil) -> FyreNode? {
+        let stacks = navigationStackNodes
+        guard !stacks.isEmpty else { return nil }
+        let normalizedPreferred = preferredID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let preferred = normalizedPreferred, !preferred.isEmpty {
+            if let exactMatch = stacks.first(where: {
+                $0.explicitID?.trimmingCharacters(in: .whitespacesAndNewlines) == preferred
+            }) {
+                return exactMatch
+            }
+            return stacks.first(where: {
+                let trimmed = $0.explicitID?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed == nil || trimmed?.isEmpty == true
+            })
+        }
+        return stacks.first
+    }
+
+    /// Computes the next expected non-zero commit sequence (wrapping `UInt64.max -> 1`).
+    static func nextSequence(after seq: UInt64) -> UInt64 {
+        seq == UInt64.max ? 1 : seq &+ 1
+    }
+
+    /// Returns whether `received` is a valid, strictly newer sequence than `last` on the
+    /// non-zero modular ring `1...UInt64.max` (rejecting `0`).
+    static func isFreshResetSequence(_ received: UInt64, after last: UInt64) -> Bool {
+        guard received != 0 else { return false }
+        guard last != 0 else { return true }
+        guard received != last else { return false }
+        let forwardDistance: UInt64
+        if received > last {
+            forwardDistance = received - last
+        } else {
+            forwardDistance = (UInt64.max - last) &+ received
+        }
+        return forwardDistance < (UInt64.max / 2)
+    }
+
     /// Applies all operations in `commit` atomically on the main actor.
     ///
-    /// Enforces monotonic sequence continuity (`commit.sequence == lastSequence + 1`),
-    /// unless the first operation in `commit.ops` is `.resetDocument` with a newer sequence
-    /// (`lastSequence == 0 || commit.sequence > lastSequence`), which resets the document
-    /// and adopts `commit.sequence`. On a sequence gap or stale reset, no state is
-    /// mutated and `.sequenceGap(expected:received:)` is returned.
+    /// Enforces monotonic non-zero sequence continuity (`commit.sequence == nextSequence(after: lastSequence)`,
+    /// wrapping `UInt64.max -> 1`), unless the first operation in `commit.ops` is `.resetDocument`
+    /// with a wrap-aware newer non-zero sequence, which resets the document and adopts `commit.sequence`.
+    /// On `sequence == 0`, a sequence gap, or a stale reset, no state is mutated and
+    /// `.sequenceGap(expected:received:)` is returned.
     @discardableResult
     public func apply(_ commit: RenderCommit) -> ApplyResult {
         let startsWithReset: Bool
@@ -62,9 +113,16 @@ public final class FyreNodeStore {
             startsWithReset = false
         }
 
-        let expectedSequence = lastSequence &+ 1
+        let expectedSequence = Self.nextSequence(after: lastSequence)
+        guard commit.sequence != 0 else {
+            Self.logger.warning(
+                "RenderCommit with reserved sequence 0 rejected: expected \(expectedSequence)"
+            )
+            return .sequenceGap(expected: expectedSequence, received: 0)
+        }
+
         if startsWithReset {
-            if lastSequence > 0 && commit.sequence <= lastSequence {
+            if !Self.isFreshResetSequence(commit.sequence, after: lastSequence) {
                 Self.logger.warning(
                     "Stale resetDocument RenderCommit rejected: lastSequence \(self.lastSequence), received \(commit.sequence)"
                 )
@@ -77,8 +135,23 @@ public final class FyreNodeStore {
             return .sequenceGap(expected: expectedSequence, received: commit.sequence)
         }
 
-        for op in commit.ops {
-            applyOp(op)
+        var index = 0
+        let count = commit.ops.count
+        while index < count {
+            if case .removeNode = commit.ops[index],
+               index + 1 < count,
+               case .removeNode = commit.ops[index + 1]
+            {
+                var batchIDs: [FyreNodeID] = []
+                while index < count, case .removeNode(let nodeID) = commit.ops[index] {
+                    batchIDs.append(nodeID)
+                    index += 1
+                }
+                detachAndEvictBatch(batchIDs)
+            } else {
+                applyOp(commit.ops[index])
+                index += 1
+            }
         }
 
         lastSequence = commit.sequence
@@ -89,6 +162,10 @@ public final class FyreNodeStore {
     public func reset() {
         root?.unlinkSubtreeIteratively()
         nodesByID.removeAll(keepingCapacity: false)
+        if !navigationStackNodes.isEmpty {
+            navigationStackNodes.removeAll(keepingCapacity: false)
+        }
+        paintOrderDirty = false
         syncNodeCount()
         geometry?.reset()
         if root != nil {
@@ -100,6 +177,61 @@ public final class FyreNodeStore {
         if lastSequence != 0 {
             lastSequence = 0
         }
+    }
+
+    /// Applies a local two-way binding mutation on `nodeID`, synchronizing any associated
+    /// `controlState` without bumping `serverControlSyncRevision`.
+    func applyLocalBindingMutation(
+        nodeID: FyreNodeID,
+        attributeName: String,
+        value: String?
+    ) {
+        guard let node = nodesByID[nodeID] else { return }
+        if let value {
+            _ = node.setAttribute(attributeName, value: value)
+            syncControlStateIfNeeded(
+                for: node,
+                mutatedAttribute: attributeName,
+                isRemoval: false,
+                isServerAuthoritative: false
+            )
+        } else {
+            _ = node.removeAttribute(attributeName)
+            syncControlStateIfNeeded(
+                for: node,
+                mutatedAttribute: attributeName,
+                isRemoval: true,
+                isServerAuthoritative: false
+            )
+        }
+    }
+
+    /// Recomputes iterative pre-order DFS `treePaintOrder` across the live document tree
+    /// whenever structure changed, returning rendered nodes whose paint order shifted.
+    @discardableResult
+    func recomputePaintOrderIfNeeded() -> [FyreNode] {
+        guard paintOrderDirty else { return [] }
+        paintOrderDirty = false
+        guard let root else { return [] }
+
+        var shiftedRenderedNodes: [FyreNode] = []
+        var stack: [FyreNode] = [root]
+        var order = 0
+        while let current = stack.popLast() {
+            if current.treePaintOrder != order {
+                current.treePaintOrder = order
+                if current.lastReportedIsRendered {
+                    shiftedRenderedNodes.append(current)
+                }
+            }
+            order &+= 1
+            if !current.rawChildren.isEmpty {
+                for child in current.rawChildren.reversed() {
+                    stack.append(child)
+                }
+            }
+        }
+        return shiftedRenderedNodes
     }
 
     /// Reclaims excess hash-table buffer capacity after large tree shrinks or memory pressure.
@@ -124,16 +256,38 @@ public final class FyreNodeStore {
     private func applyOp(_ op: RenderOp) {
         switch op {
         case .resetDocument(let rootSubtree):
+            // Validate ID uniqueness inside incoming root before tearing down current live state.
+            var incomingIDs: Set<FyreNodeID> = []
+            var validationStack: [FyreSubtreeNode] = [rootSubtree]
+            while let current = validationStack.popLast() {
+                guard incomingIDs.insert(current.id).inserted else {
+                    Self.logger.warning(
+                        "resetDocument ignored: duplicate node ID \(current.id) inside incoming document rooted at \(rootSubtree.id)"
+                    )
+                    return
+                }
+                let children = current.children
+                if !children.isEmpty {
+                    validationStack.append(contentsOf: children)
+                }
+            }
+
             root?.unlinkSubtreeIteratively()
             nodesByID.removeAll(keepingCapacity: true)
+            if !navigationStackNodes.isEmpty {
+                navigationStackNodes.removeAll(keepingCapacity: true)
+            }
             geometry?.reset()
             if focusedNodeID != nil {
                 focusedNodeID = nil
             }
 
             let newRoot = FyreNode(subtree: rootSubtree)
-            registerSubtree(newRoot)
+            let resetSyncRev = FyreNode.allocateServerControlSyncRevision()
+            registerSubtree(newRoot, serverSyncRevision: resetSyncRev)
             root = newRoot
+            paintOrderDirty = true
+            shrinkIfNeeded()
 
         case .insertSubtree(let parentID, let previousSiblingID, let subtree):
             guard let parent = nodesByID[parentID] else {
@@ -151,7 +305,10 @@ public final class FyreNodeStore {
                     )
                     return
                 }
-                walkStack.append(contentsOf: current.children)
+                let children = current.children
+                if !children.isEmpty {
+                    walkStack.append(contentsOf: children)
+                }
             }
 
             // Reject self or ancestor re-insertion by walking parent pointers upward to root.
@@ -169,11 +326,14 @@ public final class FyreNodeStore {
             // Capture target insertion anchor before evicting any colliding live nodes.
             let insertPosition: InsertPosition
             if let previousSiblingID {
-                if let siblingIndex = parent.children.firstIndex(where: { $0.id == previousSiblingID }) {
+                let rawKids = parent.rawChildren
+                if let last = rawKids.last, last.id == previousSiblingID, !subtreeIDs.contains(last.id) {
+                    insertPosition = .append
+                } else if let siblingIndex = rawKids.lastIndex(where: { $0.id == previousSiblingID }) {
                     var survivingAnchor: FyreNodeID?
                     var index = siblingIndex
                     while index >= 0 {
-                        let candidate = parent.children[index]
+                        let candidate = rawKids[index]
                         if !subtreeIDs.contains(candidate.id) {
                             survivingAnchor = candidate.id
                             break
@@ -197,10 +357,14 @@ public final class FyreNodeStore {
             }
 
             // Evict any existing live nodes colliding with ANY ID in `subtree` (root or descendants).
-            for collidingID in subtreeIDs {
-                if let existing = nodesByID[collidingID] {
-                    detachAndEvictSubtree(existing)
-                }
+            var collidingNodes: [FyreNodeID] = []
+            for collidingID in subtreeIDs where nodesByID[collidingID] != nil {
+                collidingNodes.append(collidingID)
+            }
+            if collidingNodes.count == 1, let existing = nodesByID[collidingNodes[0]] {
+                detachAndEvictSubtree(existing)
+            } else if collidingNodes.count > 1 {
+                detachAndEvictBatch(collidingNodes)
             }
 
             // Re-verify parent identity after eviction before attaching.
@@ -209,14 +373,18 @@ public final class FyreNodeStore {
                 return
             }
 
+            let hadNavigationStacks = !navigationStackNodes.isEmpty
+            let previousStackCount = navigationStackNodes.count
             let newNode = FyreNode(subtree: subtree, parent: parent)
-            registerSubtree(newNode)
+            registerSubtree(newNode, serverSyncRevision: nil)
 
             switch insertPosition {
             case .prepend:
                 parent.children.insert(newNode, at: 0)
             case .afterSibling(let anchorID):
-                if let siblingIndex = parent.children.firstIndex(where: { $0.id == anchorID }) {
+                if parent.rawChildren.last?.id == anchorID {
+                    parent.children.append(newNode)
+                } else if let siblingIndex = parent.rawChildren.lastIndex(where: { $0.id == anchorID }) {
                     parent.children.insert(newNode, at: siblingIndex + 1)
                 } else {
                     parent.children.append(newNode)
@@ -225,6 +393,12 @@ public final class FyreNodeStore {
                 parent.children.append(newNode)
             }
             newNode.parent = parent
+            paintOrderDirty = true
+
+            if hadNavigationStacks && navigationStackNodes.count > previousStackCount {
+                _ = recomputePaintOrderIfNeeded()
+                navigationStackNodes.sort { $0.treePaintOrder < $1.treePaintOrder }
+            }
 
         case .removeNode(let nodeID):
             guard let node = nodesByID[nodeID] else {
@@ -237,17 +411,27 @@ public final class FyreNodeStore {
                 Self.logger.debug("setAttribute ignored: missing node \(nodeID)")
                 return
             }
-            if node.setAttribute(name, value: value) {
-                syncControlStateIfNeeded(for: node, mutatedAttribute: name, isRemoval: false)
-            }
+            _ = node.setAttribute(name, value: value)
+            syncControlStateIfNeeded(
+                for: node,
+                mutatedAttribute: name,
+                isRemoval: false,
+                isServerAuthoritative: true
+            )
 
         case .removeAttribute(let nodeID, let name):
             guard let node = nodesByID[nodeID] else {
                 Self.logger.debug("removeAttribute ignored: missing node \(nodeID)")
                 return
             }
-            if node.removeAttribute(name) {
-                syncControlStateIfNeeded(for: node, mutatedAttribute: name, isRemoval: true)
+            let removed = node.removeAttribute(name)
+            if removed || Self.isControlStateAttribute(name, for: node.controlState) {
+                syncControlStateIfNeeded(
+                    for: node,
+                    mutatedAttribute: name,
+                    isRemoval: true,
+                    isServerAuthoritative: true
+                )
             }
 
         case .setText(let nodeID, let value):
@@ -264,9 +448,11 @@ public final class FyreNodeStore {
                 Self.logger.debug("setControlState ignored: missing node \(nodeID)")
                 return
             }
-            if node.controlState != state {
-                node.controlState = state
+            let sanitized = Self.sanitizedControlState(state)
+            if node.controlState != sanitized {
+                node.controlState = sanitized
             }
+            node.bumpServerControlSyncRevision()
 
         case .setFocus(let nodeID):
             if let targetID = nodeID {
@@ -294,10 +480,88 @@ public final class FyreNodeStore {
 
     // MARK: - Control-Attribute Synchronization
 
+    private static func isControlStateAttribute(_ name: String, for state: FyreControlState) -> Bool {
+        switch state {
+        case .none:
+            return false
+        case .text:
+            return name == "value" || name == "text"
+        case .checked:
+            return name == "isOn" || name == "checked" || name == "isExpanded"
+        case .numeric:
+            return name == "value" || name == "min" || name == "lowerBound"
+                || name == "max" || name == "upperBound" || name == "step"
+        case .selection:
+            return name == "selection" || name == "value" || name == "values"
+        case .date:
+            return name == "selection" || name == "value" || name == "date"
+        case .multiDate:
+            return name == "selection" || name == "value" || name == "values" || name == "dates"
+        case .color:
+            return name == "selection" || name == "value" || name == "color"
+        }
+    }
+
+    private static func sanitizedControlState(_ state: FyreControlState) -> FyreControlState {
+        switch state {
+        case .text(let value, let selectionStart, let selectionEnd):
+            let bounds = sanitizedSelectionBounds(
+                start: selectionStart,
+                end: selectionEnd,
+                textLength: value.count
+            )
+            return .text(value: value, selectionStart: bounds.start, selectionEnd: bounds.end)
+
+        case .numeric(let value, let minVal, let maxVal, let stepVal):
+            let safeValue = value.isFinite ? value : 0
+            let safeStep = stepVal.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+            let bounds = sanitizedNumericBounds(min: minVal, max: maxVal)
+            return .numeric(value: safeValue, min: bounds.min, max: bounds.max, step: safeStep)
+
+        default:
+            return state
+        }
+    }
+
+    private static func sanitizedSelectionBounds(
+        start: Int?,
+        end: Int?,
+        textLength: Int
+    ) -> (start: Int?, end: Int?) {
+        if let start, !(0...textLength).contains(start) {
+            return (nil, nil)
+        }
+        if let end, !(0...textLength).contains(end) {
+            return (nil, nil)
+        }
+        if let start, let end, start > end {
+            return (nil, nil)
+        }
+        return (start, end)
+    }
+
+    private static func sanitizedNumericBounds(
+        min minVal: Double?,
+        max maxVal: Double?
+    ) -> (min: Double?, max: Double?) {
+        let safeMin = minVal.flatMap { $0.isFinite ? $0 : nil }
+        let safeMax = maxVal.flatMap { $0.isFinite ? $0 : nil }
+        if let lo = safeMin, let hi = safeMax {
+            let orderedLo = min(lo, hi)
+            let orderedHi = max(lo, hi)
+            guard (orderedHi - orderedLo).isFinite else {
+                return (nil, nil)
+            }
+            return (orderedLo, orderedHi)
+        }
+        return (safeMin, safeMax)
+    }
+
     private func syncControlStateIfNeeded(
         for node: FyreNode,
         mutatedAttribute name: String,
-        isRemoval: Bool
+        isRemoval: Bool,
+        isServerAuthoritative: Bool
     ) {
         switch node.controlState {
         case .none:
@@ -311,15 +575,21 @@ public final class FyreNodeStore {
             } else {
                 nextText = node.attributeValue(for: "value") ?? node.attributeValue(for: "text") ?? ""
             }
-            let clampedStart = selectionStart.flatMap { $0 <= nextText.count ? $0 : nil }
-            let clampedEnd = selectionEnd.flatMap { $0 <= nextText.count ? $0 : nil }
+            let bounds = Self.sanitizedSelectionBounds(
+                start: selectionStart,
+                end: selectionEnd,
+                textLength: nextText.count
+            )
             let updated: FyreControlState = .text(
                 value: nextText,
-                selectionStart: clampedStart,
-                selectionEnd: clampedEnd
+                selectionStart: bounds.start,
+                selectionEnd: bounds.end
             )
             if node.controlState != updated {
                 node.controlState = updated
+            }
+            if isServerAuthoritative {
+                node.bumpServerControlSyncRevision()
             }
 
         case .checked:
@@ -335,6 +605,9 @@ public final class FyreNodeStore {
             let updated: FyreControlState = .checked(nextChecked)
             if node.controlState != updated {
                 node.controlState = updated
+            }
+            if isServerAuthoritative {
+                node.bumpServerControlSyncRevision()
             }
 
         case .numeric(let curValue, let curMin, let curMax, let curStep):
@@ -357,39 +630,51 @@ public final class FyreNodeStore {
                 if node.controlState != updated {
                     node.controlState = updated
                 }
+                if isServerAuthoritative {
+                    node.bumpServerControlSyncRevision()
+                }
 
             case "min", "lowerBound":
                 let raw = (!isRemoval ? node.attributeValue(for: name) : nil)
                     ?? node.attributeValue(for: "lowerBound")
                     ?? node.attributeValue(for: "min")
-                let nextMin = Self.parseFiniteDouble(raw)
+                let parsedMin = Self.parseFiniteDouble(raw)
+                let bounds = Self.sanitizedNumericBounds(min: parsedMin, max: curMax)
                 let updated: FyreControlState = .numeric(
                     value: curValue,
-                    min: nextMin,
-                    max: curMax,
+                    min: bounds.min,
+                    max: bounds.max,
                     step: curStep
                 )
                 if node.controlState != updated {
                     node.controlState = updated
+                }
+                if isServerAuthoritative {
+                    node.bumpServerControlSyncRevision()
                 }
 
             case "max", "upperBound":
                 let raw = (!isRemoval ? node.attributeValue(for: name) : nil)
                     ?? node.attributeValue(for: "upperBound")
                     ?? node.attributeValue(for: "max")
-                let nextMax = Self.parseFiniteDouble(raw)
+                let parsedMax = Self.parseFiniteDouble(raw)
+                let bounds = Self.sanitizedNumericBounds(min: curMin, max: parsedMax)
                 let updated: FyreControlState = .numeric(
                     value: curValue,
-                    min: curMin,
-                    max: nextMax,
+                    min: bounds.min,
+                    max: bounds.max,
                     step: curStep
                 )
                 if node.controlState != updated {
                     node.controlState = updated
                 }
+                if isServerAuthoritative {
+                    node.bumpServerControlSyncRevision()
+                }
 
             case "step":
-                let nextStep = Self.parseFiniteDouble(node.attributeValue(for: "step"))
+                let parsedStep = Self.parseFiniteDouble(node.attributeValue(for: "step"))
+                let nextStep = parsedStep.flatMap { $0 > 0 ? $0 : nil }
                 let updated: FyreControlState = .numeric(
                     value: curValue,
                     min: curMin,
@@ -398,6 +683,9 @@ public final class FyreNodeStore {
                 )
                 if node.controlState != updated {
                     node.controlState = updated
+                }
+                if isServerAuthoritative {
+                    node.bumpServerControlSyncRevision()
                 }
 
             default:
@@ -430,6 +718,9 @@ public final class FyreNodeStore {
             if node.controlState != updated {
                 node.controlState = updated
             }
+            if isServerAuthoritative {
+                node.bumpServerControlSyncRevision()
+            }
 
         case .date:
             guard name == "selection" || name == "value" || name == "date" else { return }
@@ -441,6 +732,9 @@ public final class FyreNodeStore {
             let updated: FyreControlState = .date(iso8601: nextISO)
             if node.controlState != updated {
                 node.controlState = updated
+            }
+            if isServerAuthoritative {
+                node.bumpServerControlSyncRevision()
             }
 
         case .multiDate:
@@ -456,6 +750,9 @@ public final class FyreNodeStore {
             if node.controlState != updated {
                 node.controlState = updated
             }
+            if isServerAuthoritative {
+                node.bumpServerControlSyncRevision()
+            }
 
         case .color:
             guard name == "selection" || name == "value" || name == "color" else { return }
@@ -467,6 +764,9 @@ public final class FyreNodeStore {
             let updated: FyreControlState = .color(cssValue: nextCSS)
             if node.controlState != updated {
                 node.controlState = updated
+            }
+            if isServerAuthoritative {
+                node.bumpServerControlSyncRevision()
             }
         }
     }
@@ -505,55 +805,149 @@ public final class FyreNodeStore {
 
     // MARK: - Iterative Subtree Registration & Eviction
 
-    private func registerSubtree(_ rootNode: FyreNode) {
+    private func registerSubtree(_ rootNode: FyreNode, serverSyncRevision: UInt64?) {
+        var discoveredStacks: [FyreNode] = []
         var stack: [FyreNode] = [rootNode]
         while let current = stack.popLast() {
             nodesByID[current.id] = current
-            for child in current.children {
-                child.parent = current
-                stack.append(child)
+            if let serverSyncRevision {
+                current.serverControlSyncRevision = serverSyncRevision
             }
+            if current.kind == .element && current.tagName == "NavigationStack" {
+                discoveredStacks.append(current)
+            }
+            if !current.rawChildren.isEmpty {
+                for child in current.rawChildren.reversed() {
+                    child.parent = current
+                    stack.append(child)
+                }
+            }
+        }
+        if !discoveredStacks.isEmpty {
+            navigationStackNodes.append(contentsOf: discoveredStacks)
         }
         syncNodeCount()
     }
 
     private func detachAndEvictSubtree(_ node: FyreNode) {
         if let parent = node.parent {
-            parent.children.removeAll { $0 === node }
+            if parent.rawChildren.last === node {
+                parent.children.removeLast()
+            } else if let idx = parent.rawChildren.lastIndex(where: { $0 === node }) {
+                parent.children.remove(at: idx)
+            }
             node.parent = nil
         } else if root === node {
             root = nil
         }
 
         var removedIDs: [FyreNodeID] = []
-        collectAndRemoveSubtree(node, removedIDs: &removedIDs)
+        var removedStacks: Set<ObjectIdentifier> = []
+        var clearFocus = false
+        collectAndRemoveSubtree(
+            node,
+            removedIDs: &removedIDs,
+            removedStacks: &removedStacks,
+            clearFocus: &clearFocus
+        )
 
+        if !removedStacks.isEmpty {
+            navigationStackNodes.removeAll { removedStacks.contains(ObjectIdentifier($0)) }
+        }
+        if clearFocus {
+            focusedNodeID = nil
+        }
         if !removedIDs.isEmpty {
             geometry?.removeNodes(removedIDs)
-            if let focused = focusedNodeID {
-                let removedSet = Set(removedIDs)
-                if removedSet.contains(focused) {
-                    focusedNodeID = nil
-                }
-            }
-        }
-    }
-
-    private func collectAndRemoveSubtree(_ rootNode: FyreNode, removedIDs: inout [FyreNodeID]) {
-        var stack: [FyreNode] = [rootNode]
-        while let current = stack.popLast() {
-            removedIDs.append(current.id)
-            if nodesByID[current.id] === current {
-                nodesByID.removeValue(forKey: current.id)
-            }
-            current.parent = nil
-            if !current.children.isEmpty {
-                let childrenCopy = current.children
-                current.children.removeAll(keepingCapacity: false)
-                stack.append(contentsOf: childrenCopy)
-            }
+            paintOrderDirty = true
         }
         syncNodeCount()
+    }
+
+    private func detachAndEvictBatch(_ nodeIDs: [FyreNodeID]) {
+        var targets: [FyreNode] = []
+        targets.reserveCapacity(nodeIDs.count)
+        var seenTargetIDs: Set<FyreNodeID> = []
+        seenTargetIDs.reserveCapacity(nodeIDs.count)
+        for id in nodeIDs {
+            if let live = nodesByID[id], seenTargetIDs.insert(id).inserted {
+                targets.append(live)
+            }
+        }
+        guard !targets.isEmpty else { return }
+
+        // Group parent detachments so each parent removes all targeted children in one O(N) pass.
+        var childrenByParent: [ObjectIdentifier: (parent: FyreNode, childPtrs: Set<ObjectIdentifier>)] = [:]
+        for target in targets {
+            if let parent = target.parent {
+                let parentKey = ObjectIdentifier(parent)
+                if var bucket = childrenByParent[parentKey] {
+                    bucket.childPtrs.insert(ObjectIdentifier(target))
+                    childrenByParent[parentKey] = bucket
+                } else {
+                    childrenByParent[parentKey] = (parent: parent, childPtrs: [ObjectIdentifier(target)])
+                }
+                target.parent = nil
+            } else if root === target {
+                root = nil
+            }
+        }
+
+        for (_, bucket) in childrenByParent {
+            // Skip mutating parents that are themselves being evicted in this batch.
+            guard !seenTargetIDs.contains(bucket.parent.id) else { continue }
+            bucket.parent.children.removeAll { bucket.childPtrs.contains(ObjectIdentifier($0)) }
+        }
+
+        var removedIDs: [FyreNodeID] = []
+        var removedStacks: Set<ObjectIdentifier> = []
+        var clearFocus = false
+        for target in targets {
+            guard nodesByID[target.id] === target else { continue }
+            collectAndRemoveSubtree(
+                target,
+                removedIDs: &removedIDs,
+                removedStacks: &removedStacks,
+                clearFocus: &clearFocus
+            )
+        }
+
+        if !removedStacks.isEmpty {
+            navigationStackNodes.removeAll { removedStacks.contains(ObjectIdentifier($0)) }
+        }
+        if clearFocus {
+            focusedNodeID = nil
+        }
+        if !removedIDs.isEmpty {
+            geometry?.removeNodes(removedIDs)
+            paintOrderDirty = true
+        }
+        syncNodeCount()
+    }
+
+    private func collectAndRemoveSubtree(
+        _ rootNode: FyreNode,
+        removedIDs: inout [FyreNodeID],
+        removedStacks: inout Set<ObjectIdentifier>,
+        clearFocus: inout Bool
+    ) {
+        let trackedFocus = focusedNodeID
+        var stack: [FyreNode] = [rootNode]
+        while let current = stack.popLast() {
+            guard nodesByID[current.id] === current else { continue }
+            nodesByID.removeValue(forKey: current.id)
+            removedIDs.append(current.id)
+            if trackedFocus == current.id {
+                clearFocus = true
+            }
+            if current.kind == .element && current.tagName == "NavigationStack" {
+                removedStacks.insert(ObjectIdentifier(current))
+            }
+            let detachedChildren = current.drainRawChildrenForEviction()
+            if !detachedChildren.isEmpty {
+                stack.append(contentsOf: detachedChildren)
+            }
+        }
     }
 
     private func syncNodeCount() {

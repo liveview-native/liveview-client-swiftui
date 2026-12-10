@@ -25,24 +25,33 @@ extension PrefersDefaultFocusModifier: RuntimeViewModifier {
     public static var baseName: String { "prefersDefaultFocus" }
 
     public init(syntax: ModifierCall) throws {
-        let prefersDefault = syntax.arguments.first
-            .flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: ["in"],
+            maxUnlabeled: 1,
+            modifier: "PrefersDefaultFocusModifier"
+        )
+        let prefersDefault: Bool = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "prefersDefault",
+            default: true,
+            modifier: "PrefersDefaultFocusModifier"
+        )
 
         // Parse the scope identifier from the "in:" parameter
-        if let inArg = syntax.argument(named: "in") {
-            // Try identifier: prefersDefaultFocus(in: loginForm)
-            if let scopeId = inArg.expression.identifierName {
-                self = .prefersDefaultFocus(prefersDefault, in: scopeId)
-                return
-            }
-            // Try string: prefersDefaultFocus(in: "loginForm")
-            if let scopeId = String(syntax: inArg.expression) {
-                self = .prefersDefaultFocus(prefersDefault, in: scopeId)
-                return
-            }
+        guard let inArg = syntax.argument(named: "in") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "PrefersDefaultFocusModifier", argument: "in")
+        }
+        if let scopeId = inArg.expression.identifierName ?? String(syntax: inArg.expression),
+           !scopeId.isEmpty {
+            self = .prefersDefaultFocus(prefersDefault, in: scopeId)
+            return
         }
 
-        throw ModifierParseError.missingRequiredArgument(modifier: "PrefersDefaultFocusModifier", argument: "in")
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "PrefersDefaultFocusModifier",
+            argument: "in",
+            reason: "expected a scope identifier or non-empty string literal"
+        )
     }
 
     @ViewBuilder

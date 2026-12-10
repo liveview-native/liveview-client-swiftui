@@ -15,8 +15,20 @@ extension TruncationModeModifier: RuntimeViewModifier {
     public static var baseName: String { "truncationMode" }
 
     public init(syntax: ModifierCall) throws {
-        guard let mode = syntax.arguments.first.flatMap({ Text.TruncationMode(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TruncationModeModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TruncationModeModifier", argument: "mode")
+        }
+        guard let mode = Text.TruncationMode(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TruncationModeModifier",
+                argument: "mode",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as Text.TruncationMode"
+            )
         }
         self = .truncationMode(mode)
     }

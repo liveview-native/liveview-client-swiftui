@@ -9,17 +9,25 @@ extension TransformEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "transformEffect" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGAffineTransform(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "TransformEffectModifier", argument: "transform")
-            }
-            self = .transformEffect(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TransformEffectModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "TransformEffectModifier", argument: "transform")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "TransformEffectModifier", errors: errors)
+        guard let value0 = CoreFoundation.CGAffineTransform(syntax: arg.expression),
+              value0.a.isFinite, value0.b.isFinite,
+              value0.c.isFinite, value0.d.isFinite,
+              value0.tx.isFinite, value0.ty.isFinite else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TransformEffectModifier",
+                argument: "transform",
+                reason: "expected a finite CGAffineTransform"
+            )
+        }
+        self = .transformEffect(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

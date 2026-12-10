@@ -348,4 +348,91 @@ struct GeometrySnapshotTests {
             }
         }
     }
+
+    @Test("updateViewport rejects <= 0 scaleFactor/refreshRateHz and clamps negative extents; updateScroll clamps negative extents while keeping negative offsets (P1-22)")
+    func viewportAndScrollBoundsValidation() {
+        let snapshot = GeometrySnapshot()
+        let baselineVP = FyreViewportMetrics(width: 400, height: 800, scaleFactor: 2, refreshRateHz: 60)
+        snapshot.updateViewport(baselineVP)
+        #expect(snapshot.viewport() == baselineVP)
+
+        // Zero or negative scaleFactor / refreshRateHz must be rejected without clobbering prior valid viewport.
+        snapshot.updateViewport(FyreViewportMetrics(width: 500, height: 900, scaleFactor: 0, refreshRateHz: 60))
+        snapshot.updateViewport(FyreViewportMetrics(width: 500, height: 900, scaleFactor: -2, refreshRateHz: 60))
+        snapshot.updateViewport(FyreViewportMetrics(width: 500, height: 900, scaleFactor: 2, refreshRateHz: 0))
+        snapshot.updateViewport(FyreViewportMetrics(width: 500, height: 900, scaleFactor: 2, refreshRateHz: -120))
+        #expect(snapshot.viewport() == baselineVP)
+
+        // Negative width/height are clamped to 0 while valid scaleFactor/refreshRateHz are accepted.
+        snapshot.updateViewport(FyreViewportMetrics(width: -120, height: -45.5, scaleFactor: 3, refreshRateHz: 120))
+        #expect(snapshot.viewport() == FyreViewportMetrics(width: 0, height: 0, scaleFactor: 3, refreshRateHz: 120))
+
+        // Scroll metrics clamp negative content/viewport extents to 0 while preserving negative bounce offsets.
+        snapshot.updateScroll(
+            10,
+            metrics: FyreScrollMetrics(
+                offsetX: -18.5,
+                offsetY: -42.0,
+                contentWidth: -200,
+                contentHeight: -800,
+                viewportWidth: -100,
+                viewportHeight: -300
+            )
+        )
+        #expect(
+            snapshot.scrollPosition(for: 10) == FyreScrollMetrics(
+                offsetX: -18.5,
+                offsetY: -42.0,
+                contentWidth: 0,
+                contentHeight: 0,
+                viewportWidth: 0,
+                viewportHeight: 0
+            )
+        )
+    }
+
+    @Test("hitTest maintains exact zOrder and updateOrder tie-breaking across extremes, visibility flips, and storage compaction (P3-8)")
+    func hitTestZOrderTieBreakingAndCompactionIntegrity() {
+        let snapshot = GeometrySnapshot()
+        let box = FyreRect(x: 0, y: 0, width: 100, height: 100)
+
+        // Extreme zOrder bounds (Int.min, negative, 0, positive, Int.max).
+        snapshot.updateNode(1, frame: box, isRendered: true, zOrder: Int.max)
+        snapshot.updateNode(2, frame: box, isRendered: true, zOrder: Int.min)
+        snapshot.updateNode(3, frame: box, isRendered: true, zOrder: 10)
+        #expect(snapshot.hitTest(x: 50, y: 50) == 1)
+
+        // Hiding Int.max node reveals next highest zOrder (10).
+        snapshot.updateNode(1, frame: box, isRendered: false, zOrder: Int.max)
+        #expect(snapshot.hitTest(x: 50, y: 50) == 3)
+
+        // Re-showing Int.max node restores it as topmost hit target.
+        snapshot.updateNode(1, frame: box, isRendered: true, zOrder: Int.max)
+        #expect(snapshot.hitTest(x: 50, y: 50) == 1)
+        snapshot.removeNode(1)
+        #expect(snapshot.hitTest(x: 50, y: 50) == 3)
+
+        // Batch update + bulk insert + bulk removal triggering hitTargets & dictionary compaction.
+        snapshot.reset()
+        for id: FyreNodeID in 1...200 {
+            snapshot.updateNode(
+                id,
+                frame: FyreRect(x: 0, y: 0, width: 100, height: 100),
+                isRendered: true,
+                zOrder: Int(id % 5)
+            )
+        }
+        // Keep only IDs 196...200 (zOrders 1, 2, 3, 4, 0 respectively); remove 1...195 to trigger compaction.
+        snapshot.removeNodes(Array(FyreNodeID(1)...FyreNodeID(195)))
+        #expect(snapshot.trackedNodeCount == 5)
+        // Highest remaining zOrder is node 199 (zOrder 4).
+        #expect(snapshot.hitTest(x: 25, y: 25) == 199)
+
+        // Tie-break at zOrder 4 via batch updateNodes: node 196 updated after 199 at zOrder 4 wins.
+        snapshot.updateNodes([
+            (nodeID: 199, frame: box, isRendered: true, zOrder: 4, renderedText: nil),
+            (nodeID: 196, frame: box, isRendered: true, zOrder: 4, renderedText: nil),
+        ])
+        #expect(snapshot.hitTest(x: 25, y: 25) == 196)
+    }
 }

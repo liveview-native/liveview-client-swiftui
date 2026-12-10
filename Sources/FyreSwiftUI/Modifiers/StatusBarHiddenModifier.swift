@@ -16,7 +16,17 @@ extension StatusBarHiddenModifier: RuntimeViewModifier {
     public static var baseName: String { "statusBarHidden" }
 
     public init(syntax: ModifierCall) throws {
-        let hidden = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "StatusBarHiddenModifier"
+        )
+        let hidden: Bool = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "hidden",
+            default: true,
+            modifier: "StatusBarHiddenModifier"
+        )
         self = .statusBarHidden(hidden)
     }
 

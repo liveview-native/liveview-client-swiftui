@@ -16,8 +16,9 @@ extension IgnoresSafeAreaModifier: RuntimeViewModifier {
     public static var baseName: String { "ignoresSafeArea" }
 
     public init(syntax: ModifierCall) throws {
-        let regions = syntax.arguments.first.flatMap({ SafeAreaRegions(syntax: $0.expression) }) ?? .all
-        let edges = syntax.argument(named: "edges").flatMap({ Edge.Set(syntax: $0.expression) }) ?? .all
+        try syntax.validateArguments(allowedLabels: ["edges"], maxUnlabeled: 1, modifier: "IgnoresSafeAreaModifier")
+        let regions: SafeAreaRegions = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "regions", default: .all, modifier: "IgnoresSafeAreaModifier")
+        let edges: Edge.Set = try syntax.parseDefaultArgument(named: "edges", default: .all, modifier: "IgnoresSafeAreaModifier")
         self = .ignoresSafeArea(regions, edges: edges)
     }
 

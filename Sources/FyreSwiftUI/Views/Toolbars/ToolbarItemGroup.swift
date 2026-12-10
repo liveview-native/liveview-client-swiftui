@@ -17,15 +17,16 @@ struct ToolbarItemGroup: ToolbarContent {
         if node.hasTemplate("label") {
             SwiftUI.ToolbarItemGroup(placement: placement) {
                 node.childrenViews(in: "content", default: true)
-                    .environment(\.fyreStackAxis, nil)
+                    .modifier(FyreUnwrappedElementModifier(node: node))
             } label: {
                 node.childrenViews(in: "label")
                     .environment(\.fyreStackAxis, nil)
+                    .disabled(node.isDisabled)
             }
         } else {
             SwiftUI.ToolbarItemGroup(placement: placement) {
                 node.childrenViews(in: "content", default: true)
-                    .environment(\.fyreStackAxis, nil)
+                    .modifier(FyreUnwrappedElementModifier(node: node))
             }
         }
     }

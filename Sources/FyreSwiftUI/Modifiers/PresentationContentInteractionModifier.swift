@@ -9,6 +9,7 @@ extension PresentationContentInteractionModifier: RuntimeViewModifier {
     public static var baseName: String { "presentationContentInteraction" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "PresentationContentInteractionModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.PresentationContentInteraction(syntax: $0.expression) }) else {

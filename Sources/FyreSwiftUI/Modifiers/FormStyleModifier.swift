@@ -12,6 +12,7 @@ extension FormStyleModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FormStyleModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyFormStyle(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "FormStyleModifier", argument: "style")
             }

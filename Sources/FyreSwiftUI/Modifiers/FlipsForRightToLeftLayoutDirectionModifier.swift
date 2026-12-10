@@ -15,7 +15,8 @@ extension FlipsForRightToLeftLayoutDirectionModifier: RuntimeViewModifier {
     public static var baseName: String { "flipsForRightToLeftLayoutDirection" }
 
     public init(syntax: ModifierCall) throws {
-        guard let enabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FlipsForRightToLeftLayoutDirectionModifier")
+        guard let enabled = syntax.unlabeledArgument(at: 0).flatMap({ Bool(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FlipsForRightToLeftLayoutDirectionModifier", argument: "enabled")
         }
         self = .flipsForRightToLeftLayoutDirection(enabled)

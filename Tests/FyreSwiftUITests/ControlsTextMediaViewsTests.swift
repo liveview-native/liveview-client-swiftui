@@ -14,16 +14,21 @@ struct ControlsTextMediaViewsTests {
     private func captureDiagnostics(
         during body: @MainActor () -> Void
     ) async -> [FyreDiagnosticEvent] {
-        var captured: [FyreDiagnosticEvent] = []
-        let token = FyreDiagnostics.addObserver { event in
-            captured.append(event)
+        await TestGlobalStateGate.withDiagnosticsIsolation(
+            minimumSeverity: .warning,
+            resetDeduplication: true
+        ) {
+            var captured: [FyreDiagnosticEvent] = []
+            let token = FyreDiagnostics.addObserver { event in
+                captured.append(event)
+            }
+            defer { FyreDiagnostics.removeObserver(token) }
+            body()
+            // Drain deferred `Task { @MainActor in notifyObservers(event) }` deliveries.
+            await Task.yield()
+            await Task.yield()
+            return captured
         }
-        defer { FyreDiagnostics.removeObserver(token) }
-        body()
-        // Drain deferred `Task { @MainActor in notifyObservers(event) }` deliveries.
-        await Task.yield()
-        await Task.yield()
-        return captured
     }
 
     // MARK: - 1. FyreDateParsing

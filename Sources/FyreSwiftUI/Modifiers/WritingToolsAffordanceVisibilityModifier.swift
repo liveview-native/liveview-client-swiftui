@@ -11,6 +11,7 @@ extension WritingToolsAffordanceVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "writingToolsAffordanceVisibility" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "WritingToolsAffordanceVisibilityModifier")
         var errors: [Error] = []
         #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 18.4, macOS 15.4, tvOS 18.4, visionOS 2.4, watchOS 11.4, *) {

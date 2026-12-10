@@ -15,10 +15,15 @@ extension TextScaleModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "TextScaleModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text.Scale(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "TextScaleModifier", argument: "scale")
                 }
-                let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+                let isEnabled: Swift.Bool = try syntax.parseDefaultArgument(
+                    named: "isEnabled",
+                    default: true,
+                    modifier: "TextScaleModifier"
+                )
                 self = .textScale(value0, isEnabled: isEnabled)
                 return
             } catch {

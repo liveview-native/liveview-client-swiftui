@@ -12,6 +12,7 @@ extension GridColumnAlignmentModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "GridColumnAlignmentModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.HorizontalAlignment(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "GridColumnAlignmentModifier", argument: "guide")
             }

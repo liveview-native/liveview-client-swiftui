@@ -18,14 +18,15 @@ struct ShareLink: View {
     let node: FyreNode
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
 
-    private var activeModifierParser: ModifierParser? {
-        modifierParser ?? fyreContext.modifierParser
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
     }
 
-    private var isDisabled: Bool {
-        FyreControlHelpers.isDisabled(node)
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var subject: String? {
@@ -44,14 +45,33 @@ struct ShareLink: View {
         guard let raw = node.attributeValue(for: "items") else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let rawList: [String]
         if let data = trimmed.data(using: .utf8),
            let decoded = try? FyreControlHelpers.jsonDecoder.decode([String].self, from: data) {
-            return decoded
+            rawList = decoded
+        } else {
+            rawList = trimmed
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
         }
-        return trimmed
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        return rawList.filter { candidate in
+            if Self.hasDisallowedURLScheme(candidate) {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Rejected disallowed URL scheme in <ShareLink> items entry \"\(candidate)\".",
+                    hint: "Use http, https, mailto, tel URLs or plain text in <ShareLink>.",
+                    node: node,
+                    session: activeSession,
+                    dedupeKey: "sharelink-disallowed:\(node.id):\(candidate)",
+                    deferSessionRecord: true
+                )
+                return false
+            }
+            return true
+        }
     }
 
     private func bucketChildren() -> (labels: [FyreNode], previews: [FyreNode]) {
@@ -62,14 +82,9 @@ struct ShareLink: View {
                 previews.append(child)
                 continue
             }
-            let template = child.attributes["template"]
+            let template = child.templateName
             guard template == nil || template == "label" else { continue }
-            if child.kind == .comment {
-                continue
-            }
-            if child.kind == .text && child.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                continue
-            }
+            guard child.isRenderableInContainer else { continue }
             labels.append(child)
         }
         return (labels, previews)
@@ -88,7 +103,8 @@ struct ShareLink: View {
                     for: items,
                     in: node,
                     previewNodes: buckets.previews,
-                    modifierParser: activeModifierParser
+                    modifierParser: activeModifierParser,
+                    session: activeSession
                 )
                 if useDefaultLabel {
                     switch previews {
@@ -204,66 +220,73 @@ struct ShareLink: View {
                     }
                 }
             } else if let item, !item.isEmpty {
-                let previewBranch = Self.resolvePreviews(
-                    for: [item],
-                    in: node,
-                    previewNodes: buckets.previews,
-                    modifierParser: activeModifierParser
-                )
-                if let shareURL = Self.parsedShareURL(from: item) {
-                    if let previewBranch {
-                        singleItemShareLinkWithPreview(
-                            item: shareURL,
-                            previewKey: item,
-                            previewBranch: previewBranch,
-                            labelNodes: buckets.labels,
-                            subject: subjectText,
-                            message: messageText
-                        )
-                    } else if useDefaultLabel {
-                        SwiftUI.ShareLink(
-                            item: shareURL,
-                            subject: subjectText,
-                            message: messageText
-                        )
-                    } else {
-                        SwiftUI.ShareLink(
-                            item: shareURL,
-                            subject: subjectText,
-                            message: messageText
-                        ) {
-                            labelView(buckets.labels)
-                        }
+                if Self.hasDisallowedURLScheme(item) {
+                    let _ = node.safeShareURL(for: "item", session: activeSession)
+                    if !useDefaultLabel {
+                        labelView(buckets.labels)
                     }
                 } else {
-                    if let previewBranch {
-                        singleItemShareLinkWithPreview(
-                            item: item,
-                            previewKey: item,
-                            previewBranch: previewBranch,
-                            labelNodes: buckets.labels,
-                            subject: subjectText,
-                            message: messageText
-                        )
-                    } else if useDefaultLabel {
-                        SwiftUI.ShareLink(
-                            item: item,
-                            subject: subjectText,
-                            message: messageText
-                        )
+                    let previewBranch = Self.resolvePreviews(
+                        for: [item],
+                        in: node,
+                        previewNodes: buckets.previews,
+                        modifierParser: activeModifierParser,
+                        session: activeSession
+                    )
+                    if let shareURL = Self.parsedShareURL(from: item) {
+                        if let previewBranch {
+                            singleItemShareLinkWithPreview(
+                                item: shareURL,
+                                previewKey: item,
+                                previewBranch: previewBranch,
+                                labelNodes: buckets.labels,
+                                subject: subjectText,
+                                message: messageText
+                            )
+                        } else if useDefaultLabel {
+                            SwiftUI.ShareLink(
+                                item: shareURL,
+                                subject: subjectText,
+                                message: messageText
+                            )
+                        } else {
+                            SwiftUI.ShareLink(
+                                item: shareURL,
+                                subject: subjectText,
+                                message: messageText
+                            ) {
+                                labelView(buckets.labels)
+                            }
+                        }
                     } else {
-                        SwiftUI.ShareLink(
-                            item: item,
-                            subject: subjectText,
-                            message: messageText
-                        ) {
-                            labelView(buckets.labels)
+                        if let previewBranch {
+                            singleItemShareLinkWithPreview(
+                                item: item,
+                                previewKey: item,
+                                previewBranch: previewBranch,
+                                labelNodes: buckets.labels,
+                                subject: subjectText,
+                                message: messageText
+                            )
+                        } else if useDefaultLabel {
+                            SwiftUI.ShareLink(
+                                item: item,
+                                subject: subjectText,
+                                message: messageText
+                            )
+                        } else {
+                            SwiftUI.ShareLink(
+                                item: item,
+                                subject: subjectText,
+                                message: messageText
+                            ) {
+                                labelView(buckets.labels)
+                            }
                         }
                     }
                 }
             }
         }
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif
@@ -373,23 +396,31 @@ struct ShareLink: View {
     }
     #endif
 
-    static func parsedShareURL(from raw: String) -> URL? {
+    private static let disallowedShareSchemes: Set<String> = [
+        "file", "javascript", "data", "blob", "vbscript",
+    ]
+
+    static func hasDisallowedURLScheme(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(), !scheme.isEmpty else {
-            return nil
-        }
-        if scheme == "http" || scheme == "https" {
-            return url.host != nil ? url : nil
-        }
-        return url
+        guard let colon = trimmed.firstIndex(of: ":") else { return false }
+        let scheme = trimmed[..<colon].lowercased()
+        return disallowedShareSchemes.contains(scheme)
+    }
+
+    static func parsedShareURL(from raw: String) -> URL? {
+        FyreNode.sanitizedURL(
+            from: raw,
+            relativeTo: nil,
+            allowedSchemes: FyreNode.shareLinkAllowedURLSchemes
+        )
     }
 
     @ViewBuilder
     private func labelView(_ nodes: [FyreNode]) -> some View {
-        ForEach(nodes, id: \.stableRenderID) { child in
-            NodeView(node: child)
+        ForEach(FyreNode.disambiguatedChildren(nodes)) { item in
+            NodeView(node: item.node)
         }
+        .environment(\.fyreStackAxis, nil)
     }
 
     enum PreviewBranch<Item: Hashable> {
@@ -427,7 +458,8 @@ struct ShareLink: View {
         for items: [String],
         in node: FyreNode,
         previewNodes: [FyreNode]? = nil,
-        modifierParser parser: ModifierParser? = nil
+        modifierParser parser: ModifierParser? = nil,
+        session: FyreTabSession? = nil
     ) -> PreviewBranch<String>? {
         let sharePreviews = previewNodes ?? node.children.filter {
             $0.kind == .element && $0.tagName == "SharePreview"
@@ -440,16 +472,16 @@ struct ShareLink: View {
                     .first {
                         $0.kind == .element
                             && $0.tagName == "Image"
-                            && $0.attributeValue(for: "template") == "image"
+                            && $0.templateName == "image"
                     }
-                    .flatMap { ImageView(node: $0).imageContent(using: parser) }
+                    .flatMap { ImageView(node: $0).imageContent(using: parser, session: session) }
                 let icon = element.children
                     .first {
                         $0.kind == .element
                             && $0.tagName == "Image"
-                            && $0.attributeValue(for: "template") == "icon"
+                            && $0.templateName == "icon"
                     }
-                    .flatMap { ImageView(node: $0).imageContent(using: parser) }
+                    .flatMap { ImageView(node: $0).imageContent(using: parser, session: session) }
 
                 let data = PreviewData(title: title, image: image, icon: icon)
                 if let itemKey = element.attributeValue(for: "item") {

@@ -11,18 +11,12 @@ extension ListSectionSeparatorModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ListSectionSeparatorModifier", argument: "visibility")
-            }
-            let edges: SwiftUICore.VerticalEdge.Set = syntax.argument(named: "edges").flatMap({ SwiftUICore.VerticalEdge.Set(syntax: $0.expression) }) ?? .all
-            self = .listSectionSeparator(value0, edges: edges)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["edges"], maxUnlabeled: 1, modifier: "ListSectionSeparatorModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ListSectionSeparatorModifier", argument: "visibility")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ListSectionSeparatorModifier", errors: errors)
+        let edges: SwiftUICore.VerticalEdge.Set = try syntax.parseDefaultArgument(named: "edges", default: .all, modifier: "ListSectionSeparatorModifier")
+        self = .listSectionSeparator(value0, edges: edges)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "ListSectionSeparatorModifier", errors: [])
         #endif

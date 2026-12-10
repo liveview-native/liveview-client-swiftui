@@ -27,91 +27,74 @@ extension NavigationBarTitleModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
-        #if os(iOS) || os(visionOS)
-        if #available(iOS 13.0, visionOS 1.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "title")
-                }
-                guard let displayMode = syntax.argument(named: "displayMode").flatMap({ SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "displayMode")
-                }
+        let hasDisplayMode = syntax.argument(named: "displayMode") != nil
+
+        if hasDisplayMode {
+            try syntax.validateArguments(
+                allowedLabels: ["displayMode"],
+                maxUnlabeled: 1,
+                modifier: "NavigationBarTitleModifier"
+            )
+            #if os(iOS) || os(visionOS)
+            guard let titleArg = syntax.unlabeledArgument(at: 0) else {
+                throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "title")
+            }
+            guard let displayModeArg = syntax.argument(named: "displayMode"),
+                  let displayMode = SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: displayModeArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "NavigationBarTitleModifier",
+                    argument: "displayMode",
+                    reason: "could not parse displayMode as NavigationBarItem.TitleDisplayMode"
+                )
+            }
+            if #available(iOS 13.0, visionOS 1.0, *),
+               let value0 = SwiftUICore.Text(syntax: titleArg.expression) {
                 self = .navigationBarTitleWithSwiftUICoreTextSwiftUINavigationBarItemTitleDisplayMode(value0, displayMode: displayMode)
                 return
-            } catch {
-                errors.append(error)
             }
-        }
-        #endif
-        #if os(iOS) || os(visionOS)
-        if #available(iOS 13.0, visionOS 1.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "titleKey")
-                }
-                guard let displayMode = syntax.argument(named: "displayMode").flatMap({ SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "displayMode")
-                }
-                self = .navigationBarTitleWithSwiftUICoreLocalizedStringKeySwiftUINavigationBarItemTitleDisplayMode(value0, displayMode: displayMode)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        #if os(iOS) || os(visionOS)
-        if #available(iOS 14.0, visionOS 1.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "title")
-                }
-                guard let displayMode = syntax.argument(named: "displayMode").flatMap({ SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "displayMode")
-                }
+            if #available(iOS 14.0, visionOS 1.0, *),
+               let value0 = String(syntax: titleArg.expression) {
                 self = .navigationBarTitleWithStringSwiftUINavigationBarItemTitleDisplayMode(value0, displayMode: displayMode)
                 return
-            } catch {
-                errors.append(error)
             }
+            if #available(iOS 13.0, visionOS 1.0, *),
+               let value0 = SwiftUICore.LocalizedStringKey(syntax: titleArg.expression) {
+                self = .navigationBarTitleWithSwiftUICoreLocalizedStringKeySwiftUINavigationBarItemTitleDisplayMode(value0, displayMode: displayMode)
+                return
+            }
+            #endif
+            throw ModifierParseError.noMatchingVariant(modifier: "NavigationBarTitleModifier", errors: errors)
         }
-        #endif
+
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "NavigationBarTitleModifier"
+        )
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+        guard let titleArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "title")
+        }
         if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "title")
-                }
+            if let value0 = SwiftUICore.Text(syntax: titleArg.expression) {
                 self = .navigationBarTitleWithSwiftUICoreText(value0)
                 return
-            } catch {
-                errors.append(error)
             }
-        }
-        #endif
-        #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "titleKey")
-                }
-                self = .navigationBarTitleWithSwiftUICoreLocalizedStringKey(value0)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "NavigationBarTitleModifier", argument: "title")
-                }
+            if let value0 = String(syntax: titleArg.expression) {
                 self = .navigationBarTitleWithString(value0)
                 return
-            } catch {
-                errors.append(error)
             }
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: titleArg.expression) {
+                self = .navigationBarTitleWithSwiftUICoreLocalizedStringKey(value0)
+                return
+            }
+            errors.append(
+                ModifierParseError.invalidArgumentValue(
+                    modifier: "NavigationBarTitleModifier",
+                    argument: "title",
+                    reason: "could not parse '\(titleArg.expression.boundedDescription())' as title"
+                )
+            )
         }
         #endif
         throw ModifierParseError.noMatchingVariant(modifier: "NavigationBarTitleModifier", errors: errors)

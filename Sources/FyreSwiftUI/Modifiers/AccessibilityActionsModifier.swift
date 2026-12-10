@@ -11,37 +11,105 @@ extension AccessibilityActionsModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityActions" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let category = syntax.argument(named: "category").flatMap({ SwiftUI.AccessibilityActionCategory(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActionsModifier", argument: "category")
+        // accessibilityActions(myActions)
+        if syntax.arguments.count == 1, let arg0 = syntax.unlabeledArgument(at: 0) {
+            guard let actions = ViewReference(syntax: arg0.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AccessibilityActionsModifier",
+                    argument: "content",
+                    reason: "expected template reference identifier"
+                )
             }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActionsModifier", argument: "content")
-            }
-            self = .accessibilityActionsWithSwiftUIAccessibilityActionCategoryView(category: category, value1)
+            self = .accessibilityActionsWithView(actions)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActionsModifier", argument: "content")
+
+        // accessibilityActions(category: .edit, myActions) or accessibilityActions(category: .edit, content: myActions)
+        if syntax.arguments.count == 2,
+           syntax.arguments[0].label == "category",
+           (syntax.arguments[1].label == nil || syntax.arguments[1].label == "content") {
+            guard let category = SwiftUI.AccessibilityActionCategory(syntax: syntax.arguments[0].expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AccessibilityActionsModifier",
+                    argument: "category",
+                    reason: "could not parse '\(syntax.arguments[0].expression.boundedDescription())' as AccessibilityActionCategory"
+                )
             }
-            self = .accessibilityActionsWithView(value0)
+            guard let actions = ViewReference(syntax: syntax.arguments[1].expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AccessibilityActionsModifier",
+                    argument: "content",
+                    reason: "expected template reference identifier"
+                )
+            }
+            self = .accessibilityActionsWithSwiftUIAccessibilityActionCategoryView(category: category, actions)
             return
-        } catch {
-            errors.append(error)
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityActionsModifier", errors: errors)
+
+        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityActionsModifier", errors: [])
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
+        AccessibilityActionsSlotBody(modifier: self, content: _content)
+    }
+}
+
+private struct AccessibilityActionsSlotBody<Content: View>: View {
+    let modifier: AccessibilityActionsModifier
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @ViewBuilder
+    private func propagated(_ viewRef: ViewReference) -> some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+
+    var body: some View {
+        switch modifier {
         case .accessibilityActionsWithSwiftUIAccessibilityActionCategoryView(category: let category, let value1):
-            _content.accessibilityActions(category: category, { value1 })
+            content.accessibilityActions(category: category) {
+                propagated(value1)
+            }
         case .accessibilityActionsWithView(let value0):
-            _content.accessibilityActions({ value0 })
+            content.accessibilityActions {
+                propagated(value0)
+            }
         }
     }
 }

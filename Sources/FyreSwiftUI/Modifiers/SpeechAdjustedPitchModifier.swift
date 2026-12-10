@@ -14,8 +14,20 @@ extension SpeechAdjustedPitchModifier: RuntimeViewModifier {
     public static var baseName: String { "speechAdjustedPitch" }
 
     public init(syntax: ModifierCall) throws {
-        guard let value = syntax.arguments.first.flatMap({ Double(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SpeechAdjustedPitchModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SpeechAdjustedPitchModifier", argument: "value")
+        }
+        guard let value = Double(finiteSyntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SpeechAdjustedPitchModifier",
+                argument: "value",
+                reason: "value must be a finite Double"
+            )
         }
         self = .speechAdjustedPitch(value)
     }

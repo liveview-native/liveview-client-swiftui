@@ -14,16 +14,43 @@ extension OnVolumeViewpointChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onVolumeViewpointChange" }
 
     public init(syntax: ModifierCall) throws {
-        let updateStrategy: VolumeViewpointUpdateStrategy = syntax.argument(named: "updateStrategy").flatMap({ VolumeViewpointUpdateStrategy(syntax: $0.expression) }) ?? .supported
-        let initial: Bool = syntax.argument(named: "initial").flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: ["updateStrategy", "initial", "action"],
+            maxUnlabeled: 1,
+            modifier: "OnVolumeViewpointChangeModifier"
+        )
+        let updateStrategy: VolumeViewpointUpdateStrategy = try syntax.parseDefaultArgument(
+            named: "updateStrategy",
+            default: .supported,
+            modifier: "OnVolumeViewpointChangeModifier"
+        )
+        let initial: Bool = try syntax.parseDefaultArgument(
+            named: "initial",
+            default: true,
+            modifier: "OnVolumeViewpointChangeModifier"
+        )
+
+        let namedAction = syntax.argument(named: "action")
+        let unlabeledAction = syntax.unlabeledArgument(at: 0)
+        if namedAction != nil && unlabeledAction != nil {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OnVolumeViewpointChangeModifier",
+                argument: "action",
+                reason: "action cannot be provided both positionally and by label"
+            )
+        }
 
         let action: String
-        if let namedAction = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) {
-            action = namedAction
-        } else if let lastArg = syntax.arguments.last,
-                  lastArg.label == nil,
-                  let actionName = lastArg.expression.identifierName {
-            action = actionName
+        if let arg = namedAction ?? unlabeledAction {
+            guard let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnVolumeViewpointChangeModifier",
+                    argument: "action",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            action = name
         } else {
             action = "volumeViewpointChange"
         }
@@ -49,12 +76,18 @@ private struct OnVolumeViewpointChangeModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onVolumeViewpointChange(updateStrategy: updateStrategy, initial: initial) { oldValue, newValue in
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: [
                     "oldValue": [

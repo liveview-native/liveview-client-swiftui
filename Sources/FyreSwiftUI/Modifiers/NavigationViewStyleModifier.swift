@@ -11,6 +11,7 @@ extension NavigationViewStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationViewStyle" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "NavigationViewStyleModifier")
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 7.0, *) {

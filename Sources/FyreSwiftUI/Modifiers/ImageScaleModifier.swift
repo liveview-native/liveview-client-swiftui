@@ -15,7 +15,8 @@ extension ImageScaleModifier: RuntimeViewModifier {
     public static var baseName: String { "imageScale" }
 
     public init(syntax: ModifierCall) throws {
-        guard let scale = syntax.arguments.first.flatMap({ Image.Scale(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ImageScaleModifier")
+        guard let scale = syntax.unlabeledArgument(at: 0).flatMap({ Image.Scale(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ImageScaleModifier", argument: "scale")
         }
         self = .imageScale(scale)

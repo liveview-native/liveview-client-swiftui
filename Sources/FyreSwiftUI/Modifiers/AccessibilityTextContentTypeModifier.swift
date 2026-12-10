@@ -12,6 +12,7 @@ extension AccessibilityTextContentTypeModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AccessibilityTextContentTypeModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.AccessibilityTextContentType(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityTextContentTypeModifier", argument: "value")
             }

@@ -10,7 +10,17 @@ extension TouchBarItemPrincipalModifier: RuntimeViewModifier {
     public static var baseName: String { "touchBarItemPrincipal" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: Swift.Bool = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TouchBarItemPrincipalModifier"
+        )
+        let value0: Swift.Bool = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "principal",
+            default: true,
+            modifier: "TouchBarItemPrincipalModifier"
+        )
         self = .touchBarItemPrincipal(value0)
     }
 

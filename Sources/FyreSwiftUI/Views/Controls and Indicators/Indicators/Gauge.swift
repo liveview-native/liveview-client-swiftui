@@ -152,8 +152,8 @@ struct Gauge: View {
         var currentValue: [FyreNode] = []
         var minValue: [FyreNode] = []
         var maxValue: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case nil, "label":
                 label.append(child)
             case "currentValueLabel":
@@ -174,60 +174,74 @@ struct Gauge: View {
         let bounds = computeSafeBounds()
         let safeValue = resolveValue(in: bounds)
         let buckets = bucketChildren()
-        let hasCurrent = !buckets.currentValue.isEmpty
-        let hasBounds = !buckets.minValue.isEmpty || !buckets.maxValue.isEmpty
+        let labelItems = FyreNode.disambiguatedChildren(buckets.label)
+        let currentItems = FyreNode.disambiguatedChildren(buckets.currentValue)
+        let minItems = FyreNode.disambiguatedChildren(buckets.minValue)
+        let maxItems = FyreNode.disambiguatedChildren(buckets.maxValue)
+        let hasCurrent = !currentItems.isEmpty
+        let hasBounds = !minItems.isEmpty || !maxItems.isEmpty
 
         SwiftUI.Group {
             switch (hasCurrent, hasBounds) {
             case (false, false):
                 SwiftUI.Gauge(value: safeValue, in: bounds) {
-                    ForEach(buckets.label, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(labelItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             case (true, false):
                 SwiftUI.Gauge(value: safeValue, in: bounds) {
-                    ForEach(buckets.label, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(labelItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } currentValueLabel: {
-                    ForEach(buckets.currentValue, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(currentItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             case (false, true):
                 SwiftUI.Gauge(value: safeValue, in: bounds) {
-                    ForEach(buckets.label, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(labelItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } currentValueLabel: {
                     EmptyView()
                 } minimumValueLabel: {
-                    ForEach(buckets.minValue, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(minItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } maximumValueLabel: {
-                    ForEach(buckets.maxValue, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(maxItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             case (true, true):
                 SwiftUI.Gauge(value: safeValue, in: bounds) {
-                    ForEach(buckets.label, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(labelItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } currentValueLabel: {
-                    ForEach(buckets.currentValue, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(currentItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } minimumValueLabel: {
-                    ForEach(buckets.minValue, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(minItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } maximumValueLabel: {
-                    ForEach(buckets.maxValue, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(maxItems) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             }
         }

@@ -14,10 +14,6 @@ import FyreBridge
 struct Menu: View {
     let node: FyreNode
 
-    private var isDisabled: Bool {
-        FyreControlHelpers.isDisabled(node)
-    }
-
     private var fallbackLabelText: String? {
         if let label = node.attributeValue(for: "label"), !label.isEmpty {
             return label
@@ -31,8 +27,8 @@ struct Menu: View {
     private func bucketChildren() -> (content: [FyreNode], label: [FyreNode]) {
         var content: [FyreNode] = []
         var label: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case nil, "content":
                 content.append(child)
             case "label":
@@ -48,21 +44,22 @@ struct Menu: View {
         #if !os(watchOS)
         let buckets = bucketChildren()
         SwiftUI.Menu {
-            ForEach(buckets.content, id: \.stableRenderID) { child in
-                NodeView(node: child)
+            ForEach(FyreNode.disambiguatedChildren(buckets.content)) { item in
+                NodeView(node: item.node)
             }
+            .environment(\.fyreStackAxis, nil)
         } label: {
             if !buckets.label.isEmpty {
-                ForEach(buckets.label, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(FyreNode.disambiguatedChildren(buckets.label)) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } else if let labelText = fallbackLabelText {
                 SwiftUI.Text(labelText)
             } else {
                 EmptyView()
             }
         }
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif

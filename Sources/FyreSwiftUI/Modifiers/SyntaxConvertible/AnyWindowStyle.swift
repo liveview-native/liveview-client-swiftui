@@ -7,12 +7,12 @@ import SwiftUI
 public struct AnyWindowStyle: SyntaxConvertible, Sendable {
     enum Style: Sendable {
         case automatic
+        case plain
         #if os(macOS)
         case hiddenTitleBar
         case titleBar
         #endif
         #if os(visionOS)
-        case plain
         case volumetric
         #endif
     }
@@ -26,6 +26,8 @@ public struct AnyWindowStyle: SyntaxConvertible, Sendable {
         switch name {
         case "automatic":
             self.style = .automatic
+        case "plain":
+            self.style = .plain
         #if os(macOS)
         case "hiddenTitleBar":
             self.style = .hiddenTitleBar
@@ -33,8 +35,6 @@ public struct AnyWindowStyle: SyntaxConvertible, Sendable {
             self.style = .titleBar
         #endif
         #if os(visionOS)
-        case "plain":
-            self.style = .plain
         case "volumetric":
             self.style = .volumetric
         #endif
@@ -60,12 +60,16 @@ extension View {
         switch style.style {
         case .automatic:
             return _unboxWindowStyle(style: .automatic, on: self)
+        case .plain:
+            return _unboxWindowStyle(style: .plain, on: self)
         case .hiddenTitleBar:
             return _unboxWindowStyle(style: .hiddenTitleBar, on: self)
         case .titleBar:
             return _unboxWindowStyle(style: .titleBar, on: self)
         }
         #else
+        // `View.presentedWindowStyle(_:)` is explicitly `@available(visionOS, unavailable)` in Apple's visionOS SDK
+        // (only `Scene.windowStyle(_:)` is available on visionOS).
         return AnyView(self)
         #endif
     }

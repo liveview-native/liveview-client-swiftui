@@ -10,13 +10,42 @@ extension UserActivityModifier: RuntimeViewModifier {
     public static var baseName: String { "userActivity" }
 
     public init(syntax: ModifierCall) throws {
-        guard let activityType = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: ["isActive", "update"],
+            maxUnlabeled: 1,
+            modifier: "UserActivityModifier"
+        )
+        guard let activityArg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "UserActivityModifier", argument: "activityType")
         }
+        guard let activityType = String(syntax: activityArg.expression), !activityType.isEmpty else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "UserActivityModifier",
+                argument: "activityType",
+                reason: "expected a non-empty String literal"
+            )
+        }
 
-        let isActive = syntax.argument(named: "isActive").flatMap({ Bool(syntax: $0.expression) }) ?? true
-        let update = syntax.argument(named: "update")
-            .flatMap({ $0.expression.identifierName }) ?? "userActivity"
+        let isActive: Bool = try syntax.parseDefaultArgument(
+            named: "isActive",
+            default: true,
+            modifier: "UserActivityModifier"
+        )
+
+        let update: String
+        if let updateArg = syntax.argument(named: "update") {
+            guard let name = updateArg.expression.identifierName ?? String(syntax: updateArg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "UserActivityModifier",
+                    argument: "update",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            update = name
+        } else {
+            update = "userActivity"
+        }
 
         self = .userActivity(activityType: activityType, isActive: isActive, update: update)
     }
@@ -43,12 +72,18 @@ private struct UserActivityModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        content.userActivity(activityType, isActive: isActive) { _ in
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        content.userActivity(activityType, isActive: isActive && !frozen) { _ in
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: ["activityType": activityType]
             )

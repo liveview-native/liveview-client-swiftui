@@ -17,9 +17,20 @@ extension SubmitLabelModifier: RuntimeViewModifier {
     public static var baseName: String { "submitLabel" }
 
     public init(syntax: ModifierCall) throws {
-        guard let value = syntax.unlabeledArgument(at: 0)
-            .flatMap({ SubmitLabel(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SubmitLabelModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SubmitLabelModifier", argument: "submitLabel")
+        }
+        guard let value = SubmitLabel(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SubmitLabelModifier",
+                argument: "submitLabel",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as SubmitLabel"
+            )
         }
         self = .submitLabel(value)
     }
@@ -35,8 +46,9 @@ extension SubmitLabelModifier: RuntimeViewModifier {
 
 extension SubmitLabel: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else { return nil }
+        guard let name = syntax.memberName(allowingBase: "SubmitLabel") else {
+            return nil
+        }
 
         switch name {
         case "done":

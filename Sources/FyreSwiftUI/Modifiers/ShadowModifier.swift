@@ -9,20 +9,35 @@ extension ShadowModifier: RuntimeViewModifier {
     public static var baseName: String { "shadow" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            let color: SwiftUICore.Color = syntax.argument(named: "color").flatMap({ SwiftUICore.Color(syntax: $0.expression) }) ?? Color(.sRGBLinear, white: 0, opacity: 0.33)
-            guard let radius = syntax.argument(named: "radius").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ShadowModifier", argument: "radius")
-            }
-            let x: CoreFoundation.CGFloat = Self.sanitizeOffset(syntax.argument(named: "x").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? 0)
-            let y: CoreFoundation.CGFloat = Self.sanitizeOffset(syntax.argument(named: "y").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? 0)
-            self = .shadow(color: color, radius: Self.sanitizeRadius(radius), x: x, y: y)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["color", "radius", "x", "y"],
+            maxUnlabeled: 0,
+            modifier: "ShadowModifier"
+        )
+        let color: SwiftUICore.Color = try syntax.parseDefaultArgument(
+            named: "color",
+            default: Color(.sRGBLinear, white: 0, opacity: 0.33),
+            modifier: "ShadowModifier"
+        )
+        guard let radiusArg = syntax.argument(named: "radius") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ShadowModifier", argument: "radius")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ShadowModifier", errors: errors)
+        guard let radius = CoreFoundation.CGFloat(nonNegativeFiniteSyntax: radiusArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "ShadowModifier",
+                argument: "radius",
+                reason: "radius must be finite and >= 0"
+            )
+        }
+        let x: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "x", default: 0, modifier: "ShadowModifier")
+        let y: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "y", default: 0, modifier: "ShadowModifier")
+        guard x.isFinite else {
+            throw ModifierParseError.invalidArgumentValue(modifier: "ShadowModifier", argument: "x", reason: "x offset must be finite")
+        }
+        guard y.isFinite else {
+            throw ModifierParseError.invalidArgumentValue(modifier: "ShadowModifier", argument: "y", reason: "y offset must be finite")
+        }
+        self = .shadow(color: color, radius: radius, x: x, y: y)
     }
 
     private static func sanitizeRadius(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {

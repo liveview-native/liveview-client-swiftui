@@ -11,6 +11,7 @@ extension SearchToolbarBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "searchToolbarBehavior" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "SearchToolbarBehaviorModifier")
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {

@@ -23,7 +23,7 @@ struct NamespaceContext: View {
     }
 
     private var trimmedID: String? {
-        guard let raw = node.attributeValue(for: "id") else { return nil }
+        guard let raw = node.explicitID else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
@@ -43,6 +43,7 @@ struct NamespaceContext: View {
             node.childrenViews()
         }
         .environment(\.fyreNamespace, namespace)
+        .environment(\.fyreContext, fyreContext.withNamespace(namespace))
         .environment(\.namespaces, resolvedNamespaces)
     }
 

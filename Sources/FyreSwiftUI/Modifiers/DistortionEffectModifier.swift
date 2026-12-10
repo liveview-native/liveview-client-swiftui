@@ -13,21 +13,24 @@ extension DistortionEffectModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if !os(watchOS)
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Shader(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DistortionEffectModifier", argument: "shader")
-            }
-            guard let maxSampleOffset = syntax.argument(named: "maxSampleOffset").flatMap({ CoreFoundation.CGSize(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DistortionEffectModifier", argument: "maxSampleOffset")
-            }
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
-            self = .distortionEffect(value0, maxSampleOffset: maxSampleOffset, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["maxSampleOffset", "isEnabled"], maxUnlabeled: 1, modifier: "DistortionEffectModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Shader(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DistortionEffectModifier", argument: "shader")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "DistortionEffectModifier", errors: errors)
+        guard let maxSampleOffsetArg = syntax.argument(named: "maxSampleOffset") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DistortionEffectModifier", argument: "maxSampleOffset")
+        }
+        guard let maxSampleOffset = CoreFoundation.CGSize(syntax: maxSampleOffsetArg.expression),
+              maxSampleOffset.width.isFinite, maxSampleOffset.height.isFinite,
+              maxSampleOffset.width >= 0, maxSampleOffset.height >= 0 else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "DistortionEffectModifier",
+                argument: "maxSampleOffset",
+                reason: "maxSampleOffset must be a finite CGSize with width >= 0 and height >= 0"
+            )
+        }
+        let isEnabled: Swift.Bool = try syntax.parseDefaultArgument(named: "isEnabled", default: true, modifier: "DistortionEffectModifier")
+        self = .distortionEffect(value0, maxSampleOffset: maxSampleOffset, isEnabled: isEnabled)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "DistortionEffectModifier", errors: [])
         #endif
@@ -37,7 +40,12 @@ extension DistortionEffectModifier: RuntimeViewModifier {
         #if !os(watchOS)
         switch self {
         case .distortionEffect(let value0, maxSampleOffset: let maxSampleOffset, isEnabled: let isEnabled):
-            _content.distortionEffect(value0, maxSampleOffset: maxSampleOffset, isEnabled: isEnabled)
+            if maxSampleOffset.width.isFinite, maxSampleOffset.height.isFinite,
+               maxSampleOffset.width >= 0, maxSampleOffset.height >= 0 {
+                _content.distortionEffect(value0, maxSampleOffset: maxSampleOffset, isEnabled: isEnabled)
+            } else {
+                _content
+            }
         }
         #else
         _content

@@ -10,18 +10,12 @@ extension ClipShapeModifier: RuntimeViewModifier {
     public static var baseName: String { "clipShape" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyShape(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ClipShapeModifier", argument: "shape")
-            }
-            let style: SwiftUICore.FillStyle = syntax.argument(named: "style").flatMap({ SwiftUICore.FillStyle(syntax: $0.expression) }) ?? FillStyle()
-            self = .clipShape(value0, style: style)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["style"], maxUnlabeled: 1, modifier: "ClipShapeModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyShape(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ClipShapeModifier", argument: "shape")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ClipShapeModifier", errors: errors)
+        let style: SwiftUICore.FillStyle = try syntax.parseDefaultArgument(named: "style", default: FillStyle(), modifier: "ClipShapeModifier")
+        self = .clipShape(value0, style: style)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

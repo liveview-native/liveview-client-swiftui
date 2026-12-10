@@ -4,52 +4,68 @@ import SwiftUI
 public struct AnyIndexViewStyle: SyntaxConvertible, Sendable {
     enum Style: Sendable {
         case page
+        #if !os(watchOS)
         case pageAlwaysVisible
+        case pageInteractive
+        #endif
         case pageBackgroundNeverVisible
     }
 
     let style: Style
 
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else { return nil }
-
-        switch name {
-        case "page":
-            self.style = .page
-        default:
-            return nil
-        }
-    }
-
-    public init?(syntax: ModifierExpr, forceInit: Bool) {
-        // Handle function calls like `.page(backgroundDisplayMode: .always)`
-        if case .call(let funcCall) = syntax,
-           case .member(let base, let methodName) = funcCall.callee,
+        // Handle simple member access (e.g., `.page`)
+        if case .member(let base, let name) = syntax,
            base == nil {
-            switch methodName {
+            switch name {
             case "page":
-                // Check for backgroundDisplayMode argument
-                if let backgroundMode = funcCall.argument(named: "backgroundDisplayMode"),
-                   case .member(_, let modeName) = backgroundMode.expression {
-                    switch modeName {
-                    case "always":
-                        self.style = .pageAlwaysVisible
-                        return
-                    case "never":
-                        self.style = .pageBackgroundNeverVisible
-                        return
-                    default:
-                        self.style = .page
-                        return
-                    }
-                }
                 self.style = .page
                 return
             default:
                 return nil
             }
         }
+
+        // Handle function calls like `.page()`, `.page(backgroundDisplayMode: .always)`,
+        // or `PageIndexViewStyle(backgroundDisplayMode: .never)`
+        if case .call(let funcCall) = syntax {
+            let isPageCall = funcCall.callee.memberName(allowingBases: []) == "page"
+                || funcCall.isInitializerCall(for: "PageIndexViewStyle", allowImplicitInit: false)
+            guard isPageCall else { return nil }
+
+            if funcCall.arguments.isEmpty {
+                self.style = .page
+                return
+            }
+
+            guard funcCall.arguments.count == 1,
+                  let backgroundMode = funcCall.argument(named: "backgroundDisplayMode"),
+                  let modeName = backgroundMode.expression.memberName(
+                      allowingBases: ["PageIndexViewStyle.BackgroundDisplayMode", "BackgroundDisplayMode"]
+                  ) else {
+                return nil
+            }
+
+            switch modeName {
+            case "automatic":
+                self.style = .page
+                return
+            #if !os(watchOS)
+            case "always":
+                self.style = .pageAlwaysVisible
+                return
+            case "interactive":
+                self.style = .pageInteractive
+                return
+            #endif
+            case "never":
+                self.style = .pageBackgroundNeverVisible
+                return
+            default:
+                return nil
+            }
+        }
+
         return nil
     }
 }
@@ -65,12 +81,12 @@ extension View {
         switch style.style {
         case .page:
             return _unboxIndexViewStyle(style: PageIndexViewStyle(), on: self)
+        #if !os(watchOS)
         case .pageAlwaysVisible:
-            #if !os(watchOS)
             return _unboxIndexViewStyle(style: PageIndexViewStyle(backgroundDisplayMode: .always), on: self)
-            #else
-            return _unboxIndexViewStyle(style: PageIndexViewStyle(), on: self)
-            #endif
+        case .pageInteractive:
+            return _unboxIndexViewStyle(style: PageIndexViewStyle(backgroundDisplayMode: .interactive), on: self)
+        #endif
         case .pageBackgroundNeverVisible:
             return _unboxIndexViewStyle(style: PageIndexViewStyle(backgroundDisplayMode: .never), on: self)
         }

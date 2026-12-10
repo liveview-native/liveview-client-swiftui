@@ -20,105 +20,71 @@ extension AccessibilityLabelModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityLabel" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "isEnabled")
-            }
-            self = .accessibilityLabelWithSwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "labelKey")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "isEnabled")
-            }
-            self = .accessibilityLabelWithSwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "isEnabled")
-            }
-            self = .accessibilityLabelWithFoundationLocalizedStringResourceSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "isEnabled")
-            }
-            self = .accessibilityLabelWithStringSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
+        if syntax.argument(named: "content") != nil {
+            try syntax.validateArguments(allowedLabels: ["content"], maxUnlabeled: 0, modifier: "AccessibilityLabelModifier")
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "content")
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityLabelModifier", argument: "content", reason: "expected template reference identifier")
             }
             self = .accessibilityLabelWithView(content: content)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
+
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityLabelModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
+        }
+
+        let isEnabled: Swift.Bool?
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let parsed = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityLabelModifier", argument: "isEnabled", reason: "expected Bool")
             }
-            self = .accessibilityLabelWithSwiftUICoreText(value0)
-            return
-        } catch {
-            errors.append(error)
+            isEnabled = parsed
+        } else {
+            isEnabled = nil
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "labelKey")
+
+        let expr = arg0.expression
+        if let isEnabled {
+            if let value0 = SwiftUICore.Text(syntax: expr) {
+                self = .accessibilityLabelWithSwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            self = .accessibilityLabelWithSwiftUICoreLocalizedStringKey(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
-                }
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .accessibilityLabelWithSwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
+                return
+            }
+            if let value0 = Foundation.LocalizedStringResource(syntax: expr) {
+                self = .accessibilityLabelWithFoundationLocalizedStringResourceSwiftBool(value0, isEnabled: isEnabled)
+                return
+            }
+            if let value0 = String(syntax: expr) {
+                self = .accessibilityLabelWithStringSwiftBool(value0, isEnabled: isEnabled)
+                return
+            }
+        } else {
+            if let value0 = SwiftUICore.Text(syntax: expr) {
+                self = .accessibilityLabelWithSwiftUICoreText(value0)
+                return
+            }
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .accessibilityLabelWithSwiftUICoreLocalizedStringKey(value0)
+                return
+            }
+            #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+               let value0 = Foundation.LocalizedStringResource(syntax: expr) {
                 self = .accessibilityLabelWithFoundationLocalizedStringResource(value0)
                 return
-            } catch {
-                errors.append(error)
+            }
+            #endif
+            if let value0 = String(syntax: expr) {
+                self = .accessibilityLabelWithString(value0)
+                return
             }
         }
-        #endif
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLabelModifier", argument: "label")
-            }
-            self = .accessibilityLabelWithString(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityLabelModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityLabelModifier", argument: "label", reason: "expected Text, LocalizedStringKey, LocalizedStringResource, or String")
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
@@ -132,7 +98,7 @@ extension AccessibilityLabelModifier: RuntimeViewModifier {
         case .accessibilityLabelWithStringSwiftBool(let value0, isEnabled: let isEnabled):
             _content.accessibilityLabel(value0, isEnabled: isEnabled)
         case .accessibilityLabelWithView(content: let content):
-            _content.accessibilityLabel(content: { _ in content })
+            _content.accessibilityLabel(content: { _ in content.environment(\.fyreStackAxis, nil) })
         case .accessibilityLabelWithSwiftUICoreText(let value0):
             _content.accessibilityLabel(value0)
         case .accessibilityLabelWithSwiftUICoreLocalizedStringKey(let value0):

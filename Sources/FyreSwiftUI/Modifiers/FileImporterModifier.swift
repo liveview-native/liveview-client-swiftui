@@ -23,20 +23,40 @@ extension FileImporterModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        var errors: [Error] = []
+        try syntax.validateArguments(
+            allowedLabels: ["isPresented", "allowedContentTypes", "allowsMultipleSelection", "onCompletion"],
+            maxUnlabeled: 0,
+            modifier: "FileImporterModifier"
+        )
+        guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "isPresented")
+        }
+        guard let allowedContentTypes = syntax.argument(named: "allowedContentTypes").flatMap({ [UTType](syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "allowedContentTypes")
+        }
 
-        do {
-            guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "isPresented")
+        let onCompletion: String
+        if let onCompletionArg = syntax.argument(named: "onCompletion") {
+            guard let name = onCompletionArg.expression.identifierName else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "FileImporterModifier",
+                    argument: "onCompletion",
+                    reason: "expected event handler identifier"
+                )
             }
-            guard let allowedContentTypes = syntax.argument(named: "allowedContentTypes").flatMap({ [UTType](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "allowedContentTypes")
-            }
-            guard let allowsMultipleSelection = syntax.argument(named: "allowsMultipleSelection").flatMap({ Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "allowsMultipleSelection")
-            }
-            let onCompletion = syntax.argument(named: "onCompletion")?.expression.identifierName ?? "fileImportCompleted"
+            onCompletion = name
+        } else {
+            onCompletion = "fileImportCompleted"
+        }
 
+        if let multipleArg = syntax.argument(named: "allowsMultipleSelection") {
+            guard let allowsMultipleSelection = Bool(syntax: multipleArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "FileImporterModifier",
+                    argument: "allowsMultipleSelection",
+                    reason: "could not parse '\(multipleArg.expression.boundedDescription())' as Bool"
+                )
+            }
             self = .multipleSelection(
                 isPresented: isPresented,
                 allowedContentTypes: allowedContentTypes,
@@ -44,30 +64,13 @@ extension FileImporterModifier: RuntimeViewModifier {
                 onCompletion: onCompletion
             )
             return
-        } catch {
-            errors.append(error)
         }
 
-        do {
-            guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "isPresented")
-            }
-            guard let allowedContentTypes = syntax.argument(named: "allowedContentTypes").flatMap({ [UTType](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "allowedContentTypes")
-            }
-            let onCompletion = syntax.argument(named: "onCompletion")?.expression.identifierName ?? "fileImportCompleted"
-
-            self = .singleSelection(
-                isPresented: isPresented,
-                allowedContentTypes: allowedContentTypes,
-                onCompletion: onCompletion
-            )
-            return
-        } catch {
-            errors.append(error)
-        }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "FileImporterModifier", errors: errors)
+        self = .singleSelection(
+            isPresented: isPresented,
+            allowedContentTypes: allowedContentTypes,
+            onCompletion: onCompletion
+        )
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "FileImporterModifier", errors: [])
         #endif
@@ -90,25 +93,33 @@ private struct FileImporterModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             switch modifier {
             case .singleSelection(let isPresented, let allowedContentTypes, let onCompletion):
                 content.fileImporter(
-                    isPresented: isPresented.binding(node: node, session: session),
+                    isPresented: isPresented.binding(node: activeNode, session: activeSession),
                     allowedContentTypes: allowedContentTypes
                 ) { result in
-                    dispatchCompletionEvent(result: result.map { [$0] }, eventName: onCompletion, isSingleSelection: true, node: node, session: session)
+                    guard !effectiveFrozen else { return }
+                    dispatchCompletionEvent(result: result.map { [$0] }, eventName: onCompletion, isSingleSelection: true, node: activeNode, session: activeSession)
                 }
 
             case .multipleSelection(let isPresented, let allowedContentTypes, let allowsMultipleSelection, let onCompletion):
                 content.fileImporter(
-                    isPresented: isPresented.binding(node: node, session: session),
+                    isPresented: isPresented.binding(node: activeNode, session: activeSession),
                     allowedContentTypes: allowedContentTypes,
                     allowsMultipleSelection: allowsMultipleSelection
                 ) { result in
-                    dispatchCompletionEvent(result: result, eventName: onCompletion, isSingleSelection: !allowsMultipleSelection, node: node, session: session)
+                    guard !effectiveFrozen else { return }
+                    dispatchCompletionEvent(result: result, eventName: onCompletion, isSingleSelection: !allowsMultipleSelection, node: activeNode, session: activeSession)
                 }
             }
         } else {

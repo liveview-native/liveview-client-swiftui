@@ -11,31 +11,24 @@ extension ContentShapeModifier: RuntimeViewModifier {
     public static var baseName: String { "contentShape" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
+        try syntax.validateArguments(allowedLabels: ["eoFill"], maxUnlabeled: 2, modifier: "ContentShapeModifier")
+        let eoFill: Swift.Bool = try syntax.parseDefaultArgument(named: "eoFill", default: false, modifier: "ContentShapeModifier")
+
+        if let arg1 = syntax.unlabeledArgument(at: 1) {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.ContentShapeKinds(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "ContentShapeModifier", argument: "kind")
             }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ AnyShape(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ContentShapeModifier", argument: "shape")
+            guard let value1 = AnyShape(syntax: arg1.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "ContentShapeModifier", argument: "shape", reason: "expected Shape")
             }
-            let eoFill: Swift.Bool = syntax.argument(named: "eoFill").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? false
             self = .contentShapeWithSwiftUICoreContentShapeKindsAnyShapeSwiftBool(value0, value1, eoFill: eoFill)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyShape(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ContentShapeModifier", argument: "shape")
-            }
-            let eoFill: Swift.Bool = syntax.argument(named: "eoFill").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? false
-            self = .contentShapeWithAnyShapeSwiftBool(value0, eoFill: eoFill)
-            return
-        } catch {
-            errors.append(error)
+
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyShape(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ContentShapeModifier", argument: "shape")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ContentShapeModifier", errors: errors)
+        self = .contentShapeWithAnyShapeSwiftBool(value0, eoFill: eoFill)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

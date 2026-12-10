@@ -18,6 +18,7 @@ extension ScrollIndicatorsFlashModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: ["trigger"], maxUnlabeled: 0, modifier: "ScrollIndicatorsFlashModifier")
                 guard let trigger = syntax.argument(named: "trigger").flatMap({ AnyEquatable(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "ScrollIndicatorsFlashModifier", argument: "value")
                 }
@@ -31,6 +32,7 @@ extension ScrollIndicatorsFlashModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: ["onAppear"], maxUnlabeled: 0, modifier: "ScrollIndicatorsFlashModifier")
                 guard let onAppear = syntax.argument(named: "onAppear").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "ScrollIndicatorsFlashModifier", argument: "onAppear")
                 }

@@ -11,6 +11,7 @@ struct NavigationSplitView: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @State private var columnVisibility: NavigationSplitViewVisibility
 
     init(node: FyreNode) {
@@ -20,10 +21,6 @@ struct NavigationSplitView: View {
             strategy: NavigationSplitViewVisibilityParseStrategy()
         ) ?? .automatic
         self._columnVisibility = State(initialValue: initial)
-    }
-
-    private var activeSession: FyreTabSession? {
-        session ?? fyreContext.session
     }
 
     private var requestedVisibility: NavigationSplitViewVisibility? {
@@ -44,6 +41,12 @@ struct NavigationSplitView: View {
 
     var body: some View {
         splitViewContent
+            .onChange(of: node.id) { _, _ in
+                columnVisibility = requestedVisibility ?? .automatic
+            }
+            .onChange(of: node.instanceID) { _, _ in
+                columnVisibility = requestedVisibility ?? .automatic
+            }
             .onChange(of: node.attributeValue(for: "columnVisibility")) { _, newRaw in
                 if newRaw == nil {
                     if columnVisibility != .automatic {
@@ -58,11 +61,14 @@ struct NavigationSplitView: View {
                 let currentAttrVisibility = requestedVisibility
                 guard newValue != currentAttrVisibility else { return }
                 let serialized = Self.serializeVisibility(newValue)
-                activeSession?.updateBinding(
-                    node.id,
+                FyreControlHelpers.updateBinding(
+                    node,
                     attributeName: "columnVisibility",
                     value: serialized,
-                    eventName: "change"
+                    eventName: "change",
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
                 )
             }
     }
@@ -127,8 +133,8 @@ struct NavigationSplitView: View {
                     NodeView(node: children[1])
                         .environment(\.fyreStackAxis, nil)
                 } detail: {
-                    ForEach(Array(children.dropFirst(2)), id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(FyreNode.disambiguatedChildren(Array(children.dropFirst(2)))) { item in
+                        NodeView(node: item.node)
                     }
                     .environment(\.fyreStackAxis, nil)
                 }

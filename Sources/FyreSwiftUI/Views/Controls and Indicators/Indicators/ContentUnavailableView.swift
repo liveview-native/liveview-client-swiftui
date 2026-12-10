@@ -75,9 +75,10 @@ struct ContentUnavailableView: View {
                 } description: {
                     EmptyView()
                 } actions: {
-                    ForEach(buckets.actions, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(FyreNode.disambiguatedChildren(buckets.actions)) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             case (true, true):
                 SwiftUI.ContentUnavailableView {
@@ -85,9 +86,10 @@ struct ContentUnavailableView: View {
                 } description: {
                     descriptionView(buckets.description)
                 } actions: {
-                    ForEach(buckets.actions, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(FyreNode.disambiguatedChildren(buckets.actions)) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             }
         }
@@ -97,8 +99,8 @@ struct ContentUnavailableView: View {
         var label: [FyreNode] = []
         var description: [FyreNode] = []
         var actions: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case nil, "label":
                 label.append(child)
             case "description":
@@ -114,26 +116,30 @@ struct ContentUnavailableView: View {
 
     @ViewBuilder
     private func labelView(_ labelNodes: [FyreNode]) -> some View {
+        let disambiguated = FyreNode.disambiguatedChildren(labelNodes)
         if let image {
             SwiftUI.Label {
-                ForEach(labelNodes, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(disambiguated) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } icon: {
                 SwiftUI.Image(image)
             }
         } else if let systemImage {
             SwiftUI.Label {
-                ForEach(labelNodes, id: \.stableRenderID) { child in
-                    NodeView(node: child)
+                ForEach(disambiguated) { item in
+                    NodeView(node: item.node)
                 }
+                .environment(\.fyreStackAxis, nil)
             } icon: {
                 SwiftUI.Image(systemName: systemImage)
             }
         } else {
-            ForEach(labelNodes, id: \.stableRenderID) { child in
-                NodeView(node: child)
+            ForEach(disambiguated) { item in
+                NodeView(node: item.node)
             }
+            .environment(\.fyreStackAxis, nil)
         }
     }
 
@@ -142,9 +148,10 @@ struct ContentUnavailableView: View {
         if let descriptionText {
             SwiftUI.Text(descriptionText)
         } else {
-            ForEach(descriptionNodes, id: \.stableRenderID) { child in
-                NodeView(node: child)
+            ForEach(FyreNode.disambiguatedChildren(descriptionNodes)) { item in
+                NodeView(node: item.node)
             }
+            .environment(\.fyreStackAxis, nil)
         }
     }
 }

@@ -10,30 +10,58 @@ extension TabViewSidebarBottomBarModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        var errors: [Error] = []
-        do {
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarBottomBarModifier", argument: "content")
-            }
-            self = .tabViewSidebarBottomBar(content: content)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["content"],
+            maxUnlabeled: 0,
+            modifier: "TabViewSidebarBottomBarModifier"
+        )
+        guard let contentArg = syntax.argument(named: "content") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarBottomBarModifier", argument: "content")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarBottomBarModifier", errors: errors)
+        guard let content = ViewReference(syntax: contentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TabViewSidebarBottomBarModifier",
+                argument: "content",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .tabViewSidebarBottomBar(content: content)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewSidebarBottomBarModifier", errors: [])
         #endif
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .tabViewSidebarBottomBar(content: let content):
-            _content.tabViewSidebarBottomBar(content: { content })
+            TabViewSidebarBottomBarHost(barContent: content, content: _content)
         }
         #else
         _content
         #endif
     }
 }
+
+#if os(iOS) || os(macOS) || os(visionOS)
+private struct TabViewSidebarBottomBarHost<Content: View>: View {
+    let barContent: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.tabViewSidebarBottomBar {
+            barContent
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+}
+#endif

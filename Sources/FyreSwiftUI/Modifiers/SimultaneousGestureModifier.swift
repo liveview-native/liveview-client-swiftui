@@ -34,13 +34,31 @@ extension SimultaneousGestureModifier: RuntimeViewModifier {
     public static var baseName: String { "simultaneousGesture" }
 
     public init(syntax: ModifierCall) throws {
-        guard let gesture = syntax.arguments.first.flatMap({ ParsedGesture(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: ["including", "isEnabled"],
+            maxUnlabeled: 1,
+            modifier: "SimultaneousGestureModifier"
+        )
+        guard let gestureArg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SimultaneousGestureModifier", argument: "gesture")
         }
-        let including = syntax.argument(named: "including")
-            .flatMap({ GestureMask(syntax: $0.expression) }) ?? .all
-        let isEnabled = syntax.argument(named: "isEnabled")
-            .flatMap({ Bool(syntax: $0.expression) }) ?? true
+        guard let gesture = ParsedGesture(syntax: gestureArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SimultaneousGestureModifier",
+                argument: "gesture",
+                reason: "could not parse '\(gestureArg.expression.boundedDescription())' as Gesture"
+            )
+        }
+        let including: GestureMask = try syntax.parseDefaultArgument(
+            named: "including",
+            default: .all,
+            modifier: "SimultaneousGestureModifier"
+        )
+        let isEnabled: Bool = try syntax.parseDefaultArgument(
+            named: "isEnabled",
+            default: true,
+            modifier: "SimultaneousGestureModifier"
+        )
         self = .simultaneousGesture(gesture, including: including, isEnabled: isEnabled)
     }
 
@@ -66,12 +84,19 @@ private struct SimultaneousGestureModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if isEnabled, let node, let session {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            // Keep the same structural view branch when `isEnabled` toggles so child `@State` survives.
             content.simultaneousGesture(
-                gesture.makeGesture(node: node, session: session),
-                including: including
+                gesture.makeGesture(node: activeNode, session: activeSession),
+                including: (!frozen && isEnabled) ? including : .subviews
             )
         } else {
             content

@@ -14,7 +14,7 @@ public struct AnyPickerStyle: SyntaxConvertible, Sendable {
         #if !os(tvOS) && !os(watchOS)
         case palette
         #endif
-        #if os(iOS) || os(watchOS)
+        #if os(iOS) || os(watchOS) || os(visionOS)
         case wheel
         #endif
     }
@@ -44,7 +44,7 @@ public struct AnyPickerStyle: SyntaxConvertible, Sendable {
         case "palette":
             self.style = .palette
         #endif
-        #if os(iOS) || os(watchOS)
+        #if os(iOS) || os(watchOS) || os(visionOS)
         case "wheel":
             self.style = .wheel
         #endif
@@ -81,7 +81,7 @@ extension View {
         case .palette:
             return _unboxPickerStyle(style: PalettePickerStyle(), on: self)
         #endif
-        #if os(iOS) || os(watchOS)
+        #if os(iOS) || os(watchOS) || os(visionOS)
         case .wheel:
             return _unboxPickerStyle(style: WheelPickerStyle(), on: self)
         #endif

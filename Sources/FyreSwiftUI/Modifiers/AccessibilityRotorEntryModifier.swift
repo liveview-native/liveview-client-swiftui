@@ -25,28 +25,22 @@ extension AccessibilityRotorEntryModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityRotorEntry" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorEntryModifier", argument: "id")
-            }
-
-            // Parse namespace as identifier (e.g., headings) or string literal (e.g., "headings")
-            let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
-                namespaceId = identifierName
-            } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
-                namespaceId = stringLiteral
-            } else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorEntryModifier", argument: "in")
-            }
-
-            self = .accessibilityRotorEntry(id: id, in: namespaceId)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["id", "in"], maxUnlabeled: 0, modifier: "AccessibilityRotorEntryModifier")
+        guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorEntryModifier", argument: "id")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityRotorEntryModifier", errors: errors)
+
+        // Parse namespace as identifier (e.g., headings) or string literal (e.g., "headings")
+        let namespaceId: String
+        if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
+            namespaceId = identifierName
+        } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
+            namespaceId = stringLiteral
+        } else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRotorEntryModifier", argument: "in")
+        }
+
+        self = .accessibilityRotorEntry(id: id, in: namespaceId)
     }
 
     @ViewBuilder

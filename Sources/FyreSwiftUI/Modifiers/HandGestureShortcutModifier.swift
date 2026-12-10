@@ -13,20 +13,14 @@ extension HandGestureShortcutModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if !os(visionOS)
-        var errors: [Error] = []
-        do {
-            guard let firstArg = syntax.unlabeledArgument(at: 0),
-                  firstArg.expression.memberName == "primaryAction" else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "HandGestureShortcutModifier", argument: "shortcut")
-            }
-            let value0: SwiftUI.HandGestureShortcut = .primaryAction
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
-            self = .handGestureShortcut(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "HandGestureShortcutModifier")
+        guard let firstArg = syntax.unlabeledArgument(at: 0),
+              firstArg.expression.memberName(allowingBase: "HandGestureShortcut") == "primaryAction" else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "HandGestureShortcutModifier", argument: "shortcut")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "HandGestureShortcutModifier", errors: errors)
+        let value0: SwiftUI.HandGestureShortcut = .primaryAction
+        let isEnabled: Swift.Bool = try syntax.parseDefaultArgument(named: "isEnabled", default: true, modifier: "HandGestureShortcutModifier")
+        self = .handGestureShortcut(value0, isEnabled: isEnabled)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "HandGestureShortcutModifier", errors: [])
         #endif

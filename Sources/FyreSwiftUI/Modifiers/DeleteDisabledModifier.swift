@@ -12,6 +12,7 @@ extension DeleteDisabledModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DeleteDisabledModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "DeleteDisabledModifier", argument: "isDisabled")
             }

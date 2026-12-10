@@ -14,18 +14,22 @@ extension DefaultFocusModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultFocus" }
 
     public init(syntax: ModifierCall) throws {
-        guard let binding = syntax.arguments.first.flatMap({ NodeBinding<String>(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: ["priority"], maxUnlabeled: 2, modifier: "DefaultFocusModifier")
+
+        guard let binding = syntax.unlabeledArgument(at: 0).flatMap({ NodeBinding<String>(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DefaultFocusModifier", argument: "binding")
         }
 
-        guard syntax.arguments.count > 1,
-              let value = syntax.arguments[1].expression.memberName
-                ?? String(syntax: syntax.arguments[1].expression) else {
+        guard let valueArg = syntax.unlabeledArgument(at: 1),
+              let value = valueArg.expression.memberName ?? String(syntax: valueArg.expression) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DefaultFocusModifier", argument: "value")
         }
 
-        let priority = syntax.argument(named: "priority")
-            .flatMap({ DefaultFocusEvaluationPriority(syntax: $0.expression) }) ?? .automatic
+        let priority: DefaultFocusEvaluationPriority = try syntax.parseDefaultArgument(
+            named: "priority",
+            default: .automatic,
+            modifier: "DefaultFocusModifier"
+        )
 
         self = .defaultFocus(binding, value, priority: priority)
     }
@@ -39,8 +43,16 @@ extension DefaultFocusModifier: RuntimeViewModifier {
     }
 }
 
+@MainActor
+private enum DefaultFocusCodec {
+    static let jsonEncoder = JSONEncoder()
+}
+
 @available(iOS 17.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 private struct DefaultFocusBody<Content: View>: View {
+    @MainActor
+    private static var jsonEncoder: JSONEncoder { DefaultFocusCodec.jsonEncoder }
+
     let binding: NodeBinding<String>
     let value: String
     let priority: DefaultFocusEvaluationPriority
@@ -48,34 +60,92 @@ private struct DefaultFocusBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @FocusState private var focusedField: String?
+    @State private var hasSuppressedEcho = false
+    @State private var suppressedEchoTarget: String?
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @MainActor
+    private static func encodeDetailJSON(_ value: String?) -> String {
+        if let value,
+           let encoded = try? jsonEncoder.encode(value),
+           let json = String(data: encoded, encoding: .utf8) {
+            return #"{"value":\#(json)}"#
+        }
+        return #"{"value":null}"#
+    }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             content
                 .defaultFocus($focusedField, value, priority: priority)
                 .onAppear {
-                    if let attrValue = node.attributeValue(for: binding.attributeName) {
+                    let attrValue = activeNode.attributeValue(for: binding.attributeName)
+                    if focusedField != attrValue {
+                        suppressedEchoTarget = attrValue
+                        hasSuppressedEcho = true
                         focusedField = attrValue
                     }
                 }
-                .onChange(of: focusedField) { _, newValue in
-                    session.setFocus(newValue == value ? node.id : nil)
-                    let detailJSON: String
-                    if let newValue,
-                       let encoded = try? JSONEncoder().encode(newValue),
-                       let json = String(data: encoded, encoding: .utf8) {
-                        detailJSON = #"{"value":\#(json)}"#
-                    } else {
-                        detailJSON = #"{"value":null}"#
+                .onChange(of: activeNode.attributes[binding.attributeName]) { _, newValue in
+                    if focusedField != newValue {
+                        suppressedEchoTarget = newValue
+                        hasSuppressedEcho = true
+                        focusedField = newValue
                     }
-                    session.updateBinding(
-                        node.id,
-                        attributeName: binding.attributeName,
-                        value: newValue,
-                        eventName: binding.eventName,
-                        detailJSON: detailJSON
-                    )
+                }
+                .onChange(of: focusedField) { _, newValue in
+                    guard !effectiveFrozen else { return }
+                    if hasSuppressedEcho, suppressedEchoTarget == newValue {
+                        hasSuppressedEcho = false
+                        suppressedEchoTarget = nil
+                        return
+                    }
+                    hasSuppressedEcho = false
+                    suppressedEchoTarget = nil
+
+                    if newValue == value {
+                        if activeSession.pendingFocusNodeID != activeNode.id {
+                            activeSession.setFocus(activeNode.id)
+                        }
+                        if activeNode.attributeValue(for: binding.attributeName) != value {
+                            activeSession.updateBinding(
+                                activeNode.id,
+                                attributeName: binding.attributeName,
+                                value: value,
+                                eventName: binding.eventName,
+                                detailJSON: Self.encodeDetailJSON(value)
+                            )
+                        }
+                    } else {
+                        if activeSession.pendingFocusNodeID == activeNode.id {
+                            activeSession.setFocus(nil)
+                        }
+                        if newValue == nil {
+                            if activeNode.attributeValue(for: binding.attributeName) == value {
+                                activeSession.updateBinding(
+                                    activeNode.id,
+                                    attributeName: binding.attributeName,
+                                    value: nil,
+                                    eventName: binding.eventName,
+                                    detailJSON: #"{"value":null}"#
+                                )
+                            }
+                        } else if activeNode.attributeValue(for: binding.attributeName) != newValue {
+                            activeSession.updateBinding(
+                                activeNode.id,
+                                attributeName: binding.attributeName,
+                                value: newValue,
+                                eventName: binding.eventName,
+                                detailJSON: Self.encodeDetailJSON(newValue)
+                            )
+                        }
+                    }
                 }
         } else {
             content
@@ -88,7 +158,7 @@ private struct DefaultFocusBody<Content: View>: View {
 @available(iOS 17.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension DefaultFocusEvaluationPriority: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(nil, let name) = syntax else { return nil }
+        guard let name = syntax.memberName(allowingBase: "DefaultFocusEvaluationPriority") else { return nil }
         switch name {
         case "automatic":
             self = .automatic

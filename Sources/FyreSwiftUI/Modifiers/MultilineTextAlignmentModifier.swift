@@ -13,30 +13,25 @@ extension MultilineTextAlignmentModifier: RuntimeViewModifier {
     public static var baseName: String { "multilineTextAlignment" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.TextAlignment(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MultilineTextAlignmentModifier", argument: "alignment")
-            }
-            self = .multilineTextAlignmentWithSwiftUICoreTextAlignment(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
-            do {
+        if syntax.argument(named: "strategy") != nil {
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
+                try syntax.validateArguments(allowedLabels: ["strategy"], maxUnlabeled: 0, modifier: "MultilineTextAlignmentModifier")
                 guard let strategy = syntax.argument(named: "strategy").flatMap({ SwiftUICore.Text.AlignmentStrategy(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "MultilineTextAlignmentModifier", argument: "strategy")
+                    throw ModifierParseError.invalidArgumentValue(modifier: "MultilineTextAlignmentModifier", argument: "strategy", reason: "expected Text.AlignmentStrategy")
                 }
                 self = .multilineTextAlignmentWithSwiftUICoreTextAlignmentStrategy(strategy: strategy)
                 return
-            } catch {
-                errors.append(error)
             }
+            throw ModifierParseError.noMatchingVariant(modifier: "MultilineTextAlignmentModifier", errors: [])
         }
         #endif
-        throw ModifierParseError.noMatchingVariant(modifier: "MultilineTextAlignmentModifier", errors: errors)
+
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "MultilineTextAlignmentModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.TextAlignment(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "MultilineTextAlignmentModifier", argument: "alignment")
+        }
+        self = .multilineTextAlignmentWithSwiftUICoreTextAlignment(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

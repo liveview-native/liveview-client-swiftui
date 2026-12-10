@@ -15,6 +15,7 @@ extension MenuButtonStyleModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "MenuButtonStyleModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyMenuButtonStyle(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "MenuButtonStyleModifier", argument: "style")
             }

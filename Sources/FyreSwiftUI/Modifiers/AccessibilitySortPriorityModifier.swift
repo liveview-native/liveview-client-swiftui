@@ -10,23 +10,28 @@ extension AccessibilitySortPriorityModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilitySortPriority" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Double(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilitySortPriorityModifier", argument: "sortPriority")
-            }
-            self = .accessibilitySortPriority(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AccessibilitySortPriorityModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilitySortPriorityModifier", argument: "sortPriority")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilitySortPriorityModifier", errors: errors)
+        guard let value0 = Swift.Double(finiteSyntax: arg0.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "AccessibilitySortPriorityModifier",
+                argument: "sortPriority",
+                reason: "sortPriority must be a finite number"
+            )
+        }
+        self = .accessibilitySortPriority(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .accessibilitySortPriority(let value0):
-            _content.accessibilitySortPriority(value0)
+            if value0.isFinite {
+                _content.accessibilitySortPriority(value0)
+            } else {
+                _content
+            }
         }
     }
 }

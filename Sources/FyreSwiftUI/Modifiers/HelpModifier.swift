@@ -14,7 +14,8 @@ extension HelpModifier: RuntimeViewModifier {
     public static var baseName: String { "help" }
 
     public init(syntax: ModifierCall) throws {
-        guard let text = syntax.arguments.first.flatMap({ String(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "HelpModifier")
+        guard let text = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "HelpModifier", argument: "text")
         }
         self = .help(text)

@@ -73,6 +73,13 @@ public final class ModifierParser {
     /// Parses an input modifier syntax string into a collection of modifiers,
     /// returning a cached result when available.
     public func parse(_ input: String) -> ParsedModifierCollection {
+        // Reject oversized inputs BEFORE touching the LRU cache so multi-megabyte
+        // adversarial style strings are never retained as cache keys.
+        let byteCount = input.utf8.count
+        if byteCount > Self.maxInputBytes {
+            return Self.makeOversizedResult(input: input, byteCount: byteCount)
+        }
+
         if cachedRegistryGeneration != registry.modifierGeneration {
             cache.removeAll()
             cachedRegistryGeneration = registry.modifierGeneration
@@ -85,21 +92,25 @@ public final class ModifierParser {
         return result
     }
 
+    private static func makeOversizedResult(input: String, byteCount: Int) -> ParsedModifierCollection {
+        let issue = ModifierResolutionIssue(
+            code: "FYRE-MOD-004",
+            name: "style",
+            rawSyntax: String(input.prefix(80)),
+            message: "Modifier style string exceeds maximum length of \(maxInputBytes) bytes (\(byteCount) bytes) — rejected.",
+            hint: "Reduce the style attribute size below \(maxInputBytes) bytes."
+        )
+        modifierLogger.warning("\(issue.message, privacy: .public)")
+        return ParsedModifierCollection(modifiers: [], parseIssues: [issue])
+    }
+
     private static func parseUncached(
         _ input: String,
         registry: FyreElementRegistry
     ) -> ParsedModifierCollection {
         let byteCount = input.utf8.count
         if byteCount > maxInputBytes {
-            let issue = ModifierResolutionIssue(
-                code: "FYRE-MOD-004",
-                name: "style",
-                rawSyntax: String(input.prefix(80)),
-                message: "Modifier style string exceeds maximum length of \(maxInputBytes) bytes (\(byteCount) bytes) — rejected.",
-                hint: "Reduce the style attribute size below \(maxInputBytes) bytes."
-            )
-            modifierLogger.warning("\(issue.message, privacy: .public)")
-            return ParsedModifierCollection(modifiers: [], parseIssues: [issue])
+            return makeOversizedResult(input: input, byteCount: byteCount)
         }
 
         let parsed = ModifierSyntaxParser.parseChains(from: input, maxModifiers: maxModifiersPerStyle)
@@ -113,7 +124,11 @@ public final class ModifierParser {
                 message: "Modifier style string exceeded maximum of \(maxModifiersPerStyle) modifiers — truncated.",
                 hint: "Limit chained modifiers in a single style attribute to at most \(maxModifiersPerStyle)."
             )
-            parseIssues.append(issue)
+            if parseIssues.count < ModifierSyntaxParser.maxParseIssues {
+                parseIssues.append(issue)
+            } else if !parseIssues.isEmpty {
+                parseIssues[parseIssues.count - 1] = issue
+            }
         }
 
         for issue in parseIssues {
@@ -127,11 +142,15 @@ public final class ModifierParser {
     }
 
     /// Doubly-linked O(1) LRU cache for parsed modifier collections.
+    ///
+    /// Uses `unowned(unsafe)` for back-pointers (`prev`) to avoid ARC weak side-table
+    /// allocations. All list mutations (`insertAtFront`, `remove`, `removeAll`) clear
+    /// `prev`/`next` before releasing strong ownership in `storage`.
     private final class LRUCache {
         private final class Entry {
             let key: String
             var value: ParsedModifierCollection
-            weak var prev: Entry?
+            unowned(unsafe) var prev: Entry?
             var next: Entry?
 
             init(key: String, value: ParsedModifierCollection) {
@@ -228,32 +247,27 @@ public final class ModifierParser {
 
 // MARK: - Modifier Collection (ViewModifier)
 
-public struct ModifierCollection: ViewModifier {
+public struct ModifierCollection: ViewModifier, Sendable {
+    /// Shared empty collection so views can apply `.modifier(parsed?.allAsViewModifiers ?? .empty)`
+    /// unconditionally without introducing extra conditional structural branches.
+    public nonisolated static let empty = ModifierCollection()
+
     public var modifiers: [AnyRuntimeViewModifier]
 
-    public init(modifiers: [AnyRuntimeViewModifier] = []) {
+    public nonisolated init(modifiers: [AnyRuntimeViewModifier] = []) {
         self.modifiers = modifiers
     }
 
     @ViewBuilder
     public func body(content: Content) -> some View {
-        switch modifiers.count {
-        case 0:
+        if modifiers.isEmpty {
             content
-        case 1:
-            modifiers[0].apply(to: content)
-        case 2:
-            modifiers[1].apply(to: modifiers[0].apply(to: content))
-        case 3:
-            modifiers[2].apply(to: modifiers[1].apply(to: modifiers[0].apply(to: content)))
-        case 4:
-            modifiers[3].apply(to: modifiers[2].apply(to: modifiers[1].apply(to: modifiers[0].apply(to: content))))
-        default:
-            applyMany(to: content)
+        } else {
+            applyAll(to: content)
         }
     }
 
-    private func applyMany(to content: Content) -> AnyView {
+    private func applyAll(to content: Content) -> AnyView {
         var current = modifiers[0].apply(to: content)
         for index in 1..<modifiers.count {
             current = modifiers[index].apply(to: current)
@@ -305,6 +319,9 @@ public enum AnyRuntimeViewModifierError: Error, LocalizedError {
 
 /// Describes why a modifier call in `style="..."` could not be resolved.
 public struct ModifierResolutionIssue: Sendable, Equatable {
+    /// Maximum length preserved for `rawSyntax` snippets in diagnostics and cached entries.
+    public static let maxRawSyntaxLength = 160
+
     public let code: String
     public let name: String
     public let rawSyntax: String
@@ -320,9 +337,18 @@ public struct ModifierResolutionIssue: Sendable, Equatable {
     ) {
         self.code = code
         self.name = name
-        self.rawSyntax = rawSyntax
+        self.rawSyntax = Self.truncateRawSyntax(rawSyntax)
         self.message = message
         self.hint = hint
+    }
+
+    internal static func truncateRawSyntax(_ text: String, maxCharacters: Int = maxRawSyntaxLength) -> String {
+        guard maxCharacters > 0 else { return "" }
+        guard text.count > maxCharacters else { return text }
+        if maxCharacters <= 3 {
+            return String(text.prefix(maxCharacters))
+        }
+        return String(text.prefix(maxCharacters - 3)) + "..."
     }
 }
 
@@ -342,7 +368,13 @@ public struct ParsedModifier: @unchecked Sendable {
     public init(_ node: ModifierCall, registry: FyreElementRegistry) {
         let modifierName = node.name
         self.name = modifierName
-        let callSnippet = "\(modifierName)(\(node.argumentsDescription))"
+        let rawCallText: String
+        if let rawSource = node.rawSource, !rawSource.isEmpty {
+            rawCallText = rawSource
+        } else {
+            rawCallText = node.boundedDescription(maxCharacters: ModifierResolutionIssue.maxRawSyntaxLength)
+        }
+        let callSnippet = ModifierResolutionIssue.truncateRawSyntax(rawCallText)
         self.rawSyntax = callSnippet
 
         let textResult = registry.resolveTextModifierWithDiagnostic(named: modifierName, syntax: node)
@@ -402,14 +434,48 @@ public struct ParsedModifier: @unchecked Sendable {
 public struct ParsedModifierCollection: @unchecked Sendable {
     public let modifiers: [ParsedModifier]
     private let parseIssues: [ModifierResolutionIssue]
+    private let cachedViewModifiers: ModifierCollection
 
     /// Stored O(1) indicator for whether any modifier or chain-level parse issue was recorded.
     public let hasIssues: Bool
 
+    /// `FYRE-MOD-003` issues for modifiers that only support context-specific elements
+    /// (`Text`, `Image`, or `Shape`) and are skipped when applied to a generic `View`.
+    public let viewContextDropIssues: [ModifierResolutionIssue]
+
     public init(modifiers: [ParsedModifier], parseIssues: [ModifierResolutionIssue] = []) {
         self.modifiers = modifiers
         self.parseIssues = parseIssues
-        self.hasIssues = !parseIssues.isEmpty || modifiers.contains(where: { $0.issue != nil })
+
+        var viewMods: [AnyRuntimeViewModifier] = []
+        viewMods.reserveCapacity(modifiers.count)
+        var dropIssues: [ModifierResolutionIssue] = []
+        var anyModifierIssue = false
+
+        for modifier in modifiers {
+            if let viewMod = modifier.viewModifier {
+                viewMods.append(viewMod)
+            } else if modifier.issue != nil {
+                anyModifierIssue = true
+            } else if dropIssues.count < ModifierSyntaxParser.maxParseIssues {
+                var contexts: [String] = []
+                if modifier.textModifier != nil { contexts.append("Text") }
+                if modifier.imageModifier != nil { contexts.append("Image") }
+                if modifier.shapeModifier != nil { contexts.append("Shape") }
+                let contextDesc = contexts.isEmpty ? "context-specific elements" : contexts.joined(separator: "/")
+                dropIssues.append(ModifierResolutionIssue(
+                    code: "FYRE-MOD-003",
+                    name: modifier.name,
+                    rawSyntax: modifier.rawSyntax,
+                    message: "Modifier '\(modifier.rawSyntax)' is only supported on \(contextDesc) and cannot be applied to a generic View — skipped.",
+                    hint: "Use '.\(modifier.name)(...)' on a compatible element type (\(contextDesc))."
+                ))
+            }
+        }
+
+        self.cachedViewModifiers = ModifierCollection(modifiers: viewMods)
+        self.viewContextDropIssues = dropIssues
+        self.hasIssues = !parseIssues.isEmpty || anyModifierIssue
     }
 
     /// Structured resolution issues for modifiers that were unknown, invalid, or rejected at parse time.
@@ -426,11 +492,27 @@ public struct ParsedModifierCollection: @unchecked Sendable {
         issues.map(\.name)
     }
 
-    /// All modifiers that have `RuntimeViewModifier` conformance.
+    /// All modifiers that have `RuntimeViewModifier` conformance, precomputed once at parse time.
     /// Used for generic views where all modifiers are applied as `ViewModifier`s.
+    ///
+    /// Emits deduplicated `FYRE-MOD-003` diagnostics if any context-only (`Text`/`Image`/`Shape`)
+    /// modifier was dropped in generic `View` context.
     @MainActor
     public var allAsViewModifiers: ModifierCollection {
-        ModifierCollection(modifiers: modifiers.compactMap(\.viewModifier))
+        if !viewContextDropIssues.isEmpty {
+            for issue in viewContextDropIssues {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .modifier,
+                    code: issue.code,
+                    message: issue.message,
+                    hint: issue.hint,
+                    dedupeKey: "mod-view-compat:\(issue.rawSyntax)",
+                    deferSessionRecord: true
+                )
+            }
+        }
+        return cachedViewModifiers
     }
 
     // MARK: - Text Application

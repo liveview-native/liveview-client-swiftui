@@ -12,54 +12,49 @@ extension TextInputSuggestionsModifier: RuntimeViewModifier {
     public static var baseName: String { "textInputSuggestions" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-//        do {
-//            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Data(syntax: $0.expression) }) else {
-//                throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "data")
-//            }
-//            guard let id = syntax.argument(named: "id").flatMap({ Swift.KeyPath<Data.Element, AnyHashable>(syntax: $0.expression) }) else {
-//                throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "id")
-//            }
-//            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-//                throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "content")
-//            }
-//            self = .textInputSuggestionsWithDataSwiftKeyPathDataElementAnyHashableView(value0, id: id, content: content)
-//            return
-//        } catch {
-//            errors.append(error)
-//        }
-//        do {
-//            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Data(syntax: $0.expression) }) else {
-//                throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "data")
-//            }
-//            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-//                throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "content")
-//            }
-//            self = .textInputSuggestionsWithDataView(value0, content: content)
-//            return
-//        } catch {
-//            errors.append(error)
-//        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "suggestions")
-            }
-            self = .textInputSuggestionsWithView(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TextInputSuggestionsModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "TextInputSuggestionsModifier", argument: "suggestions")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "TextInputSuggestionsModifier", errors: errors)
+        guard let value0 = ViewReference(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "TextInputSuggestionsModifier",
+                argument: "suggestions",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .textInputSuggestionsWithView(value0)
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .textInputSuggestionsWithView(let value0):
-            _content.textInputSuggestions({ value0 })
-//        case .textInputSuggestionsWithDataSwiftKeyPathDataElementAnyHashableView(let value0, id: let id, content: let content):
-//            _content.textInputSuggestions(value0, id: id, content: { content })
-//        case .textInputSuggestionsWithDataView(let value0, content: let content):
-//            _content.textInputSuggestions(value0, content: { content })
+            TextInputSuggestionsHost(suggestions: value0, content: _content)
+        }
+    }
+}
+
+private struct TextInputSuggestionsHost<Content: View>: View {
+    let suggestions: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.textInputSuggestions {
+            suggestions
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

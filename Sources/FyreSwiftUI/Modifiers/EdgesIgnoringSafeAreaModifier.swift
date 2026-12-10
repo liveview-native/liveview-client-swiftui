@@ -16,6 +16,7 @@ extension EdgesIgnoringSafeAreaModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "EdgesIgnoringSafeAreaModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Edge.Set(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "EdgesIgnoringSafeAreaModifier", argument: "edges")
                 }

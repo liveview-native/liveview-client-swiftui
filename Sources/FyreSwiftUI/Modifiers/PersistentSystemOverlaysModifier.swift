@@ -7,7 +7,6 @@ import SwiftUI
 /// <vstack modifiers="persistentSystemOverlays(.visible)">...</vstack>
 /// <vstack modifiers="persistentSystemOverlays(.automatic)">...</vstack>
 /// ```
-#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 public enum PersistentSystemOverlaysModifier: @unchecked Sendable {
     case persistentSystemOverlays(Visibility)
@@ -18,8 +17,20 @@ extension PersistentSystemOverlaysModifier: RuntimeViewModifier {
     public static var baseName: String { "persistentSystemOverlays" }
 
     public init(syntax: ModifierCall) throws {
-        guard let visibility = syntax.arguments.first.flatMap({ Visibility(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "PersistentSystemOverlaysModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "PersistentSystemOverlaysModifier", argument: "visibility")
+        }
+        guard let visibility = Visibility(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "PersistentSystemOverlaysModifier",
+                argument: "visibility",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as Visibility"
+            )
         }
         self = .persistentSystemOverlays(visibility)
     }
@@ -32,4 +43,3 @@ extension PersistentSystemOverlaysModifier: RuntimeViewModifier {
         }
     }
 }
-#endif

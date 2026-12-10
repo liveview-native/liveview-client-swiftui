@@ -16,7 +16,8 @@ extension ContentTransitionModifier: RuntimeViewModifier {
     public static var baseName: String { "contentTransition" }
 
     public init(syntax: ModifierCall) throws {
-        guard let transition = syntax.arguments.first.flatMap({ ContentTransition(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ContentTransitionModifier")
+        guard let transition = syntax.unlabeledArgument(at: 0).flatMap({ ContentTransition(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ContentTransitionModifier", argument: "transition")
         }
         self = .contentTransition(transition)

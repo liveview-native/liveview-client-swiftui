@@ -19,8 +19,9 @@ extension HoverEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "hoverEffect" }
 
     public init(syntax: ModifierCall) throws {
-        let effect = syntax.arguments.first.flatMap({ HoverEffect(syntax: $0.expression) }) ?? .automatic
-        let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "HoverEffectModifier")
+        let effect: HoverEffect = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "effect", default: .automatic, modifier: "HoverEffectModifier")
+        let isEnabled: Bool = try syntax.parseDefaultArgument(named: "isEnabled", default: true, modifier: "HoverEffectModifier")
         self = .hoverEffect(effect, isEnabled: isEnabled)
     }
 
@@ -28,7 +29,10 @@ extension HoverEffectModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .hoverEffect(let effect, let isEnabled):
-            if isEnabled {
+            if #available(iOS 18.0, tvOS 18.0, visionOS 2.0, *) {
+                // Single view branch prevents `_ConditionalContent` flips from resetting child `@State`.
+                _content.hoverEffect(effect, isEnabled: isEnabled)
+            } else if isEnabled {
                 applyConcreteHoverEffect(_content.hoverEffect, effect)
             } else {
                 _content

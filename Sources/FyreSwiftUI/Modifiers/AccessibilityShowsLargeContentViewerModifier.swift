@@ -50,10 +50,10 @@ extension AccessibilityShowsLargeContentViewerModifier: RuntimeViewModifier {
         case .accessibilityShowsLargeContentViewerWithView(let value0Any):
             if #available(iOS 15.0, macOS 12.0, tvOS 15.0, watchOS 8.0, *) {
                 if let value0 = value0Any as? ViewReference {
-        _content.accessibilityShowsLargeContentViewer({ value0 })
-    } else {
-        _content
-    }
+                    _content.accessibilityShowsLargeContentViewer({ value0.environment(\.fyreStackAxis, nil) })
+                } else {
+                    _content
+                }
             } else {
                 _content
             }

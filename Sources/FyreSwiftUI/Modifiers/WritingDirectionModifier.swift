@@ -11,6 +11,7 @@ extension WritingDirectionModifier: RuntimeViewModifier {
     public static var baseName: String { "writingDirection" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: ["strategy"], maxUnlabeled: 0, modifier: "WritingDirectionModifier")
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {

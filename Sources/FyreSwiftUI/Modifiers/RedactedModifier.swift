@@ -14,6 +14,7 @@ extension RedactedModifier: RuntimeViewModifier {
     public static var baseName: String { "redacted" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: ["reason"], maxUnlabeled: 0, modifier: "RedactedModifier")
         guard let reason = syntax.argument(named: "reason").flatMap({ RedactionReasons(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "RedactedModifier", argument: "reason")
         }

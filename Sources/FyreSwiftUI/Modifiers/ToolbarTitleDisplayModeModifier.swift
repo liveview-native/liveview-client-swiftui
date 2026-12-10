@@ -11,6 +11,7 @@ extension ToolbarTitleDisplayModeModifier: RuntimeViewModifier {
     public static var baseName: String { "toolbarTitleDisplayMode" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ToolbarTitleDisplayModeModifier")
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {

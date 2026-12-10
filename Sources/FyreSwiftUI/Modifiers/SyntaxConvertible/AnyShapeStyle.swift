@@ -19,26 +19,41 @@ extension AnyShapeStyle: SyntaxConvertible {
 
         while true {
             if case .member(let base?, let name) = current {
-                switch name {
-                case "secondary":
-                    transforms.append(.secondary)
-                    current = base
-                    continue
-                case "tertiary":
-                    transforms.append(.tertiary)
-                    current = base
-                    continue
-                case "quaternary":
-                    transforms.append(.quaternary)
-                    current = base
-                    continue
-                case "quinary":
-                    transforms.append(.quinary)
-                    current = base
-                    continue
-                default:
-                    // Could be Color.red or similar qualified base — stop peeling.
-                    break
+                // Do not strip `.secondary`/`.tertiary`/etc. when `base` is a qualified type namespace
+                // such as `Color.secondary` or `HierarchicalShapeStyle.secondary`.
+                let isQualifiedStyleNamespace: Bool
+                if let basePath = base.dottedIdentifierPath,
+                   ModifierExpr.matchesAllowedTypePath(
+                       basePath,
+                       allowedTypes: ["Color", "HierarchicalShapeStyle"]
+                   ) {
+                    isQualifiedStyleNamespace = true
+                } else {
+                    isQualifiedStyleNamespace = false
+                }
+
+                if !isQualifiedStyleNamespace {
+                    switch name {
+                    case "secondary":
+                        transforms.append(.secondary)
+                        current = base
+                        continue
+                    case "tertiary":
+                        transforms.append(.tertiary)
+                        current = base
+                        continue
+                    case "quaternary":
+                        transforms.append(.quaternary)
+                        current = base
+                        continue
+                    case "quinary":
+                        transforms.append(.quinary)
+                        current = base
+                        continue
+                    default:
+                        // Could be Color.red or similar qualified base — stop peeling.
+                        break
+                    }
                 }
             } else if case .call(let functionCall) = current,
                       case .member(let base?, let methodName) = functionCall.callee {
@@ -46,8 +61,7 @@ extension AnyShapeStyle: SyntaxConvertible {
                 case "opacity":
                     guard functionCall.arguments.count == 1,
                           let firstArg = functionCall.unlabeledArgument(at: 0),
-                          let opacity = Double(syntax: firstArg.expression),
-                          opacity.isFinite else {
+                          let opacity = Double(finiteSyntax: firstArg.expression) else {
                         return nil
                     }
                     transforms.append(.opacity(opacity))
@@ -107,16 +121,10 @@ extension AnyShapeStyle: SyntaxConvertible {
     // MARK: - Base Style Parsing
 
     private static func parseBaseStyle(_ syntax: ModifierExpr) -> AnyShapeStyle? {
-        // Try Color first (handles .red, Color.red, Color(red:green:blue:), etc.)
-        if let color = Color(syntax: syntax) {
-            return AnyShapeStyle(color)
-        }
-
-        // Standalone static properties require `base == nil`
-        if case .member(let base, let name) = syntax,
-           base == nil {
-
-            // Hierarchical styles
+        // Resolve implicit or explicitly qualified HierarchicalShapeStyle members BEFORE Color,
+        // so `.primary` / `.secondary` preserve SwiftUI hierarchical foreground semantics while
+        // `Color.primary` / `Color.secondary` fall through to `Color(syntax:)`.
+        if let name = syntax.memberName(allowingBase: "HierarchicalShapeStyle") {
             switch name {
             case "primary":
                 return AnyShapeStyle(HierarchicalShapeStyle.primary)
@@ -131,8 +139,38 @@ extension AnyShapeStyle: SyntaxConvertible {
             default:
                 break
             }
+        }
 
-            // Semantic styles
+        // Try Color (handles .red, Color.red, Color.primary, Color.secondary, Color(red:green:blue:), etc.)
+        if let color = Color(syntax: syntax) {
+            return AnyShapeStyle(color)
+        }
+
+        // Materials (implicit `.regularMaterial` or qualified `Material.regularMaterial`)
+        if let name = syntax.memberName(allowingBase: "Material") {
+            switch name {
+            case "ultraThinMaterial":
+                return AnyShapeStyle(Material.ultraThinMaterial)
+            case "thinMaterial":
+                return AnyShapeStyle(Material.thinMaterial)
+            case "regularMaterial":
+                return AnyShapeStyle(Material.regularMaterial)
+            case "thickMaterial":
+                return AnyShapeStyle(Material.thickMaterial)
+            case "ultraThickMaterial":
+                return AnyShapeStyle(Material.ultraThickMaterial)
+            #if !os(watchOS) && !os(tvOS)
+            case "bar":
+                return AnyShapeStyle(Material.bar)
+            #endif
+            default:
+                break
+            }
+        }
+
+        // Standalone semantic styles require `base == nil`
+        if case .member(let base, let name) = syntax,
+           base == nil {
             switch name {
             case "foreground":
                 return AnyShapeStyle(ForegroundStyle())
@@ -155,26 +193,6 @@ extension AnyShapeStyle: SyntaxConvertible {
             #if !os(visionOS)
             case "windowBackground":
                 return AnyShapeStyle(WindowBackgroundShapeStyle.windowBackground)
-            #endif
-            default:
-                break
-            }
-
-            // Materials
-            switch name {
-            case "ultraThinMaterial":
-                return AnyShapeStyle(Material.ultraThinMaterial)
-            case "thinMaterial":
-                return AnyShapeStyle(Material.thinMaterial)
-            case "regularMaterial":
-                return AnyShapeStyle(Material.regularMaterial)
-            case "thickMaterial":
-                return AnyShapeStyle(Material.thickMaterial)
-            case "ultraThickMaterial":
-                return AnyShapeStyle(Material.ultraThickMaterial)
-            #if !os(watchOS) && !os(tvOS)
-            case "bar":
-                return AnyShapeStyle(Material.bar)
             #endif
             default:
                 break

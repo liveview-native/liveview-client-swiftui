@@ -12,6 +12,7 @@ extension GridCellUnsizedAxesModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "GridCellUnsizedAxesModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Axis.Set(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "GridCellUnsizedAxesModifier", argument: "axes")
             }

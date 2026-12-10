@@ -15,71 +15,51 @@ extension AccessibilityInputLabelsModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityInputLabels" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ [SwiftUICore.Text](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabels")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "isEnabled")
-            }
-            self = .accessibilityInputLabelsWithArraySwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityInputLabelsModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabels")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ [SwiftUICore.LocalizedStringKey](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabelKeys")
+
+        let isEnabled: Swift.Bool?
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let parsed = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityInputLabelsModifier", argument: "isEnabled", reason: "expected Bool")
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "isEnabled")
-            }
-            self = .accessibilityInputLabelsWithArraySwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+            isEnabled = parsed
+        } else {
+            isEnabled = nil
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ [String](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabels")
+
+        let expr = arg0.expression
+        if let isEnabled {
+            if let value0 = [SwiftUICore.Text](syntax: expr) {
+                self = .accessibilityInputLabelsWithArraySwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "isEnabled")
+            if let value0 = [SwiftUICore.LocalizedStringKey](syntax: expr) {
+                self = .accessibilityInputLabelsWithArraySwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            self = .accessibilityInputLabelsWithArrayStringSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+            if let value0 = [String](syntax: expr) {
+                self = .accessibilityInputLabelsWithArrayStringSwiftBool(value0, isEnabled: isEnabled)
+                return
+            }
+        } else {
+            if let value0 = [SwiftUICore.Text](syntax: expr) {
+                self = .accessibilityInputLabelsWithArraySwiftUICoreText(value0)
+                return
+            }
+            if let value0 = [SwiftUICore.LocalizedStringKey](syntax: expr) {
+                self = .accessibilityInputLabelsWithArraySwiftUICoreLocalizedStringKey(value0)
+                return
+            }
+            if let value0 = [String](syntax: expr) {
+                self = .accessibilityInputLabelsWithArrayString(value0)
+                return
+            }
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ [SwiftUICore.Text](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabels")
-            }
-            self = .accessibilityInputLabelsWithArraySwiftUICoreText(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ [SwiftUICore.LocalizedStringKey](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabelKeys")
-            }
-            self = .accessibilityInputLabelsWithArraySwiftUICoreLocalizedStringKey(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ [String](syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabels")
-            }
-            self = .accessibilityInputLabelsWithArrayString(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityInputLabelsModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityInputLabelsModifier", argument: "inputLabels", reason: "expected [Text], [LocalizedStringKey], or [String]")
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

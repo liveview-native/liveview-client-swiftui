@@ -18,7 +18,8 @@ extension BadgeProminenceModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        guard let prominence = syntax.arguments.first.flatMap({ BadgeProminence(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "BadgeProminenceModifier")
+        guard let prominence = syntax.unlabeledArgument(at: 0).flatMap({ BadgeProminence(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "BadgeProminenceModifier", argument: "prominence")
         }
         self = .badgeProminence(prominence)

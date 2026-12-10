@@ -267,51 +267,118 @@ public enum ShowcaseFixtures {
         ]
     }
 
+    /// Extracts deduplicated `style="..."` / `style='...'` attribute values from a VML string
+    /// so `ModifierParser` can be prewarmed before opening a tab or rendering frame 1.
+    public static func extractStyleStrings(from vml: String) -> [String] {
+        var styles: [String] = []
+        var seen: Set<String> = []
+        let bytes = Array(vml.utf8)
+        let count = bytes.count
+        var i = 0
+
+        // ASCII constants: 's','t','y','l','e','=','"','\'',' ','\t','\n','\r'
+        while i + 6 < count {
+            if bytes[i] == 0x73, // s
+               bytes[i + 1] == 0x74, // t
+               bytes[i + 2] == 0x79, // y
+               bytes[i + 3] == 0x6C, // l
+               bytes[i + 4] == 0x65 // e
+            {
+                let hasLeadingBoundary = i == 0
+                    || bytes[i - 1] == 0x20
+                    || bytes[i - 1] == 0x09
+                    || bytes[i - 1] == 0x0A
+                    || bytes[i - 1] == 0x0D
+                if hasLeadingBoundary {
+                    var cursor = i + 5
+                    while cursor < count && (bytes[cursor] == 0x20 || bytes[cursor] == 0x09 || bytes[cursor] == 0x0A || bytes[cursor] == 0x0D) {
+                        cursor += 1
+                    }
+                    if cursor < count && bytes[cursor] == 0x3D { // '='
+                        cursor += 1
+                        while cursor < count && (bytes[cursor] == 0x20 || bytes[cursor] == 0x09 || bytes[cursor] == 0x0A || bytes[cursor] == 0x0D) {
+                            cursor += 1
+                        }
+                        if cursor < count && (bytes[cursor] == 0x22 || bytes[cursor] == 0x27) { // '"' or '\''
+                            let quote = bytes[cursor]
+                            cursor += 1
+                            let valueStart = cursor
+                            while cursor < count && bytes[cursor] != quote {
+                                cursor += 1
+                            }
+                            if cursor < count {
+                                if let raw = String(bytes: bytes[valueStart..<cursor], encoding: .utf8), !raw.isEmpty {
+                                    let decoded = decodeBasicXMLEntities(raw)
+                                    if seen.insert(decoded).inserted {
+                                        styles.append(decoded)
+                                    }
+                                }
+                                i = cursor + 1
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+
+        return styles
+    }
+
+    private static func decodeBasicXMLEntities(_ value: String) -> String {
+        guard value.contains("&") else { return value }
+        return value
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+
     // MARK: - Subtree Lookup & Mutation Builders
 
-    /// Finds a node in `root` by its engine-assigned `FyreNodeID`.
+    /// Finds a node in `root` by its engine-assigned `FyreNodeID` iteratively.
     public static func findNode(withID targetID: FyreNodeID, in root: FyreSubtreeNode) -> FyreSubtreeNode? {
-        if root.id == targetID {
-            return root
-        }
-        for child in root.children {
-            if let match = findNode(withID: targetID, in: child) {
-                return match
+        var stack: [FyreSubtreeNode] = [root]
+        while let current = stack.popLast() {
+            if current.id == targetID {
+                return current
+            }
+            for child in current.children.reversed() {
+                stack.append(child)
             }
         }
         return nil
     }
 
-    /// Finds an element node in `root` by its exact case-sensitive `id` attribute.
+    /// Finds an element node in `root` by its exact case-sensitive `id` attribute iteratively.
     public static func findElement(withElementID elementID: String, in root: FyreSubtreeNode) -> FyreSubtreeNode? {
-        if root.kind == .element && root.attributes["id"] == elementID {
-            return root
-        }
-        for child in root.children {
-            if let match = findElement(withElementID: elementID, in: child) {
-                return match
+        var stack: [FyreSubtreeNode] = [root]
+        while let current = stack.popLast() {
+            if current.kind == .element && current.attributes["id"] == elementID {
+                return current
+            }
+            for child in current.children.reversed() {
+                stack.append(child)
             }
         }
         return nil
     }
 
-    /// Indexes all element nodes with an `id` attribute in a single O(N) pass.
+    /// Indexes all element nodes with an `id` attribute in a single iterative O(N) pass.
     public static func indexElementsByID(in root: FyreSubtreeNode) -> [String: FyreSubtreeNode] {
         var index: [String: FyreSubtreeNode] = [:]
-        collectElementsByID(root, into: &index)
+        var stack: [FyreSubtreeNode] = [root]
+        while let current = stack.popLast() {
+            if current.kind == .element, let elementID = current.attributes["id"] {
+                index[elementID] = current
+            }
+            for child in current.children.reversed() {
+                stack.append(child)
+            }
+        }
         return index
-    }
-
-    private static func collectElementsByID(
-        _ node: FyreSubtreeNode,
-        into index: inout [String: FyreSubtreeNode]
-    ) {
-        if node.kind == .element, let elementID = node.attributes["id"] {
-            index[elementID] = node
-        }
-        for child in node.children {
-            collectElementsByID(child, into: &index)
-        }
     }
 
     /// Builds a `RenderOp` updating the textual display of the element identified by `elementID`.

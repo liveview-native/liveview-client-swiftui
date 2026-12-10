@@ -3,7 +3,7 @@ import SwiftUI
 #if os(watchOS)
 extension VerticalPageTabViewStyle.TransitionStyle: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBases: ["VerticalPageTabViewStyle.TransitionStyle", "TransitionStyle"]) else {
             return nil
         }
 

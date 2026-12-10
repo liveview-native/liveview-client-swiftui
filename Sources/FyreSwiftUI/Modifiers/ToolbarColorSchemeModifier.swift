@@ -16,9 +16,19 @@ extension ToolbarColorSchemeModifier: RuntimeViewModifier {
         if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
             do {
                 try syntax.validateArguments(allowedLabels: ["for"], maxUnlabeled: 1, modifier: "ToolbarColorSchemeModifier")
+                guard syntax.unlabeledArgument(at: 0) != nil else {
+                    throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarColorSchemeModifier", argument: "colorScheme")
+                }
                 let value0: SwiftUICore.ColorScheme? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "colorScheme", modifier: "ToolbarColorSchemeModifier")
-                guard let `for` = syntax.argument(named: "for").flatMap({ SwiftUI.ToolbarPlacement(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarColorSchemeModifier", argument: "bars")
+                guard let forArg = syntax.argument(named: "for") else {
+                    throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarColorSchemeModifier", argument: "for")
+                }
+                guard let `for` = SwiftUI.ToolbarPlacement(syntax: forArg.expression) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "ToolbarColorSchemeModifier",
+                        argument: "for",
+                        reason: "could not parse '\(forArg.expression.boundedDescription())' as ToolbarPlacement"
+                    )
                 }
                 self = .toolbarColorScheme(value0 as Any, for: `for`)
                 return

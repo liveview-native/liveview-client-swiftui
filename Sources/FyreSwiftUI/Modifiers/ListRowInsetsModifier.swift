@@ -10,16 +10,33 @@ extension ListRowInsetsModifier: RuntimeViewModifier {
     public static var baseName: String { "listRowInsets" }
 
     public init(syntax: ModifierCall) throws {
-        // Parse EdgeInsets(top:leading:bottom:trailing:) or nil
-        let value0: EdgeInsets? = syntax.unlabeledArgument(at: 0).flatMap({ EdgeInsets(syntax: $0.expression) })
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ListRowInsetsModifier")
+        let value0: EdgeInsets? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "insets", modifier: "ListRowInsetsModifier")
+        if let value0 {
+            guard value0.top.isFinite, value0.leading.isFinite, value0.bottom.isFinite, value0.trailing.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "ListRowInsetsModifier",
+                    argument: "insets",
+                    reason: "EdgeInsets values must be finite"
+                )
+            }
+        }
         self = .listRowInsets(value0)
     }
-    
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .listRowInsets(let value0):
-            _content.listRowInsets(value0)
+            if let value0 {
+                if value0.top.isFinite, value0.leading.isFinite, value0.bottom.isFinite, value0.trailing.isFinite {
+                    _content.listRowInsets(value0)
+                } else {
+                    _content
+                }
+            } else {
+                _content.listRowInsets(Optional<EdgeInsets>.none)
+            }
         }
     }
 }

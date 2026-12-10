@@ -18,23 +18,51 @@ extension KeyboardShortcutModifier: RuntimeViewModifier {
     public static var baseName: String { "keyboardShortcut" }
 
     public init(syntax: ModifierCall) throws {
-        // Try parsing as a KeyboardShortcut first (.defaultAction, .cancelAction)
-        if let firstArg = syntax.arguments.first,
-           let shortcut = KeyboardShortcut(syntax: firstArg.expression) {
-            self = .shortcut(shortcut)
-            return
-        }
-
-        // Try parsing as key + modifiers
-        if let firstArg = syntax.arguments.first,
-           let key = KeyEquivalent(syntax: firstArg.expression) {
-            let modifiers = syntax.argument(named: "modifiers")
-                .flatMap({ EventModifiers(syntax: $0.expression) }) ?? .command
+        if let modifiersArg = syntax.argument(named: "modifiers") {
+            try syntax.validateArguments(allowedLabels: ["modifiers"], maxUnlabeled: 1, modifier: "KeyboardShortcutModifier")
+            guard let firstArg = syntax.unlabeledArgument(at: 0) else {
+                throw ModifierParseError.missingRequiredArgument(modifier: "KeyboardShortcutModifier", argument: "key")
+            }
+            guard let key = KeyEquivalent(syntax: firstArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "KeyboardShortcutModifier",
+                    argument: "key",
+                    reason: "could not parse '\(firstArg.expression.boundedDescription())' as KeyEquivalent"
+                )
+            }
+            guard let modifiers = EventModifiers(syntax: modifiersArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "KeyboardShortcutModifier",
+                    argument: "modifiers",
+                    reason: "could not parse '\(modifiersArg.expression.boundedDescription())' as EventModifiers"
+                )
+            }
             self = .keyAndModifiers(key, modifiers)
             return
         }
 
-        throw ModifierParseError.noMatchingVariant(modifier: "KeyboardShortcutModifier", errors: [])
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "KeyboardShortcutModifier")
+        guard let firstArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "KeyboardShortcutModifier", argument: "shortcut")
+        }
+
+        // Try parsing as a KeyboardShortcut first (.defaultAction, .cancelAction)
+        if let shortcut = KeyboardShortcut(syntax: firstArg.expression) {
+            self = .shortcut(shortcut)
+            return
+        }
+
+        // Try parsing as key with default .command modifier
+        if let key = KeyEquivalent(syntax: firstArg.expression) {
+            self = .keyAndModifiers(key, .command)
+            return
+        }
+
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "KeyboardShortcutModifier",
+            argument: "shortcut",
+            reason: "could not parse '\(firstArg.expression.boundedDescription())' as KeyboardShortcut or KeyEquivalent"
+        )
     }
 
     @ViewBuilder
@@ -50,7 +78,7 @@ extension KeyboardShortcutModifier: RuntimeViewModifier {
 
 extension KeyboardShortcut: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(nil, let name) = syntax else { return nil }
+        guard let name = syntax.memberName(allowingBase: "KeyboardShortcut") else { return nil }
 
         switch name {
         case "defaultAction":
@@ -65,15 +93,16 @@ extension KeyboardShortcut: SyntaxConvertible {
 
 extension KeyEquivalent: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        // Handle string literal like "s" or "a"
+        // Handle single-character string literal like "s" or "a"
         if case .string(let value, _) = syntax,
+           value.count == 1,
            let firstChar = value.first {
             self.init(firstChar)
             return
         }
 
         // Handle member access like .return, .escape, .delete, etc.
-        if case .member(nil, let name) = syntax {
+        if let name = syntax.memberName(allowingBase: "KeyEquivalent") {
             switch name {
             case "return":
                 self = .return
@@ -116,29 +145,46 @@ extension KeyEquivalent: SyntaxConvertible {
 }
 
 extension EventModifiers: SyntaxConvertible {
-    public init?(syntax: ModifierExpr) {
-        guard case .member(nil, let name) = syntax else { return nil }
+    private static func parseSingle(_ syntax: ModifierExpr) -> EventModifiers? {
+        guard let name = syntax.memberName(allowingBase: "EventModifiers") else { return nil }
 
         switch name {
         case "command":
-            self = .command
+            return .command
         case "shift":
-            self = .shift
+            return .shift
         case "option":
-            self = .option
+            return .option
         case "control":
-            self = .control
+            return .control
         case "capsLock":
-            self = .capsLock
+            return .capsLock
         case "numericPad":
-            self = .numericPad
+            return .numericPad
         case "function":
-            self = .function
+            return .function
         case "all":
-            self = .all
+            return .all
         default:
             return nil
         }
+    }
+
+    public init?(syntax: ModifierExpr) {
+        if case .array(let elements) = syntax {
+            var combined = EventModifiers()
+            for element in elements {
+                guard let single = Self.parseSingle(element) else {
+                    return nil
+                }
+                combined.insert(single)
+            }
+            self = combined
+            return
+        }
+
+        guard let single = Self.parseSingle(syntax) else { return nil }
+        self = single
     }
 }
 #endif

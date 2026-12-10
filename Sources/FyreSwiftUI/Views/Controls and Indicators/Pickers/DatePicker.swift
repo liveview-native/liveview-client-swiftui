@@ -18,6 +18,7 @@ struct DatePicker: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @State private var fallbackDate = Date()
 
     private var activeSession: FyreTabSession? {
@@ -34,7 +35,8 @@ struct DatePicker: View {
             return parsed
         }
         if let parsed = node.attributeValue(for: "selection").flatMap(FyreDateParsing.parseISO8601DateTime)
-            ?? node.attributeValue(for: "value").flatMap(FyreDateParsing.parseISO8601DateTime) {
+            ?? node.attributeValue(for: "value").flatMap(FyreDateParsing.parseISO8601DateTime)
+            ?? node.attributeValue(for: "date").flatMap(FyreDateParsing.parseISO8601DateTime) {
             return parsed
         }
         return fallbackDate
@@ -100,7 +102,13 @@ struct DatePicker: View {
                     Self.clampDate(currentDate, lower: lower, upper: upper)
                 )
                 guard isoString != currentISO else { return }
-                activeSession?.editControl(node.id, state: .date(iso8601: isoString))
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .date(iso8601: isoString),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
@@ -111,19 +119,29 @@ struct DatePicker: View {
 
     #if !os(tvOS)
     private var datePickerComponents: DatePickerComponents {
-        guard let displayedComponents else {
+        Self.parseDisplayedComponents(displayedComponents)
+    }
+
+    static func parseDisplayedComponents(_ raw: String?) -> DatePickerComponents {
+        guard let raw else {
             return [.hourAndMinute, .date]
         }
-        let trimmed = displayedComponents.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
-        switch normalized {
-        case "hourAndMinute":
-            return .hourAndMinute
-        case "date":
-            return .date
-        default:
+        let tokens = FyreContainerParsing.splitOptionTokens(raw)
+        guard !tokens.isEmpty else {
             return [.hourAndMinute, .date]
         }
+        var result: DatePickerComponents = []
+        for token in tokens {
+            switch token {
+            case "hourAndMinute":
+                result.insert(.hourAndMinute)
+            case "date":
+                result.insert(.date)
+            default:
+                break
+            }
+        }
+        return result.isEmpty ? [.hourAndMinute, .date] : result
     }
     #endif
 
@@ -136,22 +154,25 @@ struct DatePicker: View {
             if let lower = bounds.lower, let upper = bounds.upper {
                 SwiftUI.DatePicker(selection: selection, in: lower...upper, displayedComponents: datePickerComponents) {
                     node.childrenViews()
+                        .environment(\.fyreStackAxis, nil)
                 }
             } else if let lower = bounds.lower {
                 SwiftUI.DatePicker(selection: selection, in: lower..., displayedComponents: datePickerComponents) {
                     node.childrenViews()
+                        .environment(\.fyreStackAxis, nil)
                 }
             } else if let upper = bounds.upper {
                 SwiftUI.DatePicker(selection: selection, in: ...upper, displayedComponents: datePickerComponents) {
                     node.childrenViews()
+                        .environment(\.fyreStackAxis, nil)
                 }
             } else {
                 SwiftUI.DatePicker(selection: selection, displayedComponents: datePickerComponents) {
                     node.childrenViews()
+                        .environment(\.fyreStackAxis, nil)
                 }
             }
         }
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif

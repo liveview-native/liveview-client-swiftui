@@ -80,11 +80,17 @@ private struct AccessibilityActionKindBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
         content.accessibilityAction(kind) {
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(node.id, name: eventName, detailJSON: "{}")
+            guard !effectiveFrozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(activeNode.id, name: eventName, detailJSON: "{}")
         }
     }
 }
@@ -96,11 +102,17 @@ private struct AccessibilityActionNamedBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
         content.accessibilityAction(named: name) {
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(node.id, name: eventName, detail: ["name": name])
+            guard !effectiveFrozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(activeNode.id, name: eventName, detail: ["name": name])
         }
     }
 }

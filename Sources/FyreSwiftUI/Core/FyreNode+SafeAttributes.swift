@@ -77,7 +77,8 @@ extension FyreNode {
             )
             return nil
         }
-        let cgValue = CGFloat(value)
+        let normalizedValue = (value == 0) ? 0.0 : value
+        let cgValue = CGFloat(normalizedValue)
         guard cgValue.isFinite else {
             FyreDiagnostics.emit(
                 severity: .warning,
@@ -92,7 +93,7 @@ extension FyreNode {
             )
             return nil
         }
-        return cgValue
+        return cgValue == 0 ? 0 : cgValue
     }
 
     /// Parses a finite positive `Double` attribute (`> 0`).
@@ -153,10 +154,12 @@ extension FyreNode {
         return min(max(value, range.lowerBound), range.upperBound)
     }
 
-    /// Parses an ordered, finite `ClosedRange<Double>` from minimum/maximum attributes.
+    /// Parses an ordered, finite, non-degenerate `ClosedRange<Double>` from minimum/maximum attributes.
     ///
-    /// Guarantees `lower <= upper` (normalizing inverted inputs and guarding against
-    /// non-finite spans and invalid defaults) so callers never trap constructing `lower...upper`.
+    /// Guarantees `lower < upper` with a finite span:
+    /// - Normalizes explicitly inverted `min > max` inputs with a `FYRE-ATTR-001` warning.
+    /// - Avoids inverting omitted bounds against defaults (e.g. `min="10"` without `max` expands upper bound).
+    /// - Expands degenerate zero-width `x...x` ranges (or falls back to defaults when expansion cannot advance).
     public func safeClosedRange(
         minAttribute: String,
         maxAttribute: String,
@@ -171,49 +174,133 @@ extension FyreNode {
         if defaultMin.isFinite && defaultMax.isFinite {
             let low = min(defaultMin, defaultMax)
             let high = max(defaultMin, defaultMax)
-            if (high - low).isFinite {
-                safeDefaultLower = low
-                safeDefaultUpper = high
+            if low < high && (high - low).isFinite {
+                safeDefaultLower = low == 0 ? 0.0 : low
+                safeDefaultUpper = high == 0 ? 0.0 : high
+            } else if low == high, (low + 1.0) > low, ((low + 1.0) - low).isFinite {
+                safeDefaultLower = low == 0 ? 0.0 : low
+                safeDefaultUpper = low + 1.0
             } else {
-                safeDefaultLower = 0
-                safeDefaultUpper = 1
+                safeDefaultLower = 0.0
+                safeDefaultUpper = 1.0
             }
         } else {
-            safeDefaultLower = 0
-            safeDefaultUpper = 1
+            safeDefaultLower = 0.0
+            safeDefaultUpper = 1.0
         }
 
-        let rawMin = finiteDouble(for: minAttribute, session: session)
-            ?? fallbackMinAttribute.flatMap { finiteDouble(for: $0, session: session) }
-            ?? safeDefaultLower
-        let rawMax = finiteDouble(for: maxAttribute, session: session)
-            ?? fallbackMaxAttribute.flatMap { finiteDouble(for: $0, session: session) }
-            ?? safeDefaultUpper
+        let defaultSpan = max(1.0, safeDefaultUpper - safeDefaultLower)
 
-        let lower = rawMin.isFinite ? rawMin : safeDefaultLower
-        let upper = rawMax.isFinite ? rawMax : safeDefaultUpper
-        if lower > upper {
+        let explicitMin = finiteDouble(for: minAttribute, session: session)
+            ?? fallbackMinAttribute.flatMap { finiteDouble(for: $0, session: session) }
+        let explicitMax = finiteDouble(for: maxAttribute, session: session)
+            ?? fallbackMaxAttribute.flatMap { finiteDouble(for: $0, session: session) }
+
+        var lower: Double
+        var upper: Double
+
+        switch (explicitMin, explicitMax) {
+        case (let minVal?, let maxVal?):
+            if minVal > maxVal {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Normalized inverted range \(minAttribute)=\(minVal) > \(maxAttribute)=\(maxVal) to \(maxVal)...\(minVal).",
+                    hint: "Ensure '\(minAttribute)' is less than '\(maxAttribute)'.",
+                    node: self,
+                    session: session,
+                    dedupeKey: "attr-range-inv:\(id):\(minAttribute):\(minVal):\(maxVal)",
+                    deferSessionRecord: true
+                )
+                lower = maxVal
+                upper = minVal
+            } else {
+                lower = minVal
+                upper = maxVal
+            }
+
+        case (let minVal?, nil):
+            lower = minVal
+            if minVal < safeDefaultUpper {
+                upper = safeDefaultUpper
+            } else {
+                let expandedUpper = minVal + defaultSpan
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Attribute \(minAttribute)=\(minVal) exceeded default upper bound \(safeDefaultUpper) with '\(maxAttribute)' omitted — expanded upper bound.",
+                    hint: "Specify '\(maxAttribute)' greater than '\(minAttribute)'.",
+                    node: self,
+                    session: session,
+                    dedupeKey: "attr-range-omitted-max:\(id):\(minAttribute):\(minVal)",
+                    deferSessionRecord: true
+                )
+                if expandedUpper.isFinite && expandedUpper > minVal && (expandedUpper - minVal).isFinite {
+                    upper = expandedUpper
+                } else {
+                    return safeDefaultLower...safeDefaultUpper
+                }
+            }
+
+        case (nil, let maxVal?):
+            upper = maxVal
+            if safeDefaultLower < maxVal {
+                lower = safeDefaultLower
+            } else {
+                let expandedLower = maxVal - defaultSpan
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Attribute \(maxAttribute)=\(maxVal) fell below default lower bound \(safeDefaultLower) with '\(minAttribute)' omitted — expanded lower bound.",
+                    hint: "Specify '\(minAttribute)' less than '\(maxAttribute)'.",
+                    node: self,
+                    session: session,
+                    dedupeKey: "attr-range-omitted-min:\(id):\(maxAttribute):\(maxVal)",
+                    deferSessionRecord: true
+                )
+                if expandedLower.isFinite && expandedLower < maxVal && (maxVal - expandedLower).isFinite {
+                    lower = expandedLower
+                } else {
+                    return safeDefaultLower...safeDefaultUpper
+                }
+            }
+
+        case (nil, nil):
+            return safeDefaultLower...safeDefaultUpper
+        }
+
+        if lower == 0 { lower = 0.0 }
+        if upper == 0 { upper = 0.0 }
+
+        if lower == upper {
             FyreDiagnostics.emit(
                 severity: .warning,
                 category: .attribute,
                 code: "FYRE-ATTR-001",
-                message: "Normalized inverted range \(minAttribute)=\(lower) > \(maxAttribute)=\(upper) to \(upper)...\(lower).",
-                hint: "Ensure '\(minAttribute)' is less than or equal to '\(maxAttribute)'.",
+                message: "Degenerate zero-width range \(lower)...\(upper) for '\(minAttribute)'/'\(maxAttribute)' — expanded upper bound.",
+                hint: "Ensure '\(minAttribute)' is strictly less than '\(maxAttribute)'.",
                 node: self,
                 session: session,
-                dedupeKey: "attr-range-inv:\(id):\(minAttribute):\(lower):\(upper)",
+                dedupeKey: "attr-range-degen:\(id):\(minAttribute):\(lower)",
                 deferSessionRecord: true
             )
+            let expandedUpper = lower + defaultSpan
+            if expandedUpper.isFinite && expandedUpper > lower && (expandedUpper - lower).isFinite {
+                upper = expandedUpper == 0 ? 0.0 : expandedUpper
+            } else {
+                return safeDefaultLower...safeDefaultUpper
+            }
         }
-        let orderedLower = min(lower, upper)
-        let orderedUpper = max(lower, upper)
 
-        guard (orderedUpper - orderedLower).isFinite else {
+        guard lower < upper, (upper - lower).isFinite else {
             FyreDiagnostics.emit(
                 severity: .warning,
                 category: .attribute,
                 code: "FYRE-ATTR-001",
-                message: "Range \(orderedLower)...\(orderedUpper) exceeded finite Double span — fell back to \(safeDefaultLower)...\(safeDefaultUpper).",
+                message: "Range \(lower)...\(upper) exceeded finite Double span — fell back to \(safeDefaultLower)...\(safeDefaultUpper).",
                 hint: "Reduce the span between '\(minAttribute)' and '\(maxAttribute)'.",
                 node: self,
                 session: session,
@@ -222,24 +309,138 @@ extension FyreNode {
             )
             return safeDefaultLower...safeDefaultUpper
         }
-        return orderedLower...orderedUpper
+        return lower...upper
     }
 
-    /// Safely parses a URL attribute, optionally resolved relative to `baseURL`.
+    // MARK: - Safe URL Allowlists & Parsing
+
+    /// Default safe web URL schemes (`http`, `https`).
+    public nonisolated static let defaultAllowedURLSchemes: Set<String> = ["http", "https"]
+
+    /// Allowed URL schemes for `<Link>` destinations (`http`, `https`, `mailto`, `tel`, `sms`).
+    public nonisolated static let linkAllowedURLSchemes: Set<String> = ["http", "https", "mailto", "tel", "sms"]
+
+    /// Allowed URL schemes for `<ShareLink>` URL items (`http`, `https`, `mailto`, `tel`).
+    public nonisolated static let shareLinkAllowedURLSchemes: Set<String> = ["http", "https", "mailto", "tel"]
+
+    /// Allowed URL schemes for remote images such as `<AsyncImage>` (`http`, `https`).
+    public nonisolated static let remoteImageAllowedURLSchemes: Set<String> = ["http", "https"]
+
+    /// Parses and validates a raw URL string against `allowedSchemes` without emitting diagnostics.
+    ///
+    /// Rejects dangerous schemes (`file:`, `javascript:`, `data:`, etc.), schemeless URLs,
+    /// `http`/`https` URLs with empty hosts, and `mailto`/`tel`/`sms` URLs with empty payloads.
+    public nonisolated static func sanitizedURL(
+        from raw: String,
+        relativeTo baseURL: URL? = nil,
+        allowedSchemes: Set<String> = FyreNode.defaultAllowedURLSchemes
+    ) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let candidate: URL?
+        if let baseURL, let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
+            candidate = resolved
+        } else {
+            candidate = URL(string: trimmed)
+        }
+
+        guard let url = candidate,
+              let scheme = url.scheme?.lowercased(),
+              !scheme.isEmpty,
+              allowedSchemes.contains(scheme)
+        else {
+            return nil
+        }
+
+        if scheme == "http" || scheme == "https" {
+            guard let host = url.host, !host.isEmpty else {
+                return nil
+            }
+        } else {
+            // Require a non-empty scheme-specific payload (e.g. "mailto:a@b.com", "tel:+15551234").
+            let afterColon = url.absoluteString.dropFirst(scheme.count + 1)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !afterColon.isEmpty else {
+                return nil
+            }
+        }
+
+        return url
+    }
+
+    /// Safely parses a URL attribute, optionally resolved relative to `baseURL`, enforcing
+    /// `allowedSchemes` (defaulting to `http` and `https`) and emitting a `FYRE-ATTR-001`
+    /// diagnostic whenever a non-empty URL is malformed or uses a disallowed scheme.
     public func safeURL(
         for name: String,
         relativeTo baseURL: URL? = nil,
+        allowedSchemes: Set<String> = FyreNode.defaultAllowedURLSchemes,
         session: FyreTabSession? = nil
     ) -> URL? {
-        _ = session
         guard let raw = attributeValue(for: name)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else {
             return nil
         }
-        if let baseURL, let resolved = URL(string: raw, relativeTo: baseURL)?.absoluteURL {
-            return resolved
+
+        if let validated = Self.sanitizedURL(
+            from: raw,
+            relativeTo: baseURL,
+            allowedSchemes: allowedSchemes
+        ) {
+            return validated
         }
-        return URL(string: raw)
+
+        let allowedList = allowedSchemes.sorted().joined(separator: ", ")
+        FyreDiagnostics.emit(
+            severity: .warning,
+            category: .attribute,
+            code: "FYRE-ATTR-001",
+            message: "Ignored invalid or disallowed URL attribute \(name)=\"\(raw)\" (allowed schemes: \(allowedList)).",
+            hint: "Use a valid URL with an allowed scheme (\(allowedList)) for '\(name)'.",
+            node: self,
+            session: session,
+            dedupeKey: "attr-url:\(id):\(name):\(raw)",
+            deferSessionRecord: true
+        )
+        return nil
+    }
+
+    /// Convenience alias for ``safeURL(for:relativeTo:allowedSchemes:session:)``.
+    public func safeURL(
+        forKey key: String,
+        relativeTo baseURL: URL? = nil,
+        allowedSchemes: Set<String> = FyreNode.defaultAllowedURLSchemes,
+        session: FyreTabSession? = nil
+    ) -> URL? {
+        safeURL(for: key, relativeTo: baseURL, allowedSchemes: allowedSchemes, session: session)
+    }
+
+    /// Parses a `<Link>` URL attribute using ``linkAllowedURLSchemes`` (`http`, `https`, `mailto`, `tel`, `sms`).
+    public func safeLinkURL(
+        for name: String,
+        relativeTo baseURL: URL? = nil,
+        session: FyreTabSession? = nil
+    ) -> URL? {
+        safeURL(for: name, relativeTo: baseURL, allowedSchemes: Self.linkAllowedURLSchemes, session: session)
+    }
+
+    /// Parses a `<ShareLink>` URL attribute using ``shareLinkAllowedURLSchemes`` (`http`, `https`, `mailto`, `tel`).
+    public func safeShareURL(
+        for name: String,
+        relativeTo baseURL: URL? = nil,
+        session: FyreTabSession? = nil
+    ) -> URL? {
+        safeURL(for: name, relativeTo: baseURL, allowedSchemes: Self.shareLinkAllowedURLSchemes, session: session)
+    }
+
+    /// Parses an `<AsyncImage>` URL attribute using ``remoteImageAllowedURLSchemes`` (`http`, `https`).
+    public func safeImageURL(
+        for name: String,
+        relativeTo baseURL: URL? = nil,
+        session: FyreTabSession? = nil
+    ) -> URL? {
+        safeURL(for: name, relativeTo: baseURL, allowedSchemes: Self.remoteImageAllowedURLSchemes, session: session)
     }
 }

@@ -9,9 +9,12 @@ extension Locale.Language: SyntaxConvertible {
             return
         }
 
-        // Parse function calls like Locale.Language("en") or Language("en")
+        // Parse function calls like Locale.Language("en"), Locale.Language(identifier: "en"), or Language("en")
         if case .call(let call) = syntax,
+           call.isInitializerCall(for: ["Locale.Language", "Language", "Foundation.Locale.Language"]),
+           call.arguments.count == 1,
            let firstArg = call.arguments.first,
+           (firstArg.label == nil || firstArg.label == "identifier"),
            let identifier = String(syntax: firstArg.expression) {
             self.init(identifier: identifier)
             return

@@ -47,11 +47,23 @@ extension Rotation3DEffectModifier: RuntimeViewModifier {
         throw ModifierParseError.noMatchingVariant(modifier: "Rotation3DEffectModifier", errors: errors)
     }
 
-    /// Parse a tuple expression like (x: 1, y: 0, z: 0) with finite entries.
+    /// Parse a tuple expression like `(x: 1, y: 0, z: 0)` or `(1, 0, 0)` with finite,
+    /// non-zero entries. Rejects degenerate `(0, 0, 0)` axes and mixed/duplicate labels.
     private static func parseAxisTuple(syntax: ModifierExpr) -> (x: CGFloat, y: CGFloat, z: CGFloat)? {
         guard case .tuple(let elements) = syntax,
               elements.count == 3 else {
             return nil
+        }
+
+        let allUnlabeled = elements.allSatisfy { $0.label == nil }
+        if allUnlabeled {
+            guard let x = CGFloat(finiteSyntax: elements[0].expression),
+                  let y = CGFloat(finiteSyntax: elements[1].expression),
+                  let z = CGFloat(finiteSyntax: elements[2].expression),
+                  !(x == 0 && y == 0 && z == 0) else {
+                return nil
+            }
+            return (x: x, y: y, z: z)
         }
 
         var x: CGFloat?
@@ -62,20 +74,20 @@ extension Rotation3DEffectModifier: RuntimeViewModifier {
             guard let label = element.label else { return nil }
             switch label {
             case "x":
-                guard let v = CGFloat(syntax: element.expression), v.isFinite else { return nil }
+                guard x == nil, let v = CGFloat(finiteSyntax: element.expression) else { return nil }
                 x = v
             case "y":
-                guard let v = CGFloat(syntax: element.expression), v.isFinite else { return nil }
+                guard y == nil, let v = CGFloat(finiteSyntax: element.expression) else { return nil }
                 y = v
             case "z":
-                guard let v = CGFloat(syntax: element.expression), v.isFinite else { return nil }
+                guard z == nil, let v = CGFloat(finiteSyntax: element.expression) else { return nil }
                 z = v
             default:
                 return nil
             }
         }
 
-        if let x, let y, let z {
+        if let x, let y, let z, !(x == 0 && y == 0 && z == 0) {
             return (x: x, y: y, z: z)
         }
         return nil

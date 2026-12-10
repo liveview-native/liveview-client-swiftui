@@ -11,7 +11,8 @@ extension ListRowPlatterColorModifier: RuntimeViewModifier {
     public static var baseName: String { "listRowPlatterColor" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: SwiftUI.Color? = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.Color(syntax: $0.expression) }) ?? nil
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ListRowPlatterColorModifier")
+        let value0: SwiftUI.Color? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "color", modifier: "ListRowPlatterColorModifier")
         self = .listRowPlatterColor(value0)
     }
 

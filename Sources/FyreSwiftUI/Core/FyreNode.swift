@@ -1,7 +1,38 @@
 import Foundation
 import Observation
 import SwiftUI
+import Synchronization
 import FyreBridge
+
+/// Lightweight, allocation-free SwiftUI `ForEach` identity for a ``FyreNode``.
+public enum FyreRenderID: Hashable, Sendable {
+    case node(FyreNodeID, duplicateOrdinal: Int = 0)
+    case element(tagName: String, explicitID: String, duplicateOrdinal: Int = 0)
+    case navigationStack(duplicateOrdinal: Int = 0)
+
+    func withDuplicateOrdinal(_ ordinal: Int) -> FyreRenderID {
+        switch self {
+        case .node(let nodeID, _):
+            return .node(nodeID, duplicateOrdinal: ordinal)
+        case .element(let tagName, let explicitID, _):
+            return .element(tagName: tagName, explicitID: explicitID, duplicateOrdinal: ordinal)
+        case .navigationStack:
+            return .navigationStack(duplicateOrdinal: ordinal)
+        }
+    }
+
+    /// Canonical string representation of this render identifier (used for diagnostics and legacy callers).
+    public var stringRepresentation: String {
+        switch self {
+        case .node(let nodeID, let ordinal):
+            return ordinal == 0 ? "node:\(nodeID)" : "node:\(nodeID)#dup:\(ordinal)"
+        case .element(let tagName, let explicitID, let ordinal):
+            return ordinal == 0 ? "el:\(tagName):\(explicitID)" : "el:\(tagName):\(explicitID)#dup:\(ordinal)"
+        case .navigationStack(let ordinal):
+            return ordinal == 0 ? "el:NavigationStack" : "el:NavigationStack#dup:\(ordinal)"
+        }
+    }
+}
 
 /// A reactive node in the live rendered Fyre DOM tree.
 ///
@@ -12,7 +43,40 @@ import FyreBridge
 @Observable
 @MainActor
 public final class FyreNode: Identifiable {
+    private static var nextInstanceID: UInt64 = 0
+    private static var nextChildIdentityVersion: UInt64 = 0
+    private static var nextServerControlSyncRevision: UInt64 = 0
+
+    private static func allocateInstanceID() -> UInt64 {
+        nextInstanceID &+= 1
+        if nextInstanceID == 0 {
+            nextInstanceID = 1
+        }
+        return nextInstanceID
+    }
+
+    private static func allocateChildIdentityVersion() -> UInt64 {
+        nextChildIdentityVersion &+= 1
+        if nextChildIdentityVersion == 0 {
+            nextChildIdentityVersion = 1
+        }
+        return nextChildIdentityVersion
+    }
+
+    static func allocateServerControlSyncRevision() -> UInt64 {
+        nextServerControlSyncRevision &+= 1
+        if nextServerControlSyncRevision == 0 {
+            nextServerControlSyncRevision = 1
+        }
+        return nextServerControlSyncRevision
+    }
+
     public let id: FyreNodeID
+
+    /// Monotonic per-instance identity assigned at initialization so views can distinguish
+    /// freshly allocated nodes after same-ID `.resetDocument` / resync commits.
+    public let instanceID: UInt64
+
     public let kind: FyreNodeKind
     public let tagName: String
     public var textValue: String
@@ -21,10 +85,16 @@ public final class FyreNode: Identifiable {
             let nextTemplate = attributes["template"]
             if templateName != nextTemplate {
                 templateName = nextTemplate
+                childIdentityVersion = Self.allocateChildIdentityVersion()
             }
             let nextID = attributes["id"]
             if explicitID != nextID {
                 explicitID = nextID
+                childIdentityVersion = Self.allocateChildIdentityVersion()
+            }
+            let nextStyle = attributes["style"]
+            if style != nextStyle {
+                style = nextStyle
             }
             let nextDisabled = attributes["disabled"].map { $0 != "false" } ?? false
             if isDisabledAttribute != nextDisabled {
@@ -41,15 +111,70 @@ public final class FyreNode: Identifiable {
     /// anchoring do not subscribe to unrelated attribute mutations.
     public private(set) var explicitID: String?
 
+    /// Separately tracked `style` attribute containing SwiftUI modifier syntax, if present,
+    /// so style observers do not invalidate when unrelated attributes change.
+    public private(set) var style: String?
+
     /// Separately tracked boolean evaluation of the `disabled` attribute.
     public private(set) var isDisabledAttribute: Bool
 
     public var controlState: FyreControlState
     public var interactionStates: FyreInteractionStates
-    public var children: [FyreNode]
+
+    /// Monotonically incremented on each local ``FyreTabSession/editControl(_:state:)``
+    /// call targeting this node.
+    public var outboundEditRevision: UInt64 = 0
+
+    /// Monotonically incremented ONLY when ``FyreNodeStore`` applies a server-originated
+    /// `.setControlState`, control-relevant `.setAttribute`/`.removeAttribute`, or `.resetDocument`.
+    public var serverControlSyncRevision: UInt64 = 0
+
+    /// Raw child storage owned directly so iterative eviction and `deinit` can dismantle
+    /// deep subtrees without firing `@Observable` storms or overflowing the call stack.
+    @ObservationIgnored
+    nonisolated(unsafe) var rawChildren: [FyreNode]
 
     @ObservationIgnored
-    public weak var parent: FyreNode?
+    fileprivate var childrenMutationVersion: UInt64 = 0
+
+    @ObservationIgnored
+    var childIdentityVersion: UInt64 = 0
+
+    @ObservationIgnored
+    nonisolated(unsafe) private var cachedNonTemplateDisambiguated: [DisambiguatedChildNode] = []
+
+    @ObservationIgnored
+    private var cachedNonTemplateChildrenVersion: UInt64 = 0
+
+    @ObservationIgnored
+    private var cachedNonTemplateMaxChildIdentityVersion: UInt64 = 0
+
+    @ObservationIgnored
+    private var hasNonTemplateDisambiguatedCache: Bool = false
+
+    public var children: [FyreNode] {
+        get {
+            access(keyPath: \.children)
+            return rawChildren
+        }
+        set {
+            withMutation(keyPath: \.children) {
+                rawChildren = newValue
+                childrenMutationVersion &+= 1
+            }
+        }
+        _modify {
+            _$observationRegistrar.willSet(self, keyPath: \.children)
+            defer {
+                childrenMutationVersion &+= 1
+                _$observationRegistrar.didSet(self, keyPath: \.children)
+            }
+            yield &rawChildren
+        }
+    }
+
+    @ObservationIgnored
+    nonisolated(unsafe) public weak var parent: FyreNode?
 
     /// Token identifying the most recent live `NodeGeometryTrackingModifier` instance
     /// that reported geometry for this node, preventing stale `.onDisappear` callbacks
@@ -57,6 +182,26 @@ public final class FyreNode: Identifiable {
     /// clobbering a newer live view's geometry state.
     @ObservationIgnored
     var activeGeometryOwnerID: UInt64 = 0
+
+    /// Pre-order DFS paint position within the live document tree (maintained by ``FyreNodeStore``).
+    @ObservationIgnored
+    var treePaintOrder: Int = 0
+
+    /// Cached last geometry frame reported for this node (used when paint order shifts).
+    @ObservationIgnored
+    var lastReportedFrame: FyreRect?
+
+    /// Whether this node's last reported geometry marked it as rendered.
+    @ObservationIgnored
+    var lastReportedIsRendered: Bool = false
+
+    /// Last inherited + explicit `zIndex` base order reported for this node.
+    @ObservationIgnored
+    var lastReportedZOrderBase: Int = 0
+
+    /// Last rendered text string reported for this node, if any.
+    @ObservationIgnored
+    var lastReportedRenderedText: String?
 
     /// Creates a `FyreNode` directly from explicit property values.
     public init(
@@ -71,20 +216,41 @@ public final class FyreNode: Identifiable {
         parent: FyreNode? = nil
     ) {
         self.id = id
+        self.instanceID = Self.allocateInstanceID()
         self.kind = kind
         self.tagName = tagName
         self.textValue = textValue
         self.attributes = attributes
         self.templateName = attributes["template"]
         self.explicitID = attributes["id"]
+        self.style = attributes["style"]
         self.isDisabledAttribute = attributes["disabled"].map { $0 != "false" } ?? false
         self.controlState = controlState
         self.interactionStates = interactionStates
-        self.children = children
+        self.rawChildren = children
         self.parent = parent
 
-        for child in self.children {
+        for child in self.rawChildren {
             child.parent = self
+        }
+    }
+
+    deinit {
+        cachedNonTemplateDisambiguated.removeAll(keepingCapacity: false)
+        guard !rawChildren.isEmpty else { return }
+        var stack: [FyreNode] = []
+        stack.append(contentsOf: rawChildren)
+        rawChildren.removeAll(keepingCapacity: false)
+
+        while var current = stack.popLast() {
+            if isKnownUniquelyReferenced(&current) {
+                current.parent = nil
+                current.cachedNonTemplateDisambiguated.removeAll(keepingCapacity: false)
+                if !current.rawChildren.isEmpty {
+                    stack.append(contentsOf: current.rawChildren)
+                    current.rawChildren.removeAll(keepingCapacity: false)
+                }
+            }
         }
     }
 
@@ -103,9 +269,10 @@ public final class FyreNode: Identifiable {
             parent: parent
         )
 
-        if !subtree.children.isEmpty {
+        let rootSubtreeChildren = subtree.children
+        if !rootSubtreeChildren.isEmpty {
             var stack: [(node: FyreNode, subtreeChildren: [FyreSubtreeNode])] = [
-                (self, subtree.children),
+                (self, rootSubtreeChildren),
             ]
             while let (currentNode, subtreeChildren) = stack.popLast() {
                 var builtChildren: [FyreNode] = []
@@ -123,13 +290,19 @@ public final class FyreNode: Identifiable {
                         parent: currentNode
                     )
                     builtChildren.append(childNode)
-                    if !childSubtree.children.isEmpty {
-                        stack.append((childNode, childSubtree.children))
+                    let grandChildren = childSubtree.children
+                    if !grandChildren.isEmpty {
+                        stack.append((childNode, grandChildren))
                     }
                 }
-                currentNode.children = builtChildren
+                currentNode.rawChildren = builtChildren
+                currentNode.childrenMutationVersion &+= 1
             }
         }
+    }
+
+    func bumpServerControlSyncRevision() {
+        serverControlSyncRevision = Self.allocateServerControlSyncRevision()
     }
 
     // MARK: - Exact Case-Sensitive Attribute Helpers
@@ -153,11 +326,6 @@ public final class FyreNode: Identifiable {
     /// Whether this node is disabled via engine interaction state or the `disabled` attribute.
     public var isDisabled: Bool {
         interactionStates.contains(.disabled) || isDisabledAttribute
-    }
-
-    /// The `style` attribute containing SwiftUI modifier syntax, if present.
-    public var style: String? {
-        attributes["style"]
     }
 
     /// Returns the exact case-sensitive attribute value for `name`.
@@ -246,51 +414,100 @@ public final class FyreNode: Identifiable {
         }
     }
 
+    /// Lightweight, allocation-free render identity preserving structural SwiftUI view
+    /// identity (such as `<NavigationStack>` or elements with an explicit `id="..."`).
+    public var baseRenderID: FyreRenderID {
+        if kind == .element, let explicitID, !explicitID.isEmpty {
+            return .element(tagName: tagName, explicitID: explicitID, duplicateOrdinal: 0)
+        }
+        if kind == .element, tagName == "NavigationStack" {
+            return .navigationStack(duplicateOrdinal: 0)
+        }
+        return .node(id, duplicateOrdinal: 0)
+    }
+
     /// Stable SwiftUI `ForEach` identity that preserves structural view identity
     /// (such as `<NavigationStack>` or elements with an explicit `id="..."` attribute)
     /// across `resetDocument` navigations so SwiftUI animates stack pushes instead of
     /// tearing down and recreating the `NavigationStack`.
     public var stableRenderID: String {
-        if kind == .element, let explicitID, !explicitID.isEmpty {
-            return "el:\(tagName):\(explicitID)"
-        }
-        if kind == .element, tagName == "NavigationStack" {
-            return "el:NavigationStack"
-        }
-        return "node:\(id)"
+        baseRenderID.stringRepresentation
     }
 
-    struct DisambiguatedChildNode {
-        let node: FyreNode
-        let renderID: String
+    /// A sibling node paired with a guaranteed-unique ``FyreRenderID`` for `ForEach`.
+    public struct DisambiguatedChildNode: Identifiable {
+        public let node: FyreNode
+        public let id: FyreRenderID
+
+        /// Canonical string rendering of ``id`` (preserved for diagnostics and legacy callers).
+        public var renderID: String {
+            id.stringRepresentation
+        }
     }
 
-    static func disambiguatedChildren(_ nodes: [FyreNode]) -> [DisambiguatedChildNode] {
-        var seenRenderIDs: Set<String> = []
-        seenRenderIDs.reserveCapacity(nodes.count)
+    /// Disambiguates sibling nodes using per-key duplicate occurrence counts rather than
+    /// sibling indices so inserting or removing unrelated siblings preserves identity.
+    public static func disambiguatedChildren(_ nodes: [FyreNode]) -> [DisambiguatedChildNode] {
+        guard !nodes.isEmpty else { return [] }
+        if nodes.count == 1 {
+            let only = nodes[0]
+            return [DisambiguatedChildNode(node: only, id: only.baseRenderID)]
+        }
+
+        var seenCounts: [FyreRenderID: Int] = [:]
+        seenCounts.reserveCapacity(nodes.count)
         var result: [DisambiguatedChildNode] = []
         result.reserveCapacity(nodes.count)
 
-        for (index, child) in nodes.enumerated() {
-            let baseID = child.stableRenderID
-            var candidate = baseID
-            if !seenRenderIDs.insert(candidate).inserted {
-                candidate = "\(baseID)#dup:\(child.id):\(index)"
-                var salt = 1
-                while !seenRenderIDs.insert(candidate).inserted {
-                    candidate = "\(baseID)#dup:\(child.id):\(index):\(salt)"
-                    salt += 1
-                }
-            }
-            result.append(DisambiguatedChildNode(node: child, renderID: candidate))
+        for child in nodes {
+            let baseID = child.baseRenderID
+            let ordinal = seenCounts[baseID, default: 0]
+            seenCounts[baseID] = ordinal + 1
+            let resolved = ordinal == 0 ? baseID : baseID.withDuplicateOrdinal(ordinal)
+            result.append(DisambiguatedChildNode(node: child, id: resolved))
         }
         return result
+    }
+
+    /// Returns disambiguated non-template children, caching the result across render
+    /// passes whenever `children` and child `template`/`id` attributes are unchanged.
+    public func disambiguatedNonTemplateChildren() -> [DisambiguatedChildNode] {
+        let currentChildren = self.children
+        var maxChildIdentityVersion: UInt64 = 0
+        for child in currentChildren {
+            // Subscribe `@Observable` tracking solely to `templateName` and `explicitID`
+            // without touching unrelated child attributes.
+            _ = child.templateName
+            _ = child.explicitID
+            if child.childIdentityVersion > maxChildIdentityVersion {
+                maxChildIdentityVersion = child.childIdentityVersion
+            }
+        }
+
+        if hasNonTemplateDisambiguatedCache,
+           cachedNonTemplateChildrenVersion == childrenMutationVersion,
+           cachedNonTemplateMaxChildIdentityVersion == maxChildIdentityVersion
+        {
+            return cachedNonTemplateDisambiguated
+        }
+
+        var nonTemplate: [FyreNode] = []
+        nonTemplate.reserveCapacity(currentChildren.count)
+        for child in currentChildren where child.templateName == nil {
+            nonTemplate.append(child)
+        }
+        let computed = Self.disambiguatedChildren(nonTemplate)
+        cachedNonTemplateDisambiguated = computed
+        cachedNonTemplateChildrenVersion = childrenMutationVersion
+        cachedNonTemplateMaxChildIdentityVersion = maxChildIdentityVersion
+        hasNonTemplateDisambiguatedCache = true
+        return computed
     }
 
     /// Renders all non-template child nodes via ``NodeView`` with disambiguated sibling IDs.
     @ViewBuilder
     public func childrenViews() -> some View {
-        ForEach(Self.disambiguatedChildren(nonTemplateChildren()), id: \.renderID) { item in
+        ForEach(disambiguatedNonTemplateChildren()) { item in
             NodeView(node: item.node)
         }
     }
@@ -299,23 +516,34 @@ public final class FyreNode: Identifiable {
     /// children when `default` is `true`) via ``NodeView`` with disambiguated sibling IDs.
     @ViewBuilder
     public func childrenViews(in template: String, default: Bool = false) -> some View {
-        ForEach(Self.disambiguatedChildren(childNodes(in: template, default: `default`)), id: \.renderID) { item in
+        ForEach(Self.disambiguatedChildren(childNodes(in: template, default: `default`))) { item in
             NodeView(node: item.node)
         }
     }
 
     // MARK: - Iterative Teardown & Snapshotting
 
-    /// Iteratively clears `children` and `parent` links across this subtree so ARC
-    /// deallocation of deeply nested trees never overflows the call stack.
+    /// Detaches raw children and clears internal caches without emitting `@Observable`
+    /// notifications on already-evicted nodes.
+    func drainRawChildrenForEviction() -> [FyreNode] {
+        parent = nil
+        cachedNonTemplateDisambiguated.removeAll(keepingCapacity: false)
+        hasNonTemplateDisambiguatedCache = false
+        guard !rawChildren.isEmpty else { return [] }
+        var drained: [FyreNode] = []
+        swap(&drained, &rawChildren)
+        return drained
+    }
+
+    /// Iteratively clears raw `children` and `parent` links across this subtree so ARC
+    /// deallocation of deeply nested trees never overflows the call stack or triggers
+    /// O(N) `@Observable` notification storms on evicted subtrees.
     func unlinkSubtreeIteratively() {
         var stack: [FyreNode] = [self]
         while let current = stack.popLast() {
-            current.parent = nil
-            if !current.children.isEmpty {
-                let childrenCopy = current.children
-                current.children.removeAll(keepingCapacity: false)
-                stack.append(contentsOf: childrenCopy)
+            let detached = current.drainRawChildrenForEviction()
+            if !detached.isEmpty {
+                stack.append(contentsOf: detached)
             }
         }
     }
@@ -376,18 +604,73 @@ public final class FyreNode: Identifiable {
 
 /// An immutable, value-typed snapshot of a ``FyreNode`` subtree.
 ///
-/// Snapshots are safe to store across navigation transitions and can be
-/// materialized back into a detached ``FyreNode`` hierarchy via ``toFyreNode()``
-/// so frozen swipe-back views render identically through ``NodeView``.
+/// Children are stored inside an iterative-teardown reference box so dropping
+/// deeply nested snapshots (depth 2,000+) never triggers recursive ARC stack overflows.
+/// Each snapshot receives a unique monotonic ``captureID`` for O(1) materialization caching.
 public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
+    private static let captureIDLock = Mutex<UInt64>(0)
+
+    private static func allocateCaptureID() -> UInt64 {
+        captureIDLock.withLock { value in
+            value &+= 1
+            if value == 0 {
+                value = 1
+            }
+            return value
+        }
+    }
+
+    private final class ChildrenBox: @unchecked Sendable {
+        var children: [FyreNodeSnapshot]
+
+        init(_ children: [FyreNodeSnapshot]) {
+            self.children = children
+        }
+
+        deinit {
+            guard !children.isEmpty else { return }
+            var stack: [ChildrenBox] = []
+            var current = children
+            children.removeAll(keepingCapacity: false)
+            for child in current {
+                if let box = child.childrenBox {
+                    stack.append(box)
+                }
+            }
+            current.removeAll(keepingCapacity: false)
+
+            while var box = stack.popLast() {
+                if isKnownUniquelyReferenced(&box) {
+                    var nested = box.children
+                    box.children.removeAll(keepingCapacity: false)
+                    for child in nested {
+                        if let childBox = child.childrenBox {
+                            stack.append(childBox)
+                        }
+                    }
+                    nested.removeAll(keepingCapacity: false)
+                }
+            }
+        }
+    }
+
     public let id: FyreNodeID
+
+    /// Monotonic snapshot capture identifier enabling O(1) identity checks in
+    /// `FrozenSnapshotMaterializer` (excluded from structural ``==`` comparisons).
+    public let captureID: UInt64
+
     public let kind: FyreNodeKind
     public let tagName: String
     public let textValue: String
     public let attributes: [String: String]
     public let controlState: FyreControlState
     public let interactionStates: FyreInteractionStates
-    public let children: [FyreNodeSnapshot]
+    private let childrenBox: ChildrenBox?
+
+    public var children: [FyreNodeSnapshot] {
+        childrenBox?.children ?? []
+    }
 
     public init(
         id: FyreNodeID,
@@ -400,19 +683,29 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
         children: [FyreNodeSnapshot] = []
     ) {
         self.id = id
+        self.captureID = Self.allocateCaptureID()
         self.kind = kind
         self.tagName = tagName
         self.textValue = textValue
         self.attributes = attributes
         self.controlState = controlState
         self.interactionStates = interactionStates
-        self.children = children
+        self.childrenBox = children.isEmpty ? nil : ChildrenBox(children)
     }
 
-    /// Iterative equality comparison that avoids call-stack recursion on deep snapshot trees.
+    /// Iterative structural equality comparison (excluding ``captureID``) with an O(1)
+    /// fast path when comparing copies of the same captured snapshot.
     public static func == (lhs: FyreNodeSnapshot, rhs: FyreNodeSnapshot) -> Bool {
+        if lhs.captureID == rhs.captureID {
+            return true
+        }
         var stack: [(FyreNodeSnapshot, FyreNodeSnapshot)] = [(lhs, rhs)]
         while let (a, b) = stack.popLast() {
+            if a.captureID == b.captureID {
+                continue
+            }
+            let aChildren = a.childrenBox?.children ?? []
+            let bChildren = b.childrenBox?.children ?? []
             guard a.id == b.id,
                   a.kind == b.kind,
                   a.tagName == b.tagName,
@@ -420,13 +713,13 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
                   a.attributes == b.attributes,
                   a.controlState == b.controlState,
                   a.interactionStates == b.interactionStates,
-                  a.children.count == b.children.count
+                  aChildren.count == bChildren.count
             else {
                 return false
             }
-            if !a.children.isEmpty {
-                for index in a.children.indices.reversed() {
-                    stack.append((a.children[index], b.children[index]))
+            if !aChildren.isEmpty {
+                for index in aChildren.indices.reversed() {
+                    stack.append((aChildren[index], bChildren[index]))
                 }
             }
         }
@@ -448,9 +741,10 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
             parent: nil
         )
 
-        if !children.isEmpty {
+        let rootChildren = self.children
+        if !rootChildren.isEmpty {
             var stack: [(node: FyreNode, snapshotChildren: [FyreNodeSnapshot])] = [
-                (root, children),
+                (root, rootChildren),
             ]
             while let (currentNode, snapshotChildren) = stack.popLast() {
                 var builtChildren: [FyreNode] = []
@@ -468,11 +762,13 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
                         parent: currentNode
                     )
                     builtChildren.append(childNode)
-                    if !childSnapshot.children.isEmpty {
-                        stack.append((childNode, childSnapshot.children))
+                    let grandChildren = childSnapshot.children
+                    if !grandChildren.isEmpty {
+                        stack.append((childNode, grandChildren))
                     }
                 }
-                currentNode.children = builtChildren
+                currentNode.rawChildren = builtChildren
+                currentNode.childrenMutationVersion &+= 1
             }
         }
 

@@ -9,6 +9,7 @@ extension TableColumnHeadersModifier: RuntimeViewModifier {
     public static var baseName: String { "tableColumnHeaders" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TableColumnHeadersModifier")
         #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {

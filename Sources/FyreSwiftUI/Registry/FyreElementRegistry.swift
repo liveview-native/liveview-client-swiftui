@@ -8,6 +8,7 @@ import FyreBridge
 @MainActor
 public final class FyreElementRegistry {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "Registry")
+    private static let maxLoggedViewErrors = 256
 
     public typealias ViewBuilderClosure = @MainActor (FyreNode) -> AnyView
     public typealias ThrowingViewBuilderClosure = @MainActor (FyreNode) throws -> AnyView
@@ -41,6 +42,9 @@ public final class FyreElementRegistry {
     private var shapeModifiers: [String: [RegisteredFactory<ShapeModifierFactory>]] = [:]
     private var nativeFunctions: [String: NativeFunctionHandler] = [:]
     private var capabilities: [String: any FyreCapabilityProvider] = [:]
+    private var loggedViewErrorKeys: Set<String> = []
+    private var loggedViewErrorRing: [String] = []
+    private var loggedViewErrorCursor: Int = 0
 
     /// Monotonically incremented whenever any modifier is registered on this registry.
     public private(set) var modifierGeneration: UInt64 = 0
@@ -113,9 +117,12 @@ public final class FyreElementRegistry {
         do {
             return .rendered(try builder(node))
         } catch {
-            Self.logger.error(
-                "View builder for '<\(node.tagName, privacy: .public)>' threw: \(error.localizedDescription, privacy: .public); falling back to children"
-            )
+            let errorKey = "\(node.instanceID):\(node.tagName):\(error.localizedDescription)"
+            if recordLoggedViewErrorKey(errorKey) {
+                Self.logger.error(
+                    "View builder for '<\(node.tagName, privacy: .public)>' threw: \(error.localizedDescription, privacy: .public); falling back to children"
+                )
+            }
             onError?(error)
             return .failedFallback(
                 AnyView(
@@ -127,19 +134,41 @@ public final class FyreElementRegistry {
         }
     }
 
+    private func recordLoggedViewErrorKey(_ key: String) -> Bool {
+        guard loggedViewErrorKeys.insert(key).inserted else {
+            return false
+        }
+        if loggedViewErrorRing.count < Self.maxLoggedViewErrors {
+            loggedViewErrorRing.append(key)
+        } else {
+            let evicted = loggedViewErrorRing[loggedViewErrorCursor]
+            loggedViewErrorKeys.remove(evicted)
+            loggedViewErrorRing[loggedViewErrorCursor] = key
+            loggedViewErrorCursor = (loggedViewErrorCursor + 1) % Self.maxLoggedViewErrors
+        }
+        return true
+    }
+
     /// Renders a registered view for `node` using exact case-sensitive tag lookup
     /// inside a central error boundary.
     ///
     /// - Returns: `nil` when `node.tagName` is not registered. When a registered
     ///   builder throws, logs the failure, invokes `onError`, and falls back to
-    ///   rendering `node.childrenViews()` so sibling views remain interactive.
+    ///   rendering `node.childrenViews()` with `.disabled(node.isDisabled)` and
+    ///   `.environment(node)` so sibling views remain interactive.
     public func renderView(
         for node: FyreNode,
         onError: (@MainActor (any Error) -> Void)? = nil
     ) -> AnyView? {
         switch renderViewResult(for: node, onError: onError) {
-        case .rendered(let view), .failedFallback(let view):
+        case .rendered(let view):
             return view
+        case .failedFallback(let fallbackView):
+            return AnyView(
+                fallbackView
+                    .disabled(node.isDisabled)
+                    .environment(node)
+            )
         case .unknown:
             return nil
         }
@@ -151,9 +180,15 @@ public final class FyreElementRegistry {
     }
 
     /// Returns a registered tag name matching `tagName` case-insensitively in O(1), if one exists
-    /// (used to surface actionable "Did you mean '<VStack>'?" diagnostics on VML casing typos).
+    /// with different casing (never suggests an exact-case already-registered tag).
     public func suggestedViewTag(for tagName: String) -> String? {
-        lowercasedViewTags[tagName.lowercased()]
+        guard viewBuilders[tagName] == nil,
+              let candidate = lowercasedViewTags[tagName.lowercased()],
+              candidate != tagName
+        else {
+            return nil
+        }
+        return candidate
     }
 
     /// Returns `true` if any modifier (view, text, image, or shape) is registered under `name`.
@@ -229,21 +264,23 @@ public final class FyreElementRegistry {
         resolveViewModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
 
-    /// Resolves a view modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
+    /// Resolves a view modifier in O(1) and returns the highest-precedence parse error when registered factories reject `syntax`.
     public func resolveViewModifierWithDiagnostic(
         named name: String,
         syntax: ModifierCall
     ) -> (modifier: AnyRuntimeViewModifier?, lastError: (any Error)?) {
         guard let factories = viewModifiers[name] else { return (nil, nil) }
-        var lastError: (any Error)?
+        var primaryError: (any Error)?
         for entry in factories.reversed() {
             do {
                 return (try entry.factory(syntax), nil)
             } catch {
-                lastError = error
+                if primaryError == nil {
+                    primaryError = error
+                }
             }
         }
-        return (nil, lastError)
+        return (nil, primaryError)
     }
 
     /// Resolves a text modifier in O(1) by its `baseName`.
@@ -254,21 +291,23 @@ public final class FyreElementRegistry {
         resolveTextModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
 
-    /// Resolves a text modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
+    /// Resolves a text modifier in O(1) and returns the highest-precedence parse error when registered factories reject `syntax`.
     public func resolveTextModifierWithDiagnostic(
         named name: String,
         syntax: ModifierCall
     ) -> (modifier: AnyRuntimeTextModifier?, lastError: (any Error)?) {
         guard let factories = textModifiers[name] else { return (nil, nil) }
-        var lastError: (any Error)?
+        var primaryError: (any Error)?
         for entry in factories.reversed() {
             do {
                 return (try entry.factory(syntax), nil)
             } catch {
-                lastError = error
+                if primaryError == nil {
+                    primaryError = error
+                }
             }
         }
-        return (nil, lastError)
+        return (nil, primaryError)
     }
 
     /// Resolves an image modifier in O(1) by its `baseName`.
@@ -279,21 +318,23 @@ public final class FyreElementRegistry {
         resolveImageModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
 
-    /// Resolves an image modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
+    /// Resolves an image modifier in O(1) and returns the highest-precedence parse error when registered factories reject `syntax`.
     public func resolveImageModifierWithDiagnostic(
         named name: String,
         syntax: ModifierCall
     ) -> (modifier: AnyRuntimeImageModifier?, lastError: (any Error)?) {
         guard let factories = imageModifiers[name] else { return (nil, nil) }
-        var lastError: (any Error)?
+        var primaryError: (any Error)?
         for entry in factories.reversed() {
             do {
                 return (try entry.factory(syntax), nil)
             } catch {
-                lastError = error
+                if primaryError == nil {
+                    primaryError = error
+                }
             }
         }
-        return (nil, lastError)
+        return (nil, primaryError)
     }
 
     /// Resolves a shape modifier in O(1) by its `baseName`.
@@ -304,21 +345,23 @@ public final class FyreElementRegistry {
         resolveShapeModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
 
-    /// Resolves a shape modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
+    /// Resolves a shape modifier in O(1) and returns the highest-precedence parse error when registered factories reject `syntax`.
     public func resolveShapeModifierWithDiagnostic(
         named name: String,
         syntax: ModifierCall
     ) -> (modifier: AnyRuntimeShapeModifier?, lastError: (any Error)?) {
         guard let factories = shapeModifiers[name] else { return (nil, nil) }
-        var lastError: (any Error)?
+        var primaryError: (any Error)?
         for entry in factories.reversed() {
             do {
                 return (try entry.factory(syntax), nil)
             } catch {
-                lastError = error
+                if primaryError == nil {
+                    primaryError = error
+                }
             }
         }
-        return (nil, lastError)
+        return (nil, primaryError)
     }
 
     // MARK: - Native Functions

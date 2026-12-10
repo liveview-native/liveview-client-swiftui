@@ -18,62 +18,46 @@ extension EnvironmentModifier: RuntimeViewModifier {
     public static var baseName: String { "environment" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 2, modifier: "EnvironmentModifier")
 
         // Parse the keypath from the first argument
-        guard let firstArg = syntax.arguments.first,
-              case .keyPath(_, let components) = firstArg.expression,
+        guard let firstArg = syntax.unlabeledArgument(at: 0),
+              case .keyPath(let root, let components) = firstArg.expression,
+              (root == nil || root == "EnvironmentValues" || root == "SwiftUI.EnvironmentValues"),
+              components.count == 1,
               let propertyName = components.first
         else {
             throw ModifierParseError.missingRequiredArgument(modifier: "EnvironmentModifier", argument: "keyPath")
         }
 
         // Get the value from the second argument
-        guard syntax.arguments.count > 1 else {
+        guard let valueArg = syntax.unlabeledArgument(at: 1) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "EnvironmentModifier", argument: "value")
         }
-        let valueArg = syntax.arguments[1]
 
         // Match on keypath property name and parse appropriate value
         switch propertyName {
         case "colorScheme":
-            do {
-                guard let value = ColorScheme(syntax: valueArg.expression) else {
-                    throw ModifierParseError.invalidArgumentValue(modifier: "EnvironmentModifier", argument: "colorScheme", reason: "Expected .light or .dark")
-                }
-                self = .colorScheme(value)
-                return
-            } catch {
-                errors.append(error)
+            guard let value = ColorScheme(syntax: valueArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "EnvironmentModifier", argument: "colorScheme", reason: "Expected .light or .dark")
             }
+            self = .colorScheme(value)
 
         case "layoutDirection":
-            do {
-                guard let value = LayoutDirection(syntax: valueArg.expression) else {
-                    throw ModifierParseError.invalidArgumentValue(modifier: "EnvironmentModifier", argument: "layoutDirection", reason: "Expected .leftToRight or .rightToLeft")
-                }
-                self = .layoutDirection(value)
-                return
-            } catch {
-                errors.append(error)
+            guard let value = LayoutDirection(syntax: valueArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "EnvironmentModifier", argument: "layoutDirection", reason: "Expected .leftToRight or .rightToLeft")
             }
+            self = .layoutDirection(value)
 
         case "isEnabled":
-            do {
-                guard let value = Bool(syntax: valueArg.expression) else {
-                    throw ModifierParseError.invalidArgumentValue(modifier: "EnvironmentModifier", argument: "isEnabled", reason: "Expected true or false")
-                }
-                self = .isEnabled(value)
-                return
-            } catch {
-                errors.append(error)
+            guard let value = Bool(syntax: valueArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "EnvironmentModifier", argument: "isEnabled", reason: "Expected true or false")
             }
+            self = .isEnabled(value)
 
         default:
             throw ModifierParseError.unsupportedEnvironmentKey(modifier: "EnvironmentModifier", key: propertyName)
         }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "EnvironmentModifier", errors: errors)
     }
 
     @ViewBuilder

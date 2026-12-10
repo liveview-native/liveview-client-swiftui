@@ -12,63 +12,128 @@ public enum AccessibilityActivationPointModifier: @unchecked Sendable {
 extension AccessibilityActivationPointModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityActivationPoint" }
 
+    private static func parseUnitPoint(_ expr: ModifierExpr) -> SwiftUICore.UnitPoint? {
+        guard let point = SwiftUICore.UnitPoint(syntax: expr),
+              point.x.isFinite, point.y.isFinite else {
+            return nil
+        }
+        return point
+    }
+
+    private static func parseCGPoint(_ expr: ModifierExpr) -> CoreFoundation.CGPoint? {
+        let isExplicitOrImplicitCGPoint: Bool
+        if let call = expr.callValue {
+            isExplicitOrImplicitCGPoint = call.isInitializerCall(for: "CGPoint", allowImplicitInit: true)
+        } else {
+            isExplicitOrImplicitCGPoint = expr.memberName(allowingBase: "CGPoint") != nil
+        }
+        guard isExplicitOrImplicitCGPoint,
+              let point = CoreFoundation.CGPoint(syntax: expr),
+              point.x.isFinite, point.y.isFinite else {
+            return nil
+        }
+        return point
+    }
+
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "activationPoint")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "isEnabled")
-            }
-            self = .accessibilityActivationPointWithCoreFoundationCGPointSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityActivationPointModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "activationPoint")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "activationPoint")
+
+        let isEnabled: Swift.Bool?
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let parsed = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AccessibilityActivationPointModifier",
+                    argument: "isEnabled",
+                    reason: "could not parse '\(enabledArg.expression.boundedDescription())' as Bool"
+                )
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "isEnabled")
-            }
-            self = .accessibilityActivationPointWithSwiftUICoreUnitPointSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+            isEnabled = parsed
+        } else {
+            isEnabled = nil
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "activationPoint")
+
+        let expr = arg0.expression
+
+        // Explicit UnitPoint(...) or member syntax (.center, UnitPoint.topLeading, .zero) must not be hijacked by CGPoint.
+        if let call = expr.callValue, call.isInitializerCall(for: "UnitPoint", allowImplicitInit: false) {
+            guard let unitPoint = Self.parseUnitPoint(expr) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AccessibilityActivationPointModifier",
+                    argument: "activationPoint",
+                    reason: "UnitPoint coordinates must be finite"
+                )
             }
-            self = .accessibilityActivationPointWithCoreFoundationCGPoint(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityActivationPointModifier", argument: "activationPoint")
+            if let isEnabled {
+                self = .accessibilityActivationPointWithSwiftUICoreUnitPointSwiftBool(unitPoint, isEnabled: isEnabled)
+            } else {
+                self = .accessibilityActivationPointWithSwiftUICoreUnitPoint(unitPoint)
             }
-            self = .accessibilityActivationPointWithSwiftUICoreUnitPoint(value0)
             return
-        } catch {
-            errors.append(error)
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityActivationPointModifier", errors: errors)
+
+        if expr.callValue == nil, let unitPoint = Self.parseUnitPoint(expr) {
+            if let isEnabled {
+                self = .accessibilityActivationPointWithSwiftUICoreUnitPointSwiftBool(unitPoint, isEnabled: isEnabled)
+            } else {
+                self = .accessibilityActivationPointWithSwiftUICoreUnitPoint(unitPoint)
+            }
+            return
+        }
+
+        if let point = Self.parseCGPoint(expr) {
+            if let isEnabled {
+                self = .accessibilityActivationPointWithCoreFoundationCGPointSwiftBool(point, isEnabled: isEnabled)
+            } else {
+                self = .accessibilityActivationPointWithCoreFoundationCGPoint(point)
+            }
+            return
+        }
+
+        if let unitPoint = Self.parseUnitPoint(expr) {
+            if let isEnabled {
+                self = .accessibilityActivationPointWithSwiftUICoreUnitPointSwiftBool(unitPoint, isEnabled: isEnabled)
+            } else {
+                self = .accessibilityActivationPointWithSwiftUICoreUnitPoint(unitPoint)
+            }
+            return
+        }
+
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "AccessibilityActivationPointModifier",
+            argument: "activationPoint",
+            reason: "expected a finite CGPoint or UnitPoint"
+        )
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .accessibilityActivationPointWithCoreFoundationCGPointSwiftBool(let value0, isEnabled: let isEnabled):
-            _content.accessibilityActivationPoint(value0, isEnabled: isEnabled)
+            if value0.x.isFinite, value0.y.isFinite {
+                _content.accessibilityActivationPoint(value0, isEnabled: isEnabled)
+            } else {
+                _content
+            }
         case .accessibilityActivationPointWithSwiftUICoreUnitPointSwiftBool(let value0, isEnabled: let isEnabled):
-            _content.accessibilityActivationPoint(value0, isEnabled: isEnabled)
+            if value0.x.isFinite, value0.y.isFinite {
+                _content.accessibilityActivationPoint(value0, isEnabled: isEnabled)
+            } else {
+                _content
+            }
         case .accessibilityActivationPointWithCoreFoundationCGPoint(let value0):
-            _content.accessibilityActivationPoint(value0)
+            if value0.x.isFinite, value0.y.isFinite {
+                _content.accessibilityActivationPoint(value0)
+            } else {
+                _content
+            }
         case .accessibilityActivationPointWithSwiftUICoreUnitPoint(let value0):
-            _content.accessibilityActivationPoint(value0)
+            if value0.x.isFinite, value0.y.isFinite {
+                _content.accessibilityActivationPoint(value0)
+            } else {
+                _content
+            }
         }
     }
 }

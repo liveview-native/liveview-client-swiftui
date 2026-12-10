@@ -11,29 +11,18 @@ extension AccessibilityIdentifierModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityIdentifier" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityIdentifierModifier", argument: "identifier")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityIdentifierModifier", argument: "isEnabled")
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityIdentifierModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.String(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityIdentifierModifier", argument: "identifier")
+        }
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let isEnabled = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityIdentifierModifier", argument: "isEnabled", reason: "expected Bool")
             }
             self = .accessibilityIdentifierWithSwiftStringSwiftBool(value0, isEnabled: isEnabled)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityIdentifierModifier", argument: "identifier")
-            }
-            self = .accessibilityIdentifierWithSwiftString(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityIdentifierModifier", errors: errors)
+        self = .accessibilityIdentifierWithSwiftString(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

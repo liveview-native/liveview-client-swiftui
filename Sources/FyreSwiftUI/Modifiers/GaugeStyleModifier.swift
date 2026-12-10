@@ -12,6 +12,7 @@ extension GaugeStyleModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "GaugeStyleModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyGaugeStyle(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "GaugeStyleModifier", argument: "style")
             }

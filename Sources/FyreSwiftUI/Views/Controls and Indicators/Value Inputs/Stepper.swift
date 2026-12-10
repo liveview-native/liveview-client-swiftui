@@ -18,6 +18,7 @@ struct Stepper: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
@@ -136,68 +137,86 @@ struct Stepper: View {
         return .numeric(value: value, min: nil, max: nil, step: nil)
     }
 
-    private func handleIncrement(current: Double, step: Double, lower: Double?, upper: Double?) {
+    private func handleIncrement() {
         guard !isDisabled else { return }
+        let bounds = Self.resolveBounds(for: node, session: activeSession)
+        let step = Self.resolveStep(for: node, session: activeSession)
+        let current = Self.resolveCurrentValue(for: node, lowerBound: bounds.lower, session: activeSession)
         let candidate = current + step
-        let rawNext = upper.map { candidate.isFinite ? min(candidate, $0) : $0 } ?? candidate
+        let rawNext = bounds.upper.map { candidate.isFinite ? min(candidate, $0) : $0 } ?? candidate
         guard rawNext.isFinite else { return }
-        let next = lower.map { max(rawNext, $0) } ?? rawNext
+        let next = bounds.lower.map { max(rawNext, $0) } ?? rawNext
         guard next != current else { return }
-        activeSession?.editControl(
-            node.id,
-            state: Self.updatedControlState(for: node, value: next)
+        FyreControlHelpers.editControl(
+            node,
+            state: Self.updatedControlState(for: node, value: next),
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
         )
-        activeSession?.dispatchCustomEvent(
-            node.id,
+        FyreControlHelpers.dispatchCustomEvent(
+            node,
             name: "increment",
-            detail: ["value": next, "step": step]
+            detail: ["value": next, "step": step],
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
         )
     }
 
-    private func handleDecrement(current: Double, step: Double, lower: Double?, upper: Double?) {
+    private func handleDecrement() {
         guard !isDisabled else { return }
+        let bounds = Self.resolveBounds(for: node, session: activeSession)
+        let step = Self.resolveStep(for: node, session: activeSession)
+        let current = Self.resolveCurrentValue(for: node, lowerBound: bounds.lower, session: activeSession)
         let candidate = current - step
-        let rawNext = lower.map { candidate.isFinite ? max(candidate, $0) : $0 } ?? candidate
+        let rawNext = bounds.lower.map { candidate.isFinite ? max(candidate, $0) : $0 } ?? candidate
         guard rawNext.isFinite else { return }
-        let next = upper.map { min(rawNext, $0) } ?? rawNext
+        let next = bounds.upper.map { min(rawNext, $0) } ?? rawNext
         guard next != current else { return }
-        activeSession?.editControl(
-            node.id,
-            state: Self.updatedControlState(for: node, value: next)
+        FyreControlHelpers.editControl(
+            node,
+            state: Self.updatedControlState(for: node, value: next),
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
         )
-        activeSession?.dispatchCustomEvent(
-            node.id,
+        FyreControlHelpers.dispatchCustomEvent(
+            node,
             name: "decrement",
-            detail: ["value": next, "step": step]
+            detail: ["value": next, "step": step],
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
         )
     }
 
     private func handleEditingChanged(_ isEditing: Bool) {
         guard !isDisabled else { return }
-        activeSession?.dispatchCustomEvent(
-            node.id,
+        FyreControlHelpers.dispatchCustomEvent(
+            node,
             name: "editingChanged",
-            detail: ["editing": isEditing]
+            detail: ["editing": isEditing],
+            session: session,
+            fyreContext: fyreContext,
+            isFrozenSnapshot: isFrozenSnapshot
         )
     }
 
     var body: some View {
         #if !os(tvOS)
         let bounds = Self.resolveBounds(for: node, session: activeSession)
-        let step = Self.resolveStep(for: node, session: activeSession)
+        let _ = Self.resolveStep(for: node, session: activeSession)
         let current = Self.resolveCurrentValue(for: node, lowerBound: bounds.lower, session: activeSession)
         let canIncrement = !isDisabled && (bounds.upper.map { current < $0 } ?? true)
         let canDecrement = !isDisabled && (bounds.lower.map { current > $0 } ?? true)
-        let onIncrement: (() -> Void)? = canIncrement
-            ? { handleIncrement(current: current, step: step, lower: bounds.lower, upper: bounds.upper) }
-            : nil
-        let onDecrement: (() -> Void)? = canDecrement
-            ? { handleDecrement(current: current, step: step, lower: bounds.lower, upper: bounds.upper) }
-            : nil
+        let onIncrement: (() -> Void)? = canIncrement ? { handleIncrement() } : nil
+        let onDecrement: (() -> Void)? = canDecrement ? { handleDecrement() } : nil
 
         SwiftUI.Stepper(
             label: {
                 node.childrenViews()
+                    .environment(\.fyreStackAxis, nil)
             },
             onIncrement: onIncrement,
             onDecrement: onDecrement,
@@ -205,7 +224,6 @@ struct Stepper: View {
                 handleEditingChanged(isEditing)
             }
         )
-        .disabled(isDisabled)
         #else
         EmptyView()
         #endif

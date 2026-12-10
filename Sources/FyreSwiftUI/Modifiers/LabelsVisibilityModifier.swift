@@ -16,6 +16,7 @@ extension LabelsVisibilityModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "LabelsVisibilityModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "LabelsVisibilityModifier", argument: "visibility")
                 }

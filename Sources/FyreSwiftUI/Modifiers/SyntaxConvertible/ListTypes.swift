@@ -4,7 +4,7 @@ import SwiftUI
 
 extension ControlSize: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ControlSize") else {
             return nil
         }
 
@@ -53,7 +53,7 @@ public struct AnyListStyle: @unchecked Sendable {
 
 extension AnyListStyle: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ListStyle") else {
             return nil
         }
 
@@ -102,7 +102,7 @@ public struct AnyTableStyle: @unchecked Sendable {
 @available(iOS 16.0, macOS 12.0, visionOS 1.0, *)
 extension AnyTableStyle: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "TableStyle") else {
             return nil
         }
 
@@ -126,34 +126,41 @@ extension AnyTableStyle: SyntaxConvertible {
 
 extension VerticalEdge.Set: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        if case .member(_, let name) = syntax {
-            switch name {
-            case "all":
-                self = .all
-            case "top":
-                self = .top
-            case "bottom":
-                self = .bottom
-            default:
-                return nil
-            }
+        if let single = Self.parseSingle(syntax) {
+            self = single
             return
         }
 
-        // Handle array syntax like [.top, .bottom]
+        // Handle flat array syntax like [.top, .bottom] or [] (rejects nested arrays)
         if case .array(let elements) = syntax {
             var combined = VerticalEdge.Set()
             for element in elements {
-                if let edge = VerticalEdge.Set(syntax: element) {
-                    combined.insert(edge)
-                } else {
+                guard let edge = Self.parseSingle(element) else {
                     return nil
                 }
+                combined.formUnion(edge)
             }
             self = combined
             return
         }
 
         return nil
+    }
+
+    private static func parseSingle(_ syntax: ModifierExpr) -> VerticalEdge.Set? {
+        guard let name = syntax.memberName(allowingBase: "VerticalEdge.Set") else {
+            return nil
+        }
+
+        switch name {
+        case "all":
+            return .all
+        case "top":
+            return .top
+        case "bottom":
+            return .bottom
+        default:
+            return nil
+        }
     }
 }

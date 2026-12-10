@@ -76,7 +76,12 @@ extension OverlayModifier: RuntimeViewModifier {
         case .overlayWithViewSwiftUICoreAlignment(let value0Any, alignment: let alignmentAny):
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6.0, *) {
                 if let value0 = value0Any as? ViewReference, let alignment = alignmentAny as? SwiftUICore.Alignment {
-                    _content.overlay(value0.environment(\.fyreStackAxis, nil), alignment: alignment)
+                    OverlayViewReferenceHost(
+                        overlayContent: value0,
+                        alignment: alignment,
+                        useLegacyOverload: true,
+                        content: _content
+                    )
                 } else {
                     _content
                 }
@@ -85,11 +90,48 @@ extension OverlayModifier: RuntimeViewModifier {
             }
         #endif
         case .overlayWithSwiftUICoreAlignmentView(alignment: let alignment, content: let content):
-            _content.overlay(alignment: alignment, content: { content.environment(\.fyreStackAxis, nil) })
+            OverlayViewReferenceHost(
+                overlayContent: content,
+                alignment: alignment,
+                useLegacyOverload: false,
+                content: _content
+            )
         case .overlayWithAnyShapeStyleSwiftUICoreEdgeSet(let value0, ignoresSafeAreaEdges: let ignoresSafeAreaEdges):
             _content.overlay(value0, ignoresSafeAreaEdges: ignoresSafeAreaEdges)
         case .overlayWithAnyShapeStyleAnyShapeSwiftUICoreFillStyle(let value0, in: let `in`, fillStyle: let fillStyle):
             _content.overlay(value0, in: `in`, fillStyle: fillStyle)
+        }
+    }
+}
+
+private struct OverlayViewReferenceHost<Content: View>: View {
+    let overlayContent: ViewReference
+    let alignment: Alignment
+    let useLegacyOverload: Bool
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        if useLegacyOverload {
+            content.overlay(
+                overlayContent
+                    .environment(activeNode)
+                    .environment(\.fyreContext, boundContext)
+                    .environment(\.fyreStackAxis, nil),
+                alignment: alignment
+            )
+        } else {
+            content.overlay(alignment: alignment) {
+                overlayContent
+                    .environment(activeNode)
+                    .environment(\.fyreContext, boundContext)
+                    .environment(\.fyreStackAxis, nil)
+            }
         }
     }
 }

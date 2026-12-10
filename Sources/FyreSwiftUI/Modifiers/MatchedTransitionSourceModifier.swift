@@ -27,28 +27,22 @@ extension MatchedTransitionSourceModifier: RuntimeViewModifier {
     public static var baseName: String { "matchedTransitionSource" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MatchedTransitionSourceModifier", argument: "id")
-            }
-
-            // Parse namespace as identifier (e.g., zoomTransition) or string literal (e.g., "zoomTransition")
-            let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
-                namespaceId = identifierName
-            } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
-                namespaceId = stringLiteral
-            } else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MatchedTransitionSourceModifier", argument: "in")
-            }
-
-            self = .matchedTransitionSource(id: id, in: namespaceId)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["id", "in"], maxUnlabeled: 0, modifier: "MatchedTransitionSourceModifier")
+        guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "MatchedTransitionSourceModifier", argument: "id")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "MatchedTransitionSourceModifier", errors: errors)
+
+        // Parse namespace as identifier (e.g., zoomTransition) or string literal (e.g., "zoomTransition")
+        let namespaceId: String
+        if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
+            namespaceId = identifierName
+        } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
+            namespaceId = stringLiteral
+        } else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "MatchedTransitionSourceModifier", argument: "in")
+        }
+
+        self = .matchedTransitionSource(id: id, in: namespaceId)
     }
 
     @ViewBuilder

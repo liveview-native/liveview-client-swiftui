@@ -10,15 +10,44 @@ extension SafeAreaInsetModifier: RuntimeViewModifier {
     public static var baseName: String { "safeAreaInset" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(
+            allowedLabels: ["edge", "alignment", "spacing", "content"],
+            maxUnlabeled: 0,
+            modifier: "SafeAreaInsetModifier"
+        )
+
         var errors: [Error] = []
         do {
             guard let edge = syntax.argument(named: "edge").flatMap({ SwiftUICore.VerticalEdge(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaInsetModifier", argument: "edge")
             }
-            let alignment: SwiftUICore.HorizontalAlignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.HorizontalAlignment(syntax: $0.expression) }) ?? .center
-            let spacing: CoreFoundation.CGFloat? = syntax.argument(named: "spacing").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            let alignment: SwiftUICore.HorizontalAlignment = try syntax.parseDefaultArgument(
+                named: "alignment",
+                default: .center,
+                modifier: "SafeAreaInsetModifier"
+            )
+            let spacing: CoreFoundation.CGFloat? = try syntax.parseOptionalArgument(
+                named: "spacing",
+                modifier: "SafeAreaInsetModifier"
+            )
+            if let spacing {
+                guard spacing.isFinite else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "SafeAreaInsetModifier",
+                        argument: "spacing",
+                        reason: "spacing must be finite"
+                    )
+                }
+            }
+            guard let contentArg = syntax.argument(named: "content") else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaInsetModifier", argument: "content")
+            }
+            guard let content = ViewReference(syntax: contentArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "SafeAreaInsetModifier",
+                    argument: "content",
+                    reason: "expected a template slot identifier"
+                )
             }
             self = .safeAreaInsetWithSwiftUICoreVerticalEdgeSwiftUICoreHorizontalAlignmentCoreFoundationCGFloatOptionalView(edge: edge, alignment: alignment, spacing: spacing, content: content)
             return
@@ -29,10 +58,33 @@ extension SafeAreaInsetModifier: RuntimeViewModifier {
             guard let edge = syntax.argument(named: "edge").flatMap({ SwiftUICore.HorizontalEdge(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaInsetModifier", argument: "edge")
             }
-            let alignment: SwiftUICore.VerticalAlignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.VerticalAlignment(syntax: $0.expression) }) ?? .center
-            let spacing: CoreFoundation.CGFloat? = syntax.argument(named: "spacing").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            let alignment: SwiftUICore.VerticalAlignment = try syntax.parseDefaultArgument(
+                named: "alignment",
+                default: .center,
+                modifier: "SafeAreaInsetModifier"
+            )
+            let spacing: CoreFoundation.CGFloat? = try syntax.parseOptionalArgument(
+                named: "spacing",
+                modifier: "SafeAreaInsetModifier"
+            )
+            if let spacing {
+                guard spacing.isFinite else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "SafeAreaInsetModifier",
+                        argument: "spacing",
+                        reason: "spacing must be finite"
+                    )
+                }
+            }
+            guard let contentArg = syntax.argument(named: "content") else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaInsetModifier", argument: "content")
+            }
+            guard let content = ViewReference(syntax: contentArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "SafeAreaInsetModifier",
+                    argument: "content",
+                    reason: "expected a template slot identifier"
+                )
             }
             self = .safeAreaInsetWithSwiftUICoreHorizontalEdgeSwiftUICoreVerticalAlignmentCoreFoundationCGFloatOptionalView(edge: edge, alignment: alignment, spacing: spacing, content: content)
             return
@@ -41,13 +93,39 @@ extension SafeAreaInsetModifier: RuntimeViewModifier {
         }
         throw ModifierParseError.noMatchingVariant(modifier: "SafeAreaInsetModifier", errors: errors)
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
-        case .safeAreaInsetWithSwiftUICoreVerticalEdgeSwiftUICoreHorizontalAlignmentCoreFoundationCGFloatOptionalView(edge: let edge, alignment: let alignment, spacing: let spacing, content: let content):
-            _content.safeAreaInset(edge: edge, alignment: alignment, spacing: spacing, content: { content })
-        case .safeAreaInsetWithSwiftUICoreHorizontalEdgeSwiftUICoreVerticalAlignmentCoreFoundationCGFloatOptionalView(edge: let edge, alignment: let alignment, spacing: let spacing, content: let content):
-            _content.safeAreaInset(edge: edge, alignment: alignment, spacing: spacing, content: { content })
+        SafeAreaInsetModifierBody(modifier: self, content: _content)
+    }
+}
+
+private struct SafeAreaInsetModifierBody: View {
+    let modifier: SafeAreaInsetModifier
+    let content: SafeAreaInsetModifier.Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        switch modifier {
+        case .safeAreaInsetWithSwiftUICoreVerticalEdgeSwiftUICoreHorizontalAlignmentCoreFoundationCGFloatOptionalView(edge: let edge, alignment: let alignment, spacing: let spacing, content: let insetContent):
+            content.safeAreaInset(edge: edge, alignment: alignment, spacing: spacing) {
+                insetContent
+                    .environment(activeNode)
+                    .environment(\.fyreContext, boundContext)
+                    .environment(\.fyreStackAxis, nil)
+            }
+        case .safeAreaInsetWithSwiftUICoreHorizontalEdgeSwiftUICoreVerticalAlignmentCoreFoundationCGFloatOptionalView(edge: let edge, alignment: let alignment, spacing: let spacing, content: let insetContent):
+            content.safeAreaInset(edge: edge, alignment: alignment, spacing: spacing) {
+                insetContent
+                    .environment(activeNode)
+                    .environment(\.fyreContext, boundContext)
+                    .environment(\.fyreStackAxis, nil)
+            }
         }
     }
 }

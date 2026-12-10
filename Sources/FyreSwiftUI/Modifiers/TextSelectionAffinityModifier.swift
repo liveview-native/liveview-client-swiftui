@@ -9,6 +9,7 @@ extension TextSelectionAffinityModifier: RuntimeViewModifier {
     public static var baseName: String { "textSelectionAffinity" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TextSelectionAffinityModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.TextSelectionAffinity(syntax: $0.expression) }) else {

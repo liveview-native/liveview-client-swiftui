@@ -41,8 +41,7 @@ extension PresentationDetentsModifier: RuntimeViewModifier {
 extension PresentationDetent: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         // Handle member access like .medium, .large
-        if case .member(let base, let name) = syntax,
-           base == nil || base?.identifierName == "PresentationDetent" {
+        if let name = syntax.memberName(allowingBase: "PresentationDetent") {
             switch name {
             case "medium":
                 self = .medium
@@ -56,20 +55,18 @@ extension PresentationDetent: SyntaxConvertible {
 
         // Handle function calls like .fraction(0.5), .height(200)
         if case .call(let functionCall) = syntax,
-           case .member(let base, let name) = functionCall.callee,
-           base == nil || base?.identifierName == "PresentationDetent",
+           let name = functionCall.callee.memberName(allowingBase: "PresentationDetent"),
            functionCall.arguments.count == 1,
            let arg = functionCall.unlabeledArgument(at: 0) {
             switch name {
             case "fraction":
-                if let value = Double(syntax: arg.expression),
-                   value.isFinite, value > 0, value <= 1 {
+                if let value = Double(positiveFiniteSyntax: arg.expression),
+                   value <= 1 {
                     self = .fraction(value)
                     return
                 }
             case "height":
-                if let value = CGFloat(syntax: arg.expression),
-                   value.isFinite, value > 0 {
+                if let value = CGFloat(positiveFiniteSyntax: arg.expression) {
                     self = .height(value)
                     return
                 }

@@ -135,10 +135,12 @@ private struct SymbolEffectIsActiveBody<Content: View>: View {
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
 
     var body: some View {
-        if let node {
-            let raw = node.attributes[attributeName]
+        let activeNode = node ?? fyreContext.node
+        if let activeNode {
+            let raw = activeNode.attributes[attributeName]
             let isActive = raw != nil && raw != "false" && raw != "0"
             effect.applyIndefinite(to: content, options: options, isActive: isActive)
         } else {
@@ -156,10 +158,12 @@ private struct SymbolEffectValueBody<Content: View>: View {
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
 
     var body: some View {
-        if let node {
-            let value = node.attributes[attributeName] ?? ""
+        let activeNode = node ?? fyreContext.node
+        if let activeNode {
+            let value = activeNode.attributes[attributeName] ?? ""
             effect.applyDiscrete(to: content, options: options, value: value)
         } else {
             content

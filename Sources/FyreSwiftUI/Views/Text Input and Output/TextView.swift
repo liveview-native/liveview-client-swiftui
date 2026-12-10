@@ -24,9 +24,16 @@ struct TextView: View {
 
     let node: FyreNode
 
+    private struct ResolvedTextResult {
+        let text: SwiftUI.Text
+        let plainText: String
+        let externalLinkURLs: Set<URL>
+    }
+
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private let isNested: Bool
     private let depth: Int
@@ -44,7 +51,7 @@ struct TextView: View {
     }
 
     private var activeModifierParser: ModifierParser? {
-        modifierParser ?? fyreContext.modifierParser
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var activeSession: FyreTabSession? {
@@ -104,15 +111,56 @@ struct TextView: View {
     var body: some View {
         let parser = activeModifierParser
         let resolvedSession = activeSession
-        let baseText = buildText(using: parser, session: resolvedSession)
-        if let style = node.style, !style.isEmpty, let parser {
-            let parsed = parser.parse(style)
-            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: resolvedSession)
-            let (modifiedText, viewModifiers) = parsed.applyToText(baseText)
-            modifiedText.modifier(viewModifiers)
-        } else {
-            baseText
-        }
+        let resolved = buildText(using: parser, session: resolvedSession)
+        let (styledText, viewModifiers): (SwiftUI.Text, ModifierCollection) = {
+            if let style = node.style, !style.isEmpty {
+                let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+                FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: resolvedSession)
+                return parsed.applyToText(resolved.text)
+            } else {
+                return (resolved.text, .empty)
+            }
+        }()
+
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        styledText
+            .modifier(viewModifiers)
+            .environment(\.openURL, OpenURLAction { url in
+                guard !frozen else {
+                    return .handled
+                }
+                guard let scheme = url.scheme?.lowercased(),
+                      FyreNode.linkAllowedURLSchemes.contains(scheme)
+                else {
+                    return .discarded
+                }
+                guard scheme == "http" || scheme == "https" else {
+                    return .systemAction
+                }
+                if resolved.externalLinkURLs.contains(url) {
+                    return .systemAction
+                }
+                if let resolvedSession {
+                    resolvedSession.navigate(to: url)
+                    return .handled
+                }
+                return .systemAction
+            })
+            .onAppear {
+                reportRenderedText(resolved.plainText, session: resolvedSession)
+            }
+            .onChange(of: resolved.plainText) { _, newText in
+                reportRenderedText(newText, session: resolvedSession)
+            }
+            .onChange(of: node.instanceID) { _, _ in
+                reportRenderedText(resolved.plainText, session: resolvedSession)
+            }
+    }
+
+    private func reportRenderedText(_ text: String, session: FyreTabSession?) {
+        guard !isNested, !isFrozenSnapshot, !fyreContext.isFrozenSnapshot else { return }
+        session?.updateRenderedText(text, for: node)
     }
 
     /// Returns the text content with text-specific modifiers applied, preserving `SwiftUI.Text`
@@ -122,51 +170,83 @@ struct TextView: View {
     }
 
     func textContent(using parser: ModifierParser?, session: FyreTabSession? = nil) -> SwiftUI.Text {
-        let baseText = buildText(using: parser, session: session)
+        textResult(using: parser, session: session).text
+    }
+
+    private func textResult(using parser: ModifierParser?, session: FyreTabSession? = nil) -> ResolvedTextResult {
+        let baseResult = buildText(using: parser, session: session)
         if let style = node.style, !style.isEmpty {
             let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
             FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
-            let (modifiedText, _) = parsed.applyToText(baseText)
-            return modifiedText
+            let (modifiedText, _) = parsed.applyToText(baseResult.text)
+            return ResolvedTextResult(
+                text: modifiedText,
+                plainText: baseResult.plainText,
+                externalLinkURLs: baseResult.externalLinkURLs
+            )
         } else {
-            return baseText
+            return baseResult
         }
     }
 
     /// Constructs an inline `<Link>` `AttributedString` directly without Markdown interpolation,
-    /// safely preserving URLs containing `)` and literal Markdown metacharacters in the link text.
+    /// safely preserving URLs containing `)` and literal Markdown metacharacters in the link text,
+    /// falling back to `title` when child text is empty, and enforcing `linkAllowedURLSchemes`.
     @MainActor
     static func inlineLinkAttributedString(
         for child: FyreNode,
         baseURL: URL?
     ) -> AttributedString {
-        let normalizedLabel = Self.normalizeTextSegment(
+        var normalizedLabel = Self.normalizeTextSegment(
             child.textContent,
             isFirst: true,
             isLast: true,
             isNested: true
         )
+        if normalizedLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let title = child.attributeValue(for: "title"), !title.isEmpty
+        {
+            normalizedLabel = title
+        }
         var attributed = AttributedString(normalizedLabel)
-        let resolvedURL = FyreControlHelpers.resolveURL(
-            child.attributeValue(for: "destination"),
-            relativeTo: baseURL
-        ) ?? FyreControlHelpers.resolveURL(
-            child.attributeValue(for: "href"),
-            relativeTo: baseURL
-        )
+        let resolvedURL = resolveInlineLinkURL(for: child, baseURL: baseURL)
         if let resolvedURL {
             attributed.link = resolvedURL
         }
         return attributed
     }
 
-    private func buildText(using parser: ModifierParser?, session: FyreTabSession?) -> SwiftUI.Text {
+    @MainActor
+    private static func resolveInlineLinkURL(for child: FyreNode, baseURL: URL?) -> URL? {
+        if let dest = child.attributeValue(for: "destination"),
+           !dest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return FyreNode.sanitizedURL(
+                from: dest,
+                relativeTo: baseURL,
+                allowedSchemes: FyreNode.linkAllowedURLSchemes
+            )
+        }
+        if let href = child.attributeValue(for: "href"),
+           !href.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return FyreNode.sanitizedURL(
+                from: href,
+                relativeTo: baseURL,
+                allowedSchemes: FyreNode.linkAllowedURLSchemes
+            )
+        }
+        return nil
+    }
+
+    private func buildText(using parser: ModifierParser?, session: FyreTabSession?) -> ResolvedTextResult {
         if let content {
-            return SwiftUI.Text(content)
+            return ResolvedTextResult(text: SwiftUI.Text(content), plainText: content, externalLinkURLs: [])
         } else if let verbatim {
-            return SwiftUI.Text(verbatim: verbatim)
+            return ResolvedTextResult(text: SwiftUI.Text(verbatim: verbatim), plainText: verbatim, externalLinkURLs: [])
         } else if let date {
-            return SwiftUI.Text(date, style: dateStyle)
+            let plain = node.attributeValue(for: "date") ?? date.formatted()
+            return ResolvedTextResult(text: SwiftUI.Text(date, style: dateStyle), plainText: plain, externalLinkURLs: [])
         } else if let dateStart, let dateEnd {
             let lower: Date
             let upper: Date
@@ -188,78 +268,140 @@ struct TextView: View {
                 lower = dateEnd
                 upper = dateStart
             }
-            return SwiftUI.Text(lower...upper)
+            let plain = "\(FyreDateParsing.formatISO8601DateTime(lower))…\(FyreDateParsing.formatISO8601DateTime(upper))"
+            return ResolvedTextResult(text: SwiftUI.Text(lower...upper), plainText: plain, externalLinkURLs: [])
         } else if let markdown {
             let options = AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
             if let attributed = try? AttributedString(markdown: markdown, options: options) {
-                return SwiftUI.Text(attributed)
+                return ResolvedTextResult(
+                    text: SwiftUI.Text(attributed),
+                    plainText: String(attributed.characters),
+                    externalLinkURLs: []
+                )
             }
-            return SwiftUI.Text(verbatim: markdown)
+            return ResolvedTextResult(text: SwiftUI.Text(verbatim: markdown), plainText: markdown, externalLinkURLs: [])
         } else if let format {
             let innerText = value ?? node.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
             switch format {
             case "dateTime":
                 if let parsedDate = FyreDateParsing.parseISO8601DateTime(innerText)
                     ?? (try? Date(innerText, strategy: .dateTime)) {
-                    return SwiftUI.Text(parsedDate, format: .dateTime)
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(parsedDate, format: .dateTime),
+                        plainText: parsedDate.formatted(.dateTime),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             case "url":
                 if let url = URL(string: innerText) {
-                    return SwiftUI.Text(url, format: .url)
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(url, format: .url),
+                        plainText: url.formatted(.url),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             case "iso8601":
                 if let parsedDate = FyreDateParsing.parseISO8601DateTime(innerText) {
-                    return SwiftUI.Text(parsedDate, format: .iso8601)
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(parsedDate, format: .iso8601),
+                        plainText: parsedDate.formatted(.iso8601),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             case "number":
                 if let number = FyreNumberParsing.parseDouble(innerText) {
-                    return SwiftUI.Text(number, format: .number)
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(number, format: .number),
+                        plainText: number.formatted(.number),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             case "percent":
                 if let number = FyreNumberParsing.parseDouble(innerText) {
-                    return SwiftUI.Text(number, format: .percent)
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(number, format: .percent),
+                        plainText: number.formatted(.percent),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             case "currency":
                 if let code = currencyCode,
                    !code.isEmpty,
                    let number = FyreNumberParsing.parseDouble(innerText) {
-                    return SwiftUI.Text(number, format: .currency(code: code))
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(number, format: .currency(code: code)),
+                        plainText: number.formatted(.currency(code: code)),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             case "name":
                 if let nameComponents = try? PersonNameComponents(innerText) {
-                    return SwiftUI.Text(nameComponents, format: .name(style: nameStyle))
+                    return ResolvedTextResult(
+                        text: SwiftUI.Text(nameComponents, format: .name(style: nameStyle)),
+                        plainText: nameComponents.formatted(.name(style: nameStyle)),
+                        externalLinkURLs: []
+                    )
                 }
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             default:
-                return SwiftUI.Text(innerText)
+                return ResolvedTextResult(text: SwiftUI.Text(innerText), plainText: innerText, externalLinkURLs: [])
             }
         } else {
-            let children = node.nonTemplateChildren().filter { $0.kind != .comment }
+            enum InlinePiece {
+                case text(String)
+                case element(FyreNode)
+            }
+
+            // Exclude `.comment` and `.template` nodes BEFORE boundary trimming and coalesce
+            // adjacent `.text` nodes so comments between words never create double spaces.
+            let rawChildren = node.nonTemplateChildren().filter {
+                $0.kind != .comment && $0.kind != .template
+            }
+            var pieces: [InlinePiece] = []
+            pieces.reserveCapacity(rawChildren.count)
+            for child in rawChildren {
+                switch child.kind {
+                case .text:
+                    if case let .text(existing) = pieces.last {
+                        pieces[pieces.count - 1] = .text(existing + child.textValue)
+                    } else {
+                        pieces.append(.text(child.textValue))
+                    }
+                case .element:
+                    pieces.append(.element(child))
+                default:
+                    break
+                }
+            }
+
             var parts: [SwiftUI.Text] = []
-            parts.reserveCapacity(children.count)
+            parts.reserveCapacity(pieces.count)
+            var plainText = ""
+            var externalLinkURLs: Set<URL> = []
             let baseURL = FyreControlHelpers.activeURL(for: session)
 
-            for (index, child) in children.enumerated() {
+            for (index, piece) in pieces.enumerated() {
                 let isFirst = (index == 0)
-                let isLast = (index == children.count - 1)
+                let isLast = (index == pieces.count - 1)
 
-                switch child.kind {
-                case .element:
+                switch piece {
+                case .element(let child):
                     switch child.tagName {
                     case "Text":
                         if depth < Self.maxNestingDepth {
-                            parts.append(
-                                TextView(node: child, isNested: true, depth: depth + 1)
-                                    .textContent(using: parser, session: session)
-                            )
+                            let nested = TextView(node: child, isNested: true, depth: depth + 1)
+                                .textResult(using: parser, session: session)
+                            parts.append(nested.text)
+                            plainText.append(nested.plainText)
+                            externalLinkURLs.formUnion(nested.externalLinkURLs)
                         } else {
                             FyreDiagnostics.emit(
                                 severity: .warning,
@@ -272,10 +414,17 @@ struct TextView: View {
                                 dedupeKey: "text-depth:\(child.id)",
                                 deferSessionRecord: true
                             )
-                            parts.append(SwiftUI.Text(verbatim: child.textContent))
+                            let flattened = child.textContent
+                            parts.append(SwiftUI.Text(verbatim: flattened))
+                            plainText.append(flattened)
                         }
                     case "Link":
                         let attributed = Self.inlineLinkAttributedString(for: child, baseURL: baseURL)
+                        if let resolvedURL = attributed.runs.first?.link,
+                           child.boolAttribute("external") || child.attributeValue(for: "target") == "_blank"
+                        {
+                            externalLinkURLs.insert(resolvedURL)
+                        }
                         var linkText = SwiftUI.Text(attributed)
                         if let linkStyle = child.style, !linkStyle.isEmpty {
                             let parsed = parser?.parse(linkStyle) ?? ModifierParser.parseStatic(linkStyle)
@@ -284,8 +433,9 @@ struct TextView: View {
                             linkText = modifiedText
                         }
                         parts.append(linkText)
+                        plainText.append(String(attributed.characters))
                     case "Image":
-                        if let image = ImageView(node: child).imageContent(using: parser) {
+                        if let image = ImageView(node: child).imageContent(using: parser, session: session) {
                             parts.append(SwiftUI.Text("\(image)"))
                         }
                     default:
@@ -301,27 +451,35 @@ struct TextView: View {
                             deferSessionRecord: true
                         )
                     }
-                case .text:
+                case .text(let rawText):
                     let normalized = Self.normalizeTextSegment(
-                        child.textValue,
+                        rawText,
                         isFirst: isFirst,
                         isLast: isLast,
                         isNested: isNested
                     )
                     if !normalized.isEmpty {
                         parts.append(SwiftUI.Text(verbatim: normalized))
+                        plainText.append(normalized)
                     }
-                default:
-                    break
                 }
             }
 
             guard let first = parts.first else {
-                return SwiftUI.Text(verbatim: "")
+                return ResolvedTextResult(
+                    text: SwiftUI.Text(verbatim: ""),
+                    plainText: plainText,
+                    externalLinkURLs: externalLinkURLs
+                )
             }
-            return parts.dropFirst().reduce(first) { accumulated, next in
+            let combined = parts.dropFirst().reduce(first) { accumulated, next in
                 SwiftUI.Text("\(accumulated)\(next)")
             }
+            return ResolvedTextResult(
+                text: combined,
+                plainText: plainText,
+                externalLinkURLs: externalLinkURLs
+            )
         }
     }
 

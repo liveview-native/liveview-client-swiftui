@@ -11,6 +11,7 @@ extension PaletteSelectionEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "paletteSelectionEffect" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "PaletteSelectionEffectModifier")
         #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {

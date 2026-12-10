@@ -182,160 +182,36 @@ extension SwiftUI.Color: @retroactive Decodable {
     /// Constructs a Color from a CSS hex string (`#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA`).
     public init?(fromCSSHex string: String?) {
         guard let raw = string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.hasPrefix("#")
+              raw.hasPrefix("#"),
+              let (r, g, b, a) = FyreCSSColor.parseHex(String(raw.dropFirst()))
         else {
             return nil
         }
-
-        let hex = String(raw.dropFirst())
-        guard hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
-            return nil
-        }
-
-        switch hex.count {
-        case 3, 4:
-            let chars = Array(hex)
-            guard let r = Int(String([chars[0], chars[0]]), radix: 16),
-                  let g = Int(String([chars[1], chars[1]]), radix: 16),
-                  let b = Int(String([chars[2], chars[2]]), radix: 16)
-            else {
-                return nil
-            }
-            let a: Int
-            if chars.count == 4 {
-                guard let parsedAlpha = Int(String([chars[3], chars[3]]), radix: 16) else { return nil }
-                a = parsedAlpha
-            } else {
-                a = 255
-            }
-            self.init(
-                red: Double(r) / 255,
-                green: Double(g) / 255,
-                blue: Double(b) / 255,
-                opacity: Double(a) / 255
-            )
-        case 6, 8:
-            let start = hex.startIndex
-            let i2 = hex.index(start, offsetBy: 2)
-            let i4 = hex.index(start, offsetBy: 4)
-            let i6 = hex.index(start, offsetBy: 6)
-            guard let r = Int(hex[start..<i2], radix: 16),
-                  let g = Int(hex[i2..<i4], radix: 16),
-                  let b = Int(hex[i4..<i6], radix: 16)
-            else {
-                return nil
-            }
-            let a: Int
-            if hex.count == 8 {
-                let i8 = hex.index(start, offsetBy: 8)
-                guard let parsedAlpha = Int(hex[i6..<i8], radix: 16) else { return nil }
-                a = parsedAlpha
-            } else {
-                a = 255
-            }
-            self.init(
-                red: Double(r) / 255,
-                green: Double(g) / 255,
-                blue: Double(b) / 255,
-                opacity: Double(a) / 255
-            )
-        default:
-            return nil
-        }
+        self.init(red: Double(r), green: Double(g), blue: Double(b), opacity: Double(a))
     }
 
     /// Constructs a Color from a CSS `rgb(...)` or `rgba(...)` functional color string.
     public init?(fromCSSRGB string: String?) {
         guard let raw = string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              raw.hasSuffix(")")
+              let (r, g, b, a) = FyreCSSColor.parseRGBFunction(raw)
         else {
             return nil
         }
+        self.init(red: Double(r), green: Double(g), blue: Double(b), opacity: Double(a))
+    }
 
-        let lower = raw.lowercased()
-        let inner: Substring
-        if lower.hasPrefix("rgba(") {
-            inner = raw.dropFirst(5).dropLast()
-        } else if lower.hasPrefix("rgb(") {
-            inner = raw.dropFirst(4).dropLast()
-        } else {
-            return nil
-        }
-
-        let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
-        let colorPart: String
-        let slashAlphaPart: String?
-        if let slashIndex = trimmedInner.firstIndex(of: "/") {
-            let afterSlash = String(trimmedInner[trimmedInner.index(after: slashIndex)...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !afterSlash.isEmpty, !afterSlash.contains("/") else { return nil }
-            colorPart = String(trimmedInner[..<slashIndex])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            slashAlphaPart = afterSlash
-        } else {
-            colorPart = trimmedInner
-            slashAlphaPart = nil
-        }
-
-        let tokens: [String]
-        if colorPart.contains(",") {
-            guard slashAlphaPart == nil else { return nil }
-            tokens = colorPart
-                .split(separator: ",", omittingEmptySubsequences: false)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        } else {
-            let rawTokens = colorPart.split(whereSeparator: \.isWhitespace).map(String.init)
-            var merged: [String] = []
-            for token in rawTokens {
-                if token == "%", let last = merged.popLast() {
-                    merged.append(last + "%")
-                } else {
-                    merged.append(token)
-                }
-            }
-            tokens = merged
-        }
-
-        guard tokens.count == 3 || (tokens.count == 4 && slashAlphaPart == nil),
-              let r = Self.parseRGBChannel(tokens[0]),
-              let g = Self.parseRGBChannel(tokens[1]),
-              let b = Self.parseRGBChannel(tokens[2])
+    /// Constructs a Color from a CSS `hsl(...)` or `hsla(...)` functional color string.
+    public init?(fromCSSHSL string: String?) {
+        guard let raw = string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let (r, g, b, a) = FyreCSSColor.parseHSLFunction(raw)
         else {
             return nil
         }
-
-        let alpha: Double
-        if let alphaToken = slashAlphaPart ?? (tokens.count == 4 ? tokens[3] : nil) {
-            guard let parsedAlpha = Self.parseAlphaChannel(alphaToken) else { return nil }
-            alpha = parsedAlpha
-        } else {
-            alpha = 1
-        }
-
-        self.init(red: r, green: g, blue: b, opacity: alpha)
+        self.init(red: Double(r), green: Double(g), blue: Double(b), opacity: Double(a))
     }
 
-    private static func parseRGBChannel(_ token: String) -> Double? {
-        if token.hasSuffix("%") {
-            let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
-            return min(max(pct / 100.0, 0), 1)
-        }
-        guard let value = FyreNumberParsing.parseDouble(token) else { return nil }
-        return min(max(value / 255.0, 0), 1)
-    }
-
-    private static func parseAlphaChannel(_ token: String) -> Double? {
-        if token.hasSuffix("%") {
-            let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
-            return min(max(pct / 100.0, 0), 1)
-        }
-        guard let value = FyreNumberParsing.parseDouble(token) else { return nil }
-        return min(max(value, 0), 1)
-    }
-
-    /// Constructs a Color from a named SwiftUI/system color, CSS hex, CSS rgb/rgba, or asset catalog color name.
+    /// Constructs a Color from a named SwiftUI/system color, CSS hex, CSS `rgb`/`rgba`,
+    /// CSS `hsl`/`hsla`, CSS named color, or asset catalog color name.
     public init?(fromNamedOrCSSHex string: String?) {
         guard let raw = string?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
@@ -345,7 +221,7 @@ extension SwiftUI.Color: @retroactive Decodable {
 
         let lower = raw.lowercased()
 
-        // Invalid `#...` or `rgb...`/`rgba...` strings return `nil` instead of falling back to asset catalog lookup.
+        // Invalid `#...`, `rgb...`, or `hsl...` strings return `nil` instead of falling back to asset catalog lookup.
         if lower.hasPrefix("#") {
             guard let hexColor = Self(fromCSSHex: raw) else { return nil }
             self = hexColor
@@ -354,6 +230,11 @@ extension SwiftUI.Color: @retroactive Decodable {
         if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
             guard let rgbColor = Self(fromCSSRGB: raw) else { return nil }
             self = rgbColor
+            return
+        }
+        if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
+            guard let hslColor = Self(fromCSSHSL: raw) else { return nil }
+            self = hslColor
             return
         }
 
@@ -397,7 +278,11 @@ extension SwiftUI.Color: @retroactive Decodable {
         case "secondary", "system-secondary":
             self = .secondary
         default:
-            self = .init(raw)
+            if let (r, g, b, a) = FyreCSSColor.namedColorRGBA(for: lower) {
+                self = SwiftUI.Color(red: Double(r), green: Double(g), blue: Double(b), opacity: Double(a))
+            } else {
+                self = .init(raw)
+            }
         }
     }
 

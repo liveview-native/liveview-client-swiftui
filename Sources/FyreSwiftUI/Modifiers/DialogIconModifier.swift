@@ -11,7 +11,8 @@ extension DialogIconModifier: RuntimeViewModifier {
     public static var baseName: String { "dialogIcon" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: SwiftUICore.Image? = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Image(syntax: $0.expression) }) ?? nil
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DialogIconModifier")
+        let value0: SwiftUICore.Image? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "icon", modifier: "DialogIconModifier")
         self = .dialogIcon(value0)
     }
 

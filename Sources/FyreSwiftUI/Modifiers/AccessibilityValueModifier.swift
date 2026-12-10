@@ -19,96 +19,62 @@ extension AccessibilityValueModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityValue" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "valueDescription")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "isEnabled")
-            }
-            self = .accessibilityValueWithSwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityValueModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "value")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "valueKey")
+
+        let isEnabled: Swift.Bool?
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let parsed = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityValueModifier", argument: "isEnabled", reason: "expected Bool")
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "isEnabled")
-            }
-            self = .accessibilityValueWithSwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+            isEnabled = parsed
+        } else {
+            isEnabled = nil
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "valueResource")
+
+        let expr = arg0.expression
+        if let isEnabled {
+            if let value0 = SwiftUICore.Text(syntax: expr) {
+                self = .accessibilityValueWithSwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "isEnabled")
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .accessibilityValueWithSwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            self = .accessibilityValueWithFoundationLocalizedStringResourceSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "value")
+            if let value0 = Foundation.LocalizedStringResource(syntax: expr) {
+                self = .accessibilityValueWithFoundationLocalizedStringResourceSwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "isEnabled")
+            if let value0 = String(syntax: expr) {
+                self = .accessibilityValueWithStringSwiftBool(value0, isEnabled: isEnabled)
+                return
             }
-            self = .accessibilityValueWithStringSwiftBool(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "valueDescription")
+        } else {
+            if let value0 = SwiftUICore.Text(syntax: expr) {
+                self = .accessibilityValueWithSwiftUICoreText(value0)
+                return
             }
-            self = .accessibilityValueWithSwiftUICoreText(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "valueKey")
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .accessibilityValueWithSwiftUICoreLocalizedStringKey(value0)
+                return
             }
-            self = .accessibilityValueWithSwiftUICoreLocalizedStringKey(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "valueResource")
-                }
+            #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
+            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+               let value0 = Foundation.LocalizedStringResource(syntax: expr) {
                 self = .accessibilityValueWithFoundationLocalizedStringResource(value0)
                 return
-            } catch {
-                errors.append(error)
+            }
+            #endif
+            if let value0 = String(syntax: expr) {
+                self = .accessibilityValueWithString(value0)
+                return
             }
         }
-        #endif
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityValueModifier", argument: "value")
-            }
-            self = .accessibilityValueWithString(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityValueModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityValueModifier", argument: "value", reason: "expected Text, LocalizedStringKey, LocalizedStringResource, or String")
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

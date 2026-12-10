@@ -13,6 +13,7 @@ extension FileDialogCustomizationIDModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FileDialogCustomizationIDModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.String(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "FileDialogCustomizationIDModifier", argument: "id")
             }

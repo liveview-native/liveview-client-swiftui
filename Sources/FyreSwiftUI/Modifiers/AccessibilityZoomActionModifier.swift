@@ -39,13 +39,19 @@ extension AccessibilityZoomActionModifier: RuntimeViewModifier {
 private struct AccessibilityZoomActionBody<Content: View>: View {
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     let content: Content
     let eventName: String
 
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
     var body: some View {
         content.accessibilityZoomAction { action in
-            guard let node, let session else { return }
+            guard !effectiveFrozen, let activeNode, let activeSession else { return }
             let directionValue: String
             switch action.direction {
             case .zoomIn:
@@ -55,8 +61,8 @@ private struct AccessibilityZoomActionBody<Content: View>: View {
             @unknown default:
                 directionValue = "unknown"
             }
-            session.dispatchCustomEvent(
-                node.id,
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detailJSON: "\"\(directionValue)\""
             )

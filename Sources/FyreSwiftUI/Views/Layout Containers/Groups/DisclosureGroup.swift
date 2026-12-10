@@ -12,6 +12,7 @@ struct DisclosureGroup: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     @State private var localExpanded: Bool
     @State private var hasLocalOverride: Bool = false
@@ -44,11 +45,16 @@ struct DisclosureGroup: View {
                 let current = currentExpanded
                 guard newValue != current else { return }
                 localExpanded = newValue
-                if let activeSession {
-                    activeSession.editControl(node.id, state: .checked(newValue))
-                } else {
+                if activeSession == nil {
                     hasLocalOverride = true
                 }
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .checked(newValue),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }

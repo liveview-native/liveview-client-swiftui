@@ -11,6 +11,7 @@ extension TabViewSearchActivationModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewSearchActivation" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TabViewSearchActivationModifier")
         #if os(iOS) || os(macOS)
         var errors: [Error] = []
         if #available(iOS 26.0, macOS 26.0, *) {

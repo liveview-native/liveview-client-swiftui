@@ -41,21 +41,44 @@ public enum LocalVMLParser {
     /// Preserves exact casing for all tag names and attribute keys, and infers initial
     /// ``FyreControlState`` for built-in SwiftUI/VML form controls.
     public static func parse(_ vml: String, startingNodeID: inout FyreNodeID) throws -> FyreSubtreeNode {
+        var nextID = startingNodeID
+        let root = try parseInternal(vml, nextID: &nextID, allowZeroRelativeIDs: false)
+        startingNodeID = nextID
+        return root
+    }
+
+    /// Internal fast path that parses VML using 0-based relative IDs and returns the exact node count
+    /// so `LocalVMLMockHost` can remap into a reserved non-zero ID range outside the host lock.
+    fileprivate static func parseRelative(_ vml: String) throws -> (root: FyreSubtreeNode, nodeCount: UInt64) {
+        var count: FyreNodeID = 0
+        let root = try parseInternal(vml, nextID: &count, allowZeroRelativeIDs: true)
+        return (root, count)
+    }
+
+    private static func parseInternal(
+        _ vml: String,
+        nextID: inout FyreNodeID,
+        allowZeroRelativeIDs: Bool
+    ) throws -> FyreSubtreeNode {
         if vml.allSatisfy({ $0.isWhitespace || $0.isNewline }) {
             throw LocalVMLParseError.emptyInput
         }
-        if let dtdError = detectDisallowedDTD(in: vml) {
+        let data = Data(vml.utf8)
+        if let dtdError = detectDisallowedDTD(in: data) {
             throw dtdError
         }
-        guard let data = vml.data(using: .utf8) else {
-            throw LocalVMLParseError.invalidUTF8
+
+        var localNextID = nextID
+        let documentID: FyreNodeID
+        if allowZeroRelativeIDs {
+            documentID = localNextID
+            localNextID &+= 1
+        } else {
+            documentID = localNextID == 0 ? 1 : localNextID
+            localNextID = documentID == UInt64.max ? 1 : documentID &+ 1
         }
 
-        var nextID = startingNodeID
-        let documentID = nextID
-        nextID &+= 1
-
-        let delegate = ParserDelegate(nextID: nextID)
+        let delegate = ParserDelegate(nextID: localNextID, allowZeroRelativeIDs: allowZeroRelativeIDs)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = false
         parser.shouldReportNamespacePrefixes = false
@@ -80,7 +103,7 @@ public enum LocalVMLParser {
             throw LocalVMLParseError.missingRootElement
         }
 
-        startingNodeID = delegate.nextID
+        nextID = delegate.nextID
         return FyreSubtreeNode(
             id: documentID,
             kind: .document,
@@ -88,83 +111,156 @@ public enum LocalVMLParser {
         )
     }
 
-    /// Rejects DTD (`<!DOCTYPE`) and entity (`<!ENTITY`) declarations outside XML comments
-    /// and CDATA sections before invoking Foundation's `XMLParser` (since libxml2 does not
-    /// fire entity callbacks for all declarations when external entity resolution is disabled).
-    private static func detectDisallowedDTD(in vml: String) -> LocalVMLParseError? {
-        let bytes = Array(vml.utf8)
-        let count = bytes.count
-        var i = 0
-        var line = 1
-        var col = 1
-
-        func matchesASCII(_ prefix: [UInt8], at index: Int, caseInsensitive: Bool = false) -> Bool {
-            guard index + prefix.count <= count else { return false }
-            for k in 0..<prefix.count {
-                var b = bytes[index + k]
-                let p = prefix[k]
-                if caseInsensitive && b >= 97 && b <= 122 {
-                    b -= 32
-                }
-                if b != p { return false }
+    /// Rejects all XML markup declarations (`<!DOCTYPE`, `<!ENTITY`, `<!ATTLIST`, `<!ELEMENT`,
+    /// `<!NOTATION`, etc.) outside comments, CDATA sections, and processing instructions before
+    /// invoking Foundation's `XMLParser`.
+    private static func detectDisallowedDTD(in data: Data) -> LocalVMLParseError? {
+        data.withUnsafeBytes { rawBuffer -> LocalVMLParseError? in
+            guard rawBuffer.baseAddress != nil else {
+                return nil
             }
-            return true
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            var i = 0
+            var line = 1
+            var col = 1
+
+            func matchesASCII(_ prefix: StaticString, at index: Int) -> Bool {
+                let length = prefix.utf8CodeUnitCount
+                guard index + length <= count else { return false }
+                return prefix.withUTF8Buffer { prefixBytes in
+                    for k in 0..<length {
+                        if bytes[index + k] != prefixBytes[k] {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+
+            while i < count {
+                if bytes[i] == 0x3C { // '<'
+                    // Processing instructions (`<? ... ?>`) must be skipped BEFORE checking
+                    // `<!--` / `<![CDATA[` so constructs like `<?pi <!-- ?>` cannot desync scanning.
+                    if i + 1 < count && bytes[i + 1] == 0x3F {
+                        let startLine = line
+                        let startCol = col
+                        i += 2
+                        col += 2
+                        var closed = false
+                        while i < count {
+                            if bytes[i] == 0x3F, i + 1 < count, bytes[i + 1] == 0x3E {
+                                i += 2
+                                col += 2
+                                closed = true
+                                break
+                            }
+                            if bytes[i] == 0x0A {
+                                line += 1
+                                col = 1
+                            } else {
+                                col += 1
+                            }
+                            i += 1
+                        }
+                        guard closed else {
+                            return .xmlParseError(
+                                message: "Unterminated XML processing instruction.",
+                                line: startLine,
+                                column: startCol
+                            )
+                        }
+                        continue
+                    }
+
+                    if matchesASCII("<!--", at: i) {
+                        let startLine = line
+                        let startCol = col
+                        i += 4
+                        col += 4
+                        var closed = false
+                        while i < count {
+                            if matchesASCII("-->", at: i) {
+                                i += 3
+                                col += 3
+                                closed = true
+                                break
+                            }
+                            if bytes[i] == 0x0A {
+                                line += 1
+                                col = 1
+                            } else {
+                                col += 1
+                            }
+                            i += 1
+                        }
+                        guard closed else {
+                            return .xmlParseError(
+                                message: "Unterminated XML comment.",
+                                line: startLine,
+                                column: startCol
+                            )
+                        }
+                        continue
+                    }
+
+                    if matchesASCII("<![CDATA[", at: i) {
+                        let startLine = line
+                        let startCol = col
+                        i += 9
+                        col += 9
+                        var closed = false
+                        while i < count {
+                            if matchesASCII("]]>", at: i) {
+                                i += 3
+                                col += 3
+                                closed = true
+                                break
+                            }
+                            if bytes[i] == 0x0A {
+                                line += 1
+                                col = 1
+                            } else {
+                                col += 1
+                            }
+                            i += 1
+                        }
+                        guard closed else {
+                            return .xmlParseError(
+                                message: "Unterminated CDATA section.",
+                                line: startLine,
+                                column: startCol
+                            )
+                        }
+                        continue
+                    }
+
+                    // Any remaining `<!` outside comments, CDATA, and PIs is a DTD/markup declaration.
+                    if i + 1 < count && bytes[i + 1] == 0x21 {
+                        return .xmlParseError(
+                            message: "DTD and markup declarations are not permitted in VML.",
+                            line: line,
+                            column: col
+                        )
+                    }
+                }
+
+                if bytes[i] == 0x0A {
+                    line += 1
+                    col = 1
+                } else {
+                    col += 1
+                }
+                i += 1
+            }
+            return nil
         }
+    }
 
-        let commentOpen: [UInt8] = Array("<!--".utf8)
-        let commentClose: [UInt8] = Array("-->".utf8)
-        let cdataOpen: [UInt8] = Array("<![CDATA[".utf8)
-        let cdataClose: [UInt8] = Array("]]>".utf8)
-        let doctypeOpen: [UInt8] = Array("<!DOCTYPE".utf8)
-        let entityOpen: [UInt8] = Array("<!ENTITY".utf8)
-
-        while i < count {
-            if bytes[i] == 60 { // '<'
-                if matchesASCII(commentOpen, at: i) {
-                    i += commentOpen.count
-                    col += commentOpen.count
-                    while i < count && !matchesASCII(commentClose, at: i) {
-                        if bytes[i] == 10 { line += 1; col = 1 } else { col += 1 }
-                        i += 1
-                    }
-                    if i < count {
-                        i += commentClose.count
-                        col += commentClose.count
-                    }
-                    continue
-                }
-                if matchesASCII(cdataOpen, at: i) {
-                    i += cdataOpen.count
-                    col += cdataOpen.count
-                    while i < count && !matchesASCII(cdataClose, at: i) {
-                        if bytes[i] == 10 { line += 1; col = 1 } else { col += 1 }
-                        i += 1
-                    }
-                    if i < count {
-                        i += cdataClose.count
-                        col += cdataClose.count
-                    }
-                    continue
-                }
-                if matchesASCII(doctypeOpen, at: i, caseInsensitive: true)
-                    || matchesASCII(entityOpen, at: i, caseInsensitive: true)
-                {
-                    return .xmlParseError(
-                        message: "DTD and entity declarations are not permitted in VML.",
-                        line: line,
-                        column: col
-                    )
-                }
-            }
-            if bytes[i] == 10 {
-                line += 1
-                col = 1
-            } else {
-                col += 1
-            }
-            i += 1
-        }
-        return nil
+    /// Evaluates an HTML/VML boolean attribute using the exact same case-sensitive rule
+    /// as `FyreNode.boolAttribute`: absent is `false`; present is `true` unless equal to `"false"`.
+    fileprivate static func boolAttributeValue(_ raw: String?) -> Bool {
+        raw.map { $0 != "false" } ?? false
     }
 
     fileprivate static func inferControlState(tagName: String, attributes: [String: String]) -> FyreControlState {
@@ -176,8 +272,12 @@ public enum LocalVMLParser {
             return .text(value: value, selectionStart: selectionStart, selectionEnd: selectionEnd)
 
         case "Toggle":
-            let isChecked = (attributes["isOn"] ?? attributes["checked"])?.lowercased() == "true"
+            let isChecked = boolAttributeValue(attributes["isOn"] ?? attributes["checked"])
             return .checked(isChecked)
+
+        case "DisclosureGroup":
+            let isExpanded = boolAttributeValue(attributes["isExpanded"])
+            return .checked(isExpanded)
 
         case "Slider", "Stepper":
             let value = attributes["value"].flatMap(parseFiniteDecimalDouble) ?? 0
@@ -195,7 +295,7 @@ public enum LocalVMLParser {
                 if single.isEmpty {
                     return .selection(values: [])
                 }
-                if attributes["multiple"]?.lowercased() == "true" {
+                if boolAttributeValue(attributes["multiple"]) {
                     return .selection(values: parseCommaSeparatedList(single))
                 }
                 return .selection(values: [single])
@@ -212,7 +312,7 @@ public enum LocalVMLParser {
                 ?? attributes["value"]
                 ?? attributes["dates"]
                 ?? ""
-            return .multiDate(iso8601Values: parseCommaSeparatedList(raw))
+            return .multiDate(iso8601Values: parseStringList(raw))
 
         case "ColorPicker":
             let css = attributes["selection"] ?? attributes["value"] ?? attributes["color"] ?? ""
@@ -228,7 +328,7 @@ public enum LocalVMLParser {
         controlState: FyreControlState
     ) -> FyreInteractionStates {
         var states: FyreInteractionStates = []
-        if attributes["disabled"]?.lowercased() == "true" {
+        if boolAttributeValue(attributes["disabled"]) {
             states.insert(.disabled)
         }
         if case .checked(true) = controlState {
@@ -237,7 +337,7 @@ public enum LocalVMLParser {
         return states
     }
 
-    private static func parseFiniteDecimalDouble(_ raw: String) -> Double? {
+    fileprivate static func parseFiniteDecimalDouble(_ raw: String) -> Double? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return nil
@@ -257,7 +357,7 @@ public enum LocalVMLParser {
         return value
     }
 
-    private static func parseCommaSeparatedList(_ raw: String) -> [String] {
+    fileprivate static func parseCommaSeparatedList(_ raw: String) -> [String] {
         guard !raw.isEmpty else {
             return []
         }
@@ -265,6 +365,19 @@ public enum LocalVMLParser {
             .split(separator: ",", omittingEmptySubsequences: true)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+    }
+
+    fileprivate static func parseStringList(_ raw: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return []
+        }
+        if trimmed.first == "[",
+           let decoded = try? JSONDecoder().decode([String].self, from: Data(trimmed.utf8))
+        {
+            return decoded
+        }
+        return parseCommaSeparatedList(trimmed)
     }
 
     private final class ElementBuilder {
@@ -276,7 +389,7 @@ public enum LocalVMLParser {
         let interactionStates: FyreInteractionStates
         var children: [FyreSubtreeNode] = []
         var pendingText: String = ""
-        var pendingTextContainsCDATA: Bool = false
+        var pendingTextPreserveWhitespace: Bool = false
 
         init(
             id: FyreNodeID,
@@ -310,18 +423,32 @@ public enum LocalVMLParser {
 
     private final class ParserDelegate: NSObject, XMLParserDelegate {
         var nextID: FyreNodeID
+        let allowZeroRelativeIDs: Bool
         var topLevelNodes: [FyreSubtreeNode] = []
         var stack: [ElementBuilder] = []
         var parseError: LocalVMLParseError?
+        var lastLineNumber: Int = 1
+        var lastColumnNumber: Int = 1
 
-        init(nextID: FyreNodeID) {
+        init(nextID: FyreNodeID, allowZeroRelativeIDs: Bool) {
             self.nextID = nextID
+            self.allowZeroRelativeIDs = allowZeroRelativeIDs
         }
 
         private func allocateID() -> FyreNodeID {
-            let id = nextID
-            nextID &+= 1
+            if allowZeroRelativeIDs {
+                let id = nextID
+                nextID &+= 1
+                return id
+            }
+            let id = nextID == 0 ? 1 : nextID
+            nextID = id == UInt64.max ? 1 : id &+ 1
             return id
+        }
+
+        private func recordParserPosition(_ parser: XMLParser) {
+            lastLineNumber = parser.lineNumber
+            lastColumnNumber = parser.columnNumber
         }
 
         private func flushPendingText() {
@@ -329,11 +456,11 @@ public enum LocalVMLParser {
                 return
             }
             let text = current.pendingText
-            let containsCDATA = current.pendingTextContainsCDATA
+            let preserveWhitespace = current.pendingTextPreserveWhitespace
             current.pendingText = ""
-            current.pendingTextContainsCDATA = false
+            current.pendingTextPreserveWhitespace = false
 
-            if !containsCDATA && text.allSatisfy({ $0.isWhitespace || $0.isNewline }) {
+            if !preserveWhitespace && text.allSatisfy({ $0.isWhitespace || $0.isNewline }) {
                 if text.utf8.contains(where: { $0 == 0x0A || $0 == 0x0D }) {
                     return
                 }
@@ -354,6 +481,7 @@ public enum LocalVMLParser {
             qualifiedName qName: String?,
             attributes attributeDict: [String: String] = [:]
         ) {
+            recordParserPosition(parser)
             flushPendingText()
 
             let kind: FyreNodeKind = elementName == "template" ? .template : .element
@@ -374,24 +502,41 @@ public enum LocalVMLParser {
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
+            let currentLine = parser.lineNumber
+            let currentColumn = parser.columnNumber
+            defer {
+                lastLineNumber = currentLine
+                lastColumnNumber = currentColumn
+            }
             guard let current = stack.last else {
                 return
+            }
+            // Numeric newline character references (`&#10;`, `&#x0A;`, `&#13;`, `&#x0D;`)
+            // are delivered on the same source line with >= 5 columns consumed for a single
+            // newline character, distinguishing intentional entities from literal indentation.
+            if (string == "\n" || string == "\r"),
+               currentLine == lastLineNumber,
+               (currentColumn - lastColumnNumber) >= 5
+            {
+                current.pendingTextPreserveWhitespace = true
             }
             current.pendingText.append(string)
         }
 
         func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+            recordParserPosition(parser)
             guard let current = stack.last,
                   let text = String(data: CDATABlock, encoding: .utf8) else {
                 return
             }
             if !text.isEmpty {
                 current.pendingText.append(text)
-                current.pendingTextContainsCDATA = true
+                current.pendingTextPreserveWhitespace = true
             }
         }
 
         func parser(_ parser: XMLParser, foundComment comment: String) {
+            recordParserPosition(parser)
             flushPendingText()
             let commentNode = FyreSubtreeNode(
                 id: allocateID(),
@@ -405,12 +550,17 @@ public enum LocalVMLParser {
             }
         }
 
+        func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
+            recordParserPosition(parser)
+        }
+
         func parser(
             _ parser: XMLParser,
             didEndElement elementName: String,
             namespaceURI: String?,
             qualifiedName qName: String?
         ) {
+            recordParserPosition(parser)
             flushPendingText()
             guard let finished = stack.popLast() else {
                 return
@@ -471,6 +621,54 @@ public enum LocalVMLParser {
             parser.abortParsing()
         }
 
+        func parser(
+            _ parser: XMLParser,
+            foundAttributeDeclarationWithName attributeName: String,
+            forElement elementName: String,
+            type: String?,
+            defaultValue: String?
+        ) {
+            if parseError == nil {
+                parseError = .xmlParseError(
+                    message: "DTD attribute list declaration '\(elementName).\(attributeName)' is disallowed.",
+                    line: parser.lineNumber,
+                    column: parser.columnNumber
+                )
+            }
+            parser.abortParsing()
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            foundElementDeclarationWithName elementName: String,
+            model: String
+        ) {
+            if parseError == nil {
+                parseError = .xmlParseError(
+                    message: "DTD element declaration '\(elementName)' is disallowed.",
+                    line: parser.lineNumber,
+                    column: parser.columnNumber
+                )
+            }
+            parser.abortParsing()
+        }
+
+        func parser(
+            _ parser: XMLParser,
+            foundNotationDeclarationWithName name: String,
+            publicID: String?,
+            systemID: String?
+        ) {
+            if parseError == nil {
+                parseError = .xmlParseError(
+                    message: "DTD notation declaration '\(name)' is disallowed.",
+                    line: parser.lineNumber,
+                    column: parser.columnNumber
+                )
+            }
+            parser.abortParsing()
+        }
+
         func parser(_ parser: XMLParser, parseErrorOccurred error: Error) {
             if parseError == nil {
                 parseError = .xmlParseError(
@@ -496,6 +694,122 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         case dialog(FyreDialogRequest)
         case console(level: FyreConsoleLevel, message: String)
         case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+
+        var tabID: FyreTabID? {
+            switch self {
+            case let .commit(commit):
+                return commit.tabID
+            case let .navigation(event):
+                return event.tabID
+            case let .dialog(request):
+                return request.tabID
+            case .console:
+                return nil
+            case let .navigationFailure(tabID, _, _):
+                return tabID
+            }
+        }
+    }
+
+    /// Ring-buffer FIFO queue that immediately nils dequeued slots, compacts oversized idle buffers,
+    /// and returns purged/evicted elements so callers can release them outside `Mutex`.
+    private struct DeliveryQueue: Sendable {
+        private static let retainedIdleCapacity = 64
+
+        private var storage: [DeliveryEvent?] = []
+        private var head: Int = 0
+        private var count: Int = 0
+
+        mutating func enqueue(_ event: DeliveryEvent) {
+            if count == storage.count {
+                grow()
+            }
+            let tailIndex = (head + count) & (storage.count - 1)
+            storage[tailIndex] = event
+            count += 1
+        }
+
+        mutating func dequeue() -> DeliveryEvent? {
+            guard count > 0 else {
+                compactIfIdle()
+                return nil
+            }
+            let event = storage[head]
+            storage[head] = nil
+            head = (head + 1) & (storage.count - 1)
+            count -= 1
+            if count == 0 {
+                compactIfIdle()
+            }
+            return event
+        }
+
+        mutating func purge(where shouldPurge: (DeliveryEvent) -> Bool) -> [DeliveryEvent] {
+            guard count > 0 else {
+                return []
+            }
+            let capacity = storage.count
+            let mask = capacity - 1
+            var purged: [DeliveryEvent] = []
+            var writeOffset = 0
+            for readOffset in 0..<count {
+                let readIndex = (head + readOffset) & mask
+                guard let item = storage[readIndex] else { continue }
+                if shouldPurge(item) {
+                    purged.append(item)
+                    storage[readIndex] = nil
+                } else {
+                    if writeOffset != readOffset {
+                        let writeIndex = (head + writeOffset) & mask
+                        storage[writeIndex] = item
+                        storage[readIndex] = nil
+                    }
+                    writeOffset += 1
+                }
+            }
+            count = writeOffset
+            if count == 0 {
+                compactIfIdle()
+            }
+            return purged
+        }
+
+        mutating func removeAllReturningEvicted() -> [DeliveryEvent?] {
+            let evicted = storage
+            storage = []
+            head = 0
+            count = 0
+            return evicted
+        }
+
+        private mutating func compactIfIdle() {
+            guard count == 0 else { return }
+            head = 0
+            if storage.count > Self.retainedIdleCapacity {
+                storage.removeAll(keepingCapacity: false)
+            }
+        }
+
+        private mutating func grow() {
+            let oldCapacity = storage.count
+            let newCapacity = oldCapacity == 0 ? 16 : oldCapacity * 2
+            var next = [DeliveryEvent?](repeating: nil, count: newCapacity)
+            if oldCapacity > 0 {
+                let mask = oldCapacity - 1
+                for index in 0..<count {
+                    let sourceIndex = (head + index) & mask
+                    next[index] = storage[sourceIndex]
+                    storage[sourceIndex] = nil
+                }
+            }
+            storage = next
+            head = 0
+        }
+    }
+
+    private struct NodeIDScan: Sendable {
+        var maxFiniteID: FyreNodeID?
+        var sawMaxValue: Bool = false
     }
 
     private struct HistoryEntry: Sendable {
@@ -528,6 +842,164 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             }
         }
 
+        mutating func setAttribute(_ name: String, value: String) {
+            attributes[name] = value
+            syncDerivedState(mutatedAttribute: name, isRemoval: false)
+        }
+
+        mutating func removeAttribute(_ name: String) {
+            _ = attributes.removeValue(forKey: name)
+            syncDerivedState(mutatedAttribute: name, isRemoval: true)
+        }
+
+        private mutating func syncDerivedState(mutatedAttribute name: String, isRemoval: Bool) {
+            if name == "disabled" {
+                if !isRemoval && LocalVMLParser.boolAttributeValue(attributes["disabled"]) {
+                    interactionStates.insert(.disabled)
+                } else {
+                    interactionStates.remove(.disabled)
+                }
+            }
+
+            switch controlState {
+            case .none:
+                return
+
+            case let .text(curValue, selectionStart, selectionEnd):
+                if name == "value" || name == "text" {
+                    let nextText: String
+                    if !isRemoval, let direct = attributes[name] {
+                        nextText = direct
+                    } else {
+                        nextText = attributes["value"] ?? attributes["text"] ?? ""
+                    }
+                    let clampedStart = selectionStart.flatMap { ($0 >= 0 && $0 <= nextText.count) ? $0 : nil }
+                    let clampedEnd = selectionEnd.flatMap { ($0 >= 0 && $0 <= nextText.count) ? $0 : nil }
+                    controlState = .text(value: nextText, selectionStart: clampedStart, selectionEnd: clampedEnd)
+                } else if name == "selectionStart" || name == "selectionEnd" {
+                    let nextStart = attributes["selectionStart"]
+                        .flatMap(Int.init)
+                        .flatMap { ($0 >= 0 && $0 <= curValue.count) ? $0 : nil }
+                    let nextEnd = attributes["selectionEnd"]
+                        .flatMap(Int.init)
+                        .flatMap { ($0 >= 0 && $0 <= curValue.count) ? $0 : nil }
+                    controlState = .text(value: curValue, selectionStart: nextStart, selectionEnd: nextEnd)
+                }
+
+            case .checked:
+                guard name == "isOn" || name == "checked" || name == "isExpanded" else {
+                    return
+                }
+                let nextChecked: Bool
+                if !isRemoval, let raw = attributes[name] {
+                    nextChecked = LocalVMLParser.boolAttributeValue(raw)
+                } else if attributes["isOn"] != nil {
+                    nextChecked = LocalVMLParser.boolAttributeValue(attributes["isOn"])
+                } else if attributes["checked"] != nil {
+                    nextChecked = LocalVMLParser.boolAttributeValue(attributes["checked"])
+                } else if attributes["isExpanded"] != nil {
+                    nextChecked = LocalVMLParser.boolAttributeValue(attributes["isExpanded"])
+                } else {
+                    nextChecked = false
+                }
+                applyControlState(.checked(nextChecked))
+
+            case let .numeric(curValue, curMin, curMax, curStep):
+                switch name {
+                case "value":
+                    let nextValue: Double
+                    if isRemoval {
+                        nextValue = curMin ?? 0
+                    } else if let parsed = attributes["value"].flatMap(LocalVMLParser.parseFiniteDecimalDouble) {
+                        nextValue = parsed
+                    } else {
+                        return
+                    }
+                    controlState = .numeric(value: nextValue, min: curMin, max: curMax, step: curStep)
+
+                case "min", "lowerBound":
+                    let raw = (!isRemoval ? attributes[name] : nil)
+                        ?? attributes["lowerBound"]
+                        ?? attributes["min"]
+                    let nextMin = raw.flatMap(LocalVMLParser.parseFiniteDecimalDouble)
+                    controlState = .numeric(value: curValue, min: nextMin, max: curMax, step: curStep)
+
+                case "max", "upperBound":
+                    let raw = (!isRemoval ? attributes[name] : nil)
+                        ?? attributes["upperBound"]
+                        ?? attributes["max"]
+                    let nextMax = raw.flatMap(LocalVMLParser.parseFiniteDecimalDouble)
+                    controlState = .numeric(value: curValue, min: curMin, max: nextMax, step: curStep)
+
+                case "step":
+                    let nextStep = attributes["step"].flatMap(LocalVMLParser.parseFiniteDecimalDouble)
+                    controlState = .numeric(value: curValue, min: curMin, max: curMax, step: nextStep)
+
+                default:
+                    return
+                }
+
+            case .selection:
+                guard name == "selection" || name == "value" || name == "values" || name == "multiple" else {
+                    return
+                }
+                let isMultiple = LocalVMLParser.boolAttributeValue(attributes["multiple"])
+                let nextValues: [String]
+                if name == "values", let rawValues = attributes["values"] {
+                    nextValues = LocalVMLParser.parseCommaSeparatedList(rawValues)
+                } else if !isRemoval, name != "multiple", let raw = attributes[name] {
+                    if raw.isEmpty {
+                        nextValues = []
+                    } else if isMultiple {
+                        nextValues = LocalVMLParser.parseCommaSeparatedList(raw)
+                    } else {
+                        nextValues = [raw]
+                    }
+                } else if let rawValues = attributes["values"] {
+                    nextValues = LocalVMLParser.parseCommaSeparatedList(rawValues)
+                } else if let single = attributes["selection"] ?? attributes["value"], !single.isEmpty {
+                    nextValues = isMultiple ? LocalVMLParser.parseCommaSeparatedList(single) : [single]
+                } else {
+                    nextValues = []
+                }
+                controlState = .selection(values: nextValues)
+
+            case .date:
+                guard name == "selection" || name == "value" || name == "date" else {
+                    return
+                }
+                let nextISO = (!isRemoval ? attributes[name] : nil)
+                    ?? attributes["selection"]
+                    ?? attributes["value"]
+                    ?? attributes["date"]
+                    ?? ""
+                controlState = .date(iso8601: nextISO)
+
+            case .multiDate:
+                guard name == "selection" || name == "value" || name == "values" || name == "dates" else {
+                    return
+                }
+                let raw = (!isRemoval ? attributes[name] : nil)
+                    ?? attributes["selection"]
+                    ?? attributes["values"]
+                    ?? attributes["value"]
+                    ?? attributes["dates"]
+                    ?? ""
+                controlState = .multiDate(iso8601Values: LocalVMLParser.parseStringList(raw))
+
+            case .color:
+                guard name == "selection" || name == "value" || name == "color" else {
+                    return
+                }
+                let nextCSS = (!isRemoval ? attributes[name] : nil)
+                    ?? attributes["selection"]
+                    ?? attributes["value"]
+                    ?? attributes["color"]
+                    ?? ""
+                controlState = .color(cssValue: nextCSS)
+            }
+        }
+
         mutating func insertChild(_ childID: FyreNodeID, after previousSiblingID: FyreNodeID?) {
             if let prevID = previousSiblingID,
                let idx = childIDs.firstIndex(of: prevID)
@@ -542,22 +1014,49 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     private struct MutableTree: Sendable {
+        private enum InsertPosition {
+            case prepend
+            case afterSibling(FyreNodeID)
+            case append
+        }
+
         var rootID: FyreNodeID?
         var nodes: [FyreNodeID: MutableSubtreeNode] = [:]
         var focusedNodeIDs: Set<FyreNodeID> = []
 
-        mutating func reset(from root: FyreSubtreeNode) {
-            nodes.removeAll(keepingCapacity: true)
-            focusedNodeIDs.removeAll(keepingCapacity: true)
+        /// Iteratively verifies that every node ID inside `root` is unique, returning the
+        /// collected ID set or `nil` if any duplicate ID is present.
+        private static func collectUniqueSubtreeIDs(in root: FyreSubtreeNode) -> Set<FyreNodeID>? {
+            var ids: Set<FyreNodeID> = []
+            var stack: [FyreSubtreeNode] = [root]
+            while let current = stack.popLast() {
+                guard ids.insert(current.id).inserted else {
+                    return nil
+                }
+                for child in current.children {
+                    stack.append(child)
+                }
+            }
+            return ids
+        }
+
+        @discardableResult
+        mutating func reset(from root: FyreSubtreeNode) -> Bool {
+            guard Self.collectUniqueSubtreeIDs(in: root) != nil else {
+                return false
+            }
+            nodes.removeAll(keepingCapacity: nodes.count <= 256)
+            focusedNodeIDs.removeAll(keepingCapacity: focusedNodeIDs.count <= 64)
             rootID = root.id
             insertSubtreeNodes(root, parentID: nil)
+            return true
         }
 
         mutating func apply(ops: [RenderOp]) {
             for op in ops {
                 switch op {
                 case let .resetDocument(newRoot):
-                    reset(from: newRoot)
+                    _ = reset(from: newRoot)
 
                 case let .insertSubtree(parentID, previousSiblingID, newNode):
                     applyInsertSubtree(parentID: parentID, previousSiblingID: previousSiblingID, newNode: newNode)
@@ -566,10 +1065,10 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     detachAndEvict(nodeID: nodeID)
 
                 case let .setAttribute(nodeID, name, value):
-                    nodes[nodeID]?.attributes[name] = value
+                    nodes[nodeID]?.setAttribute(name, value: value)
 
                 case let .removeAttribute(nodeID, name):
-                    _ = nodes[nodeID]?.attributes.removeValue(forKey: name)
+                    nodes[nodeID]?.removeAttribute(name)
 
                 case let .setText(nodeID, text):
                     nodes[nodeID]?.textValue = text
@@ -608,30 +1107,75 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 return
             }
 
-            // Iteratively scan incoming subtree for any node IDs already present in this tree.
+            // Validate intra-subtree node ID uniqueness before mutating anything.
+            guard let subtreeIDs = Self.collectUniqueSubtreeIDs(in: newNode) else {
+                return
+            }
+
             var existingConflicts: [FyreNodeID] = []
-            var scanStack: [FyreSubtreeNode] = [newNode]
-            while let current = scanStack.popLast() {
-                if nodes[current.id] != nil {
-                    existingConflicts.append(current.id)
-                }
-                for child in current.children {
-                    scanStack.append(child)
-                }
+            for id in subtreeIDs where nodes[id] != nil {
+                existingConflicts.append(id)
             }
 
             if !existingConflicts.isEmpty {
-                let conflictSet = Set(existingConflicts)
+                // Walk ancestors with Floyd cycle detection + hop bound (`<= nodes.count`)
+                // so a corrupted parent link can never hang under the host Mutex.
                 var ancestor: FyreNodeID? = parentID
+                var slowAncestor: FyreNodeID? = parentID
+                var advanceSlow = false
+                var remainingHops = nodes.count
                 while let ancestorID = ancestor {
-                    if conflictSet.contains(ancestorID) {
+                    if subtreeIDs.contains(ancestorID) {
                         return
                     }
+                    guard remainingHops > 0 else {
+                        return
+                    }
+                    remainingHops -= 1
                     ancestor = nodes[ancestorID]?.parentID
+                    if advanceSlow {
+                        if let slowID = slowAncestor {
+                            slowAncestor = nodes[slowID]?.parentID
+                        }
+                        if let fast = ancestor, fast == slowAncestor {
+                            return
+                        }
+                    }
+                    advanceSlow.toggle()
                 }
-                for conflictID in existingConflicts {
-                    detachAndEvict(nodeID: conflictID)
+            }
+
+            // Resolve the surviving insertion anchor BEFORE evicting conflicting live nodes
+            // (matching FyreNodeStore so resync preserves exact child ordering).
+            let insertPosition: InsertPosition
+            if let previousSiblingID {
+                if let parentChildIDs = nodes[parentID]?.childIDs,
+                   let siblingIndex = parentChildIDs.firstIndex(of: previousSiblingID)
+                {
+                    var survivingAnchor: FyreNodeID?
+                    var index = siblingIndex
+                    while index >= 0 {
+                        let candidate = parentChildIDs[index]
+                        if !subtreeIDs.contains(candidate) {
+                            survivingAnchor = candidate
+                            break
+                        }
+                        index -= 1
+                    }
+                    if let survivingAnchor {
+                        insertPosition = .afterSibling(survivingAnchor)
+                    } else {
+                        insertPosition = .prepend
+                    }
+                } else {
+                    insertPosition = .append
                 }
+            } else {
+                insertPosition = .prepend
+            }
+
+            for conflictID in existingConflicts {
+                detachAndEvict(nodeID: conflictID)
             }
 
             guard nodes[parentID] != nil else {
@@ -639,7 +1183,14 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             }
 
             insertSubtreeNodes(newNode, parentID: parentID)
-            nodes[parentID]?.insertChild(newNode.id, after: previousSiblingID)
+            switch insertPosition {
+            case .prepend:
+                nodes[parentID]?.childIDs.insert(newNode.id, at: 0)
+            case let .afterSibling(anchorID):
+                nodes[parentID]?.insertChild(newNode.id, after: anchorID)
+            case .append:
+                nodes[parentID]?.childIDs.append(newNode.id)
+            }
         }
 
         private mutating func insertSubtreeNodes(_ subtree: FyreSubtreeNode, parentID: FyreNodeID?) {
@@ -696,6 +1247,8 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             guard let rootID, nodes[rootID] != nil else {
                 return nil
             }
+            var visited: Set<FyreNodeID> = [rootID]
+            visited.reserveCapacity(nodes.count)
             var stack: [(FyreNodeID, Int)] = [(rootID, -1)]
             var results: [FyreSubtreeNode] = []
             while let (id, childCount) = stack.popLast() {
@@ -704,7 +1257,9 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     var validChildren: [FyreNodeID] = []
                     validChildren.reserveCapacity(entry.childIDs.count)
                     for childID in entry.childIDs where nodes[childID] != nil {
-                        validChildren.append(childID)
+                        if visited.insert(childID).inserted {
+                            validChildren.append(childID)
+                        }
                     }
                     stack.append((id, validChildren.count))
                     for childID in validChildren.reversed() {
@@ -738,21 +1293,25 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     private enum HistoryMode {
-        case push
+        case push(expectedGeneration: UInt64)
         case pushOrHint
         case reloadCurrent(expectedGeneration: UInt64, expectedEntryKey: String)
         case traverse(targetIndex: Int, expectedGeneration: UInt64, expectedEntryKey: String)
     }
+
+    private static let maxHistoryEntries = 100
 
     private struct TabState: Sendable {
         var geometry: GeometrySnapshot
         var nextSequence: UInt64 = 1
         var nextNodeID: FyreNodeID = 1
         var history: [HistoryEntry] = []
+        var historyBaseIndex: Int = 0
         var currentIndex: Int = -1
         var pendingIndex: Int = -1
         var historyGeneration: UInt64 = 0
         var tree: MutableTree = MutableTree()
+        var treeVersion: UInt64 = 0
         var isVisible: Bool = true
         var viewport: FyreViewportMetrics = FyreViewportMetrics()
         var cssEnv: FyreCSSEnv = FyreCSSEnv()
@@ -763,12 +1322,31 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return seq
         }
 
-        mutating func applyEmitOps(tabID: FyreTabID, ops: [RenderOp], maxNodeID: FyreNodeID?) -> RenderCommit {
-            let seq = allocateSequence()
-            if let maxNodeID {
-                LocalVMLMockHost.advanceNextNodeID(&nextNodeID, past: maxNodeID)
+        func canCommit(historyMode: HistoryMode) -> Bool {
+            switch historyMode {
+            case let .push(expectedGeneration):
+                return historyGeneration == expectedGeneration
+            case .pushOrHint:
+                return true
+            case let .reloadCurrent(expectedGeneration, expectedEntryKey):
+                return historyGeneration == expectedGeneration
+                    && pendingIndex == currentIndex
+                    && currentIndex >= 0
+                    && currentIndex < history.count
+                    && history[currentIndex].key == expectedEntryKey
+            case let .traverse(targetIndex, expectedGeneration, expectedEntryKey):
+                return historyGeneration == expectedGeneration
+                    && targetIndex >= 0
+                    && targetIndex < history.count
+                    && history[targetIndex].key == expectedEntryKey
             }
+        }
+
+        mutating func applyEmitOps(tabID: FyreTabID, ops: [RenderOp], nodeIDScan: NodeIDScan) -> RenderCommit {
+            let seq = allocateSequence()
+            LocalVMLMockHost.advanceNextNodeID(&nextNodeID, with: nodeIDScan)
             tree.apply(ops: ops)
+            treeVersion &+= 1
             return RenderCommit(tabID: tabID, sequence: seq, ops: ops)
         }
 
@@ -802,39 +1380,40 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return true
         }
 
-        mutating func commitParsedTree(
+        private mutating func appendHistoryEntry(_ entry: HistoryEntry) -> Int {
+            if currentIndex + 1 < history.count {
+                history.removeSubrange((currentIndex + 1)...)
+            }
+            history.append(entry)
+            if history.count > LocalVMLMockHost.maxHistoryEntries {
+                let overflowCount = history.count - LocalVMLMockHost.maxHistoryEntries
+                history.removeFirst(overflowCount)
+                let (nextBase, overflow) = historyBaseIndex.addingReportingOverflow(overflowCount)
+                historyBaseIndex = overflow ? Int.max - LocalVMLMockHost.maxHistoryEntries : nextBase
+            }
+            currentIndex = history.count - 1
+            pendingIndex = currentIndex
+            historyGeneration &+= 1
+            return historyBaseIndex + currentIndex
+        }
+
+        mutating func commitPreparedTree(
             tabID: FyreTabID,
-            relativeRoot: FyreSubtreeNode,
-            nodeCount: UInt64,
+            remappedRoot: FyreSubtreeNode,
+            builtTree: MutableTree,
             vml: String,
             url: URL,
             extractedTitle: String?,
             presentationHint: FyrePresentationHint?,
             historyMode: HistoryMode
-        ) -> (RenderCommit, FyreNavigationEvent)? {
-            switch historyMode {
-            case .push, .pushOrHint:
-                break
-            case let .reloadCurrent(expectedGeneration, expectedEntryKey):
-                guard historyGeneration == expectedGeneration,
-                      pendingIndex == currentIndex,
-                      currentIndex >= 0,
-                      currentIndex < history.count,
-                      history[currentIndex].key == expectedEntryKey else {
-                    return nil
-                }
-            case let .traverse(targetIndex, expectedGeneration, expectedEntryKey):
-                guard historyGeneration == expectedGeneration,
-                      targetIndex >= 0,
-                      targetIndex < history.count,
-                      history[targetIndex].key == expectedEntryKey else {
-                    return nil
-                }
+        ) -> (commit: RenderCommit, navEvent: FyreNavigationEvent, oldTree: MutableTree)? {
+            guard canCommit(historyMode: historyMode) else {
+                return nil
             }
 
-            let baseID = LocalVMLMockHost.reserveNodeIDRange(nextNodeID: &nextNodeID, count: nodeCount)
-            let remappedRoot = LocalVMLMockHost.remapNodeIDs(relativeRoot, offset: baseID)
-            tree.reset(from: remappedRoot)
+            let oldTree = tree
+            tree = builtTree
+            treeVersion &+= 1
             let seq = allocateSequence()
 
             let entryIndex: Int
@@ -843,9 +1422,6 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
             switch historyMode {
             case .push:
-                if currentIndex + 1 < history.count {
-                    history.removeSubrange((currentIndex + 1)...)
-                }
                 let key = UUID().uuidString
                 let entry = HistoryEntry(
                     url: url,
@@ -854,28 +1430,27 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     title: extractedTitle,
                     presentationHint: presentationHint
                 )
-                history.append(entry)
-                currentIndex = history.count - 1
-                pendingIndex = currentIndex
-                historyGeneration &+= 1
-                entryIndex = currentIndex
+                entryIndex = appendHistoryEntry(entry)
                 entryKey = key
                 navTitle = extractedTitle
 
             case .pushOrHint:
                 switch presentationHint {
                 case .replace where currentIndex >= 0 && currentIndex < history.count:
+                    let preservedHint = LocalVMLMockHost.preservedModalHint(
+                        from: history[currentIndex].presentationHint
+                    ) ?? presentationHint
                     let key = UUID().uuidString
                     history[currentIndex] = HistoryEntry(
                         url: url,
                         vml: vml,
                         key: key,
                         title: extractedTitle,
-                        presentationHint: presentationHint
+                        presentationHint: preservedHint
                     )
                     pendingIndex = currentIndex
                     historyGeneration &+= 1
-                    entryIndex = currentIndex
+                    entryIndex = historyBaseIndex + currentIndex
                     entryKey = key
                     navTitle = extractedTitle
 
@@ -887,9 +1462,10 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                             vml: vml,
                             key: key,
                             title: extractedTitle,
-                            presentationHint: presentationHint
+                            presentationHint: nil
                         )
                     ]
+                    historyBaseIndex = 0
                     currentIndex = 0
                     pendingIndex = 0
                     historyGeneration &+= 1
@@ -898,23 +1474,15 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     navTitle = extractedTitle
 
                 default:
-                    if currentIndex + 1 < history.count {
-                        history.removeSubrange((currentIndex + 1)...)
-                    }
                     let key = UUID().uuidString
-                    history.append(
-                        HistoryEntry(
-                            url: url,
-                            vml: vml,
-                            key: key,
-                            title: extractedTitle,
-                            presentationHint: presentationHint
-                        )
+                    let entry = HistoryEntry(
+                        url: url,
+                        vml: vml,
+                        key: key,
+                        title: extractedTitle,
+                        presentationHint: presentationHint
                     )
-                    currentIndex = history.count - 1
-                    pendingIndex = currentIndex
-                    historyGeneration &+= 1
-                    entryIndex = currentIndex
+                    entryIndex = appendHistoryEntry(entry)
                     entryKey = key
                     navTitle = extractedTitle
                 }
@@ -924,7 +1492,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 history[currentIndex].title = extractedTitle
                 pendingIndex = currentIndex
                 historyGeneration &+= 1
-                entryIndex = currentIndex
+                entryIndex = historyBaseIndex + currentIndex
                 entryKey = history[currentIndex].key
                 navTitle = extractedTitle
 
@@ -932,7 +1500,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 currentIndex = targetIndex
                 pendingIndex = targetIndex
                 historyGeneration &+= 1
-                entryIndex = targetIndex
+                entryIndex = historyBaseIndex + targetIndex
                 entryKey = history[targetIndex].key
                 navTitle = history[targetIndex].title ?? extractedTitle
             }
@@ -947,7 +1515,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 entryKey: entryKey,
                 presentationHint: presentationHint
             )
-            return (commit, navEvent)
+            return (commit, navEvent, oldTree)
         }
     }
 
@@ -968,8 +1536,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var flushStorageCount: Int = 0
         var layoutUpdateCount: Int = 0
 
-        var pendingDeliveries: [DeliveryEvent] = []
-        var pendingDeliveryHead: Int = 0
+        var pendingDeliveries = DeliveryQueue()
         var isDelivering: Bool = false
     }
 
@@ -985,23 +1552,28 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
     /// Registers static VML content for `path` (e.g. `"/home"` or a full URL string).
     public func registerRoute(_ path: String, vml: String) {
-        state.withLock { state in
+        let evictedHandler: DynamicRouteHandler? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
             state.staticRoutes[path] = vml
-            state.dynamicRoutes.removeValue(forKey: path)
+            return state.dynamicRoutes.removeValue(forKey: path)
         }
+        withExtendedLifetime(evictedHandler) {}
     }
 
     /// Registers a dynamic VML route generator for `path`.
     public func registerDynamicRoute(_ path: String, handler: @escaping @Sendable (URL) -> String) {
-        state.withLock { state in
-            state.dynamicRoutes[path] = handler
+        let evictedHandler: DynamicRouteHandler? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
             state.staticRoutes.removeValue(forKey: path)
+            return state.dynamicRoutes.updateValue(handler, forKey: path)
         }
+        withExtendedLifetime(evictedHandler) {}
     }
 
     /// Registers an interactive input handler notified whenever `dispatchInput` is invoked.
     public func onInput(_ handler: @escaping @Sendable (LocalVMLMockHost, FyreTabID, FyreInputEvent) -> Void) {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.inputHandlers.append(handler)
         }
     }
@@ -1009,6 +1581,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     /// Registers a handler notified outside the host lock whenever `respondToDialog` is invoked.
     public func onDialogResponse(_ handler: @escaping @Sendable (LocalVMLMockHost, UInt64, FyreDialogResponse) -> Void) {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.dialogResponseHandlers.append(handler)
         }
     }
@@ -1020,9 +1593,10 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     /// If `tabID` is closed or unknown, no state is mutated and no delegate callback is emitted.
     @discardableResult
     public func emitOps(tabID: FyreTabID, ops: [RenderOp]) -> RenderCommit {
-        let maxID = Self.maxNodeID(in: ops)
+        let nodeIDScan = Self.scanNodeIDs(in: ops)
         let (commit, shouldDrain) = state.withLock { state -> (RenderCommit, Bool) in
-            guard let commit = state.tabs[tabID]?.applyEmitOps(tabID: tabID, ops: ops, maxNodeID: maxID) else {
+            guard !state.isShutdown,
+                  let commit = state.tabs[tabID]?.applyEmitOps(tabID: tabID, ops: ops, nodeIDScan: nodeIDScan) else {
                 return (RenderCommit(tabID: tabID, sequence: 0, ops: []), false)
             }
             let drain = Self.enqueueDelivery(.commit(commit), in: &state)
@@ -1057,7 +1631,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
     public func emitDialog(_ request: FyreDialogRequest) {
         let shouldDrain = state.withLock { state -> Bool in
-            guard !state.isShutdown else { return false }
+            guard !state.isShutdown, state.tabs[request.tabID] != nil else { return false }
             return Self.enqueueDelivery(.dialog(request), in: &state)
         }
         if shouldDrain {
@@ -1102,29 +1676,44 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func shutdown() async {
-        state.withLock { state in
+        let evicted: (
+            [FyreTabID: TabState],
+            [InputHandler],
+            [DialogResponseHandler],
+            [String: any FyreCapabilityProvider],
+            [DeliveryEvent?]
+        ) = state.withLock { state in
             state.isStarted = false
             state.isShutdown = true
-            state.tabs.removeAll()
-            state.inputHandlers.removeAll()
-            state.dialogResponseHandlers.removeAll()
-            state.capabilities.removeAll()
+            let oldTabs = state.tabs
+            state.tabs = [:]
+            let oldInputHandlers = state.inputHandlers
+            state.inputHandlers = []
+            let oldDialogHandlers = state.dialogResponseHandlers
+            state.dialogResponseHandlers = []
+            let oldCapabilities = state.capabilities
+            state.capabilities = [:]
             state.dialogResponses.removeAll()
-            state.pendingDeliveries.removeAll()
-            state.pendingDeliveryHead = 0
+            let oldDeliveries = state.pendingDeliveries.removeAllReturningEvicted()
+            return (oldTabs, oldInputHandlers, oldDialogHandlers, oldCapabilities, oldDeliveries)
         }
+        withExtendedLifetime(evicted) {}
     }
 
     public func createTab(initialURL: URL?, geometry: GeometrySnapshot) async throws -> FyreTabID {
-        let tabID = try state.withLock { state -> FyreTabID in
+        let (tabID, replacedTab): (FyreTabID, TabState?) = try state.withLock { state in
             guard !state.isShutdown else {
                 throw LocalVMLHostError.hostShutDown
             }
-            let id = state.nextTabID
-            state.nextTabID = id == UInt64.max ? 1 : id &+ 1
-            state.tabs[id] = TabState(geometry: geometry)
-            return id
+            var candidate = state.nextTabID == 0 ? 1 : state.nextTabID
+            while state.tabs[candidate] != nil {
+                candidate = candidate == UInt64.max ? 1 : candidate &+ 1
+            }
+            state.nextTabID = candidate == UInt64.max ? 1 : candidate &+ 1
+            let previousTab = state.tabs.updateValue(TabState(geometry: geometry), forKey: candidate)
+            return (candidate, previousTab)
         }
+        withExtendedLifetime(replacedTab) {}
         if let initialURL {
             await navigate(tabID: tabID, url: initialURL)
         }
@@ -1132,21 +1721,33 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func closeTab(_ tabID: FyreTabID) async {
-        state.withLock { state in
-            _ = state.tabs.removeValue(forKey: tabID)
+        let evicted: (TabState?, [DeliveryEvent]) = state.withLock { state in
+            let removedTab = state.tabs.removeValue(forKey: tabID)
+            let purgedDeliveries = state.pendingDeliveries.purge { $0.tabID == tabID }
+            return (removedTab, purgedDeliveries)
         }
+        withExtendedLifetime(evicted) {}
     }
 
     public func navigate(tabID: FyreTabID, url: URL) async {
-        let isOpen = state.withLock { $0.tabs[tabID] != nil }
-        guard isOpen else {
+        let expectedGeneration: UInt64? = state.withLock { state in
+            guard !state.isShutdown, let tab = state.tabs[tabID] else {
+                return nil
+            }
+            return tab.historyGeneration
+        }
+        guard let expectedGeneration else {
             return
         }
 
         let vml = resolveRoute(for: url)
         guard let vml else {
             let shouldDrain = state.withLock { state -> Bool in
-                guard state.tabs[tabID] != nil else { return false }
+                guard !state.isShutdown,
+                      let tab = state.tabs[tabID],
+                      tab.historyGeneration == expectedGeneration else {
+                    return false
+                }
                 return Self.enqueueDelivery(
                     .navigationFailure(
                         tabID: tabID,
@@ -1161,12 +1762,19 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             }
             return
         }
-        commitVML(vml, into: tabID, url: url, presentationHint: nil, historyMode: .push)
+        commitVML(
+            vml,
+            into: tabID,
+            url: url,
+            presentationHint: nil,
+            historyMode: .push(expectedGeneration: expectedGeneration)
+        )
     }
 
     public func reload(tabID: FyreTabID) async {
         let target: (entry: HistoryEntry, expectedGeneration: UInt64)? = state.withLock { state in
-            guard let tab = state.tabs[tabID],
+            guard !state.isShutdown,
+                  let tab = state.tabs[tabID],
                   tab.currentIndex >= 0,
                   tab.currentIndex < tab.history.count,
                   tab.pendingIndex == tab.currentIndex else {
@@ -1184,7 +1792,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             vmlToLoad,
             into: tabID,
             url: target.entry.url,
-            presentationHint: target.entry.presentationHint,
+            presentationHint: Self.preservedModalHint(from: target.entry.presentationHint),
             historyMode: .reloadCurrent(
                 expectedGeneration: target.expectedGeneration,
                 expectedEntryKey: target.entry.key
@@ -1205,8 +1813,53 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func requestResync(tabID: FyreTabID) async {
+        enum ResyncCommitOutcome {
+            case committed(shouldDrain: Bool)
+            case staleVersion
+            case unavailable
+        }
+
+        for _ in 0..<3 {
+            let snapshot: (tree: MutableTree, version: UInt64)? = state.withLock { state in
+                guard !state.isShutdown, let tab = state.tabs[tabID] else {
+                    return nil
+                }
+                return (tab.tree, tab.treeVersion)
+            }
+            guard let snapshot, let root = snapshot.tree.materialize() else {
+                return
+            }
+
+            let outcome: ResyncCommitOutcome = state.withLock { state in
+                guard !state.isShutdown, var tab = state.tabs[tabID] else {
+                    return .unavailable
+                }
+                guard tab.treeVersion == snapshot.version else {
+                    return .staleVersion
+                }
+                let seq = tab.allocateSequence()
+                state.tabs[tabID] = tab
+                let commit = RenderCommit(tabID: tabID, sequence: seq, ops: [.resetDocument(root: root)])
+                let drain = Self.enqueueDelivery(.commit(commit), in: &state)
+                return .committed(shouldDrain: drain)
+            }
+            switch outcome {
+            case let .committed(shouldDrain):
+                if shouldDrain {
+                    drainDeliveriesLoop()
+                }
+                return
+            case .unavailable:
+                return
+            case .staleVersion:
+                continue
+            }
+        }
+
+        // Contended fallback: materialize atomically under lock so resync always terminates cleanly.
         let shouldDrain = state.withLock { state -> Bool in
-            guard let commit = state.tabs[tabID]?.makeResyncCommit(tabID: tabID) else {
+            guard !state.isShutdown,
+                  let commit = state.tabs[tabID]?.makeResyncCommit(tabID: tabID) else {
                 return false
             }
             return Self.enqueueDelivery(.commit(commit), in: &state)
@@ -1217,7 +1870,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func dispatchInput(tabID: FyreTabID, event: FyreInputEvent) async {
-        let isOpen = state.withLock { $0.tabs[tabID] != nil }
+        let isOpen = state.withLock { !$0.isShutdown && $0.tabs[tabID] != nil }
         guard isOpen else {
             return
         }
@@ -1238,10 +1891,12 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
 
         let handlers: [InputHandler] = state.withLock { state in
-            guard state.tabs[tabID] != nil else { return [] }
+            guard !state.isShutdown, state.tabs[tabID] != nil else { return [] }
             return state.inputHandlers
         }
         for handler in handlers {
+            let isAlive = state.withLock { !$0.isShutdown && $0.tabs[tabID] != nil }
+            guard isAlive else { break }
             handler(self, tabID, event)
         }
     }
@@ -1253,63 +1908,76 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return state.dialogResponseHandlers
         }
         for handler in handlers {
+            let isAlive = state.withLock { !$0.isShutdown }
+            guard isAlive else { break }
             handler(self, requestID, response)
         }
     }
 
     public func notifyLayoutUpdated(tabID: FyreTabID) async {
         state.withLock { state in
-            guard state.tabs[tabID] != nil else { return }
+            guard !state.isShutdown, state.tabs[tabID] != nil else { return }
             state.layoutUpdateCount += 1
         }
     }
 
     public func setVisibility(tabID: FyreTabID, visible: Bool) async {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.tabs[tabID]?.isVisible = visible
         }
     }
 
     public func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.tabs[tabID]?.viewport = metrics
         }
     }
 
     public func setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) async {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.tabs[tabID]?.cssEnv = env
         }
     }
 
     public func setPreferences(_ preferences: FyreUserPreferences) async {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.preferences = preferences
         }
     }
 
     public func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.memoryPressureEvents.append(level)
         }
     }
 
     public func flushStorage() async {
         state.withLock { state in
+            guard !state.isShutdown else { return }
             state.flushStorageCount += 1
         }
     }
 
     public func registerCapability(_ provider: any FyreCapabilityProvider) async {
-        state.withLock { state in
-            state.capabilities[provider.capabilityID] = provider
+        let capabilityID = provider.capabilityID
+        let evicted: (any FyreCapabilityProvider)? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
+            return state.capabilities.updateValue(provider, forKey: capabilityID)
         }
+        withExtendedLifetime(evicted) {}
     }
 
     public func unregisterCapability(id: String) async {
-        state.withLock { state in
-            _ = state.capabilities.removeValue(forKey: id)
+        let evicted: (any FyreCapabilityProvider)? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
+            return state.capabilities.removeValue(forKey: id)
         }
+        withExtendedLifetime(evicted) {}
     }
 
     // MARK: - Inspection Helpers
@@ -1319,7 +1987,9 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func currentRoot(for tabID: FyreTabID) -> FyreSubtreeNode? {
-        state.withLock { $0.tabs[tabID]?.tree.materialize() }
+        // Snapshot the CoW MutableTree in O(1) under lock and materialize outside the global Mutex.
+        let treeSnapshot = state.withLock { $0.tabs[tabID]?.tree }
+        return treeSnapshot?.materialize()
     }
 
     public func currentURL(for tabID: FyreTabID) -> URL? {
@@ -1353,9 +2023,21 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
     // MARK: - Internal Implementation
 
+    private static func preservedModalHint(from hint: FyrePresentationHint?) -> FyrePresentationHint? {
+        switch hint {
+        case .sheet, .fullScreenCover:
+            return hint
+        case .push, .replace, .popToRoot, nil:
+            return nil
+        }
+    }
+
     private func resolveRoute(for url: URL) -> String? {
         let (dynamicHandler, staticVML) = state.withLock {
             state -> (DynamicRouteHandler?, String?) in
+            guard !state.isShutdown else {
+                return (nil, nil)
+            }
             let fullKey = url.absoluteString
             if let handler = state.dynamicRoutes[fullKey] {
                 return (handler, nil)
@@ -1396,26 +2078,19 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return
         }
         let target: (index: Int, entry: HistoryEntry, expectedGeneration: UInt64)? = state.withLock { state in
-            state.tabs[tabID]?.reserveTraversal(delta: delta)
+            guard !state.isShutdown else { return nil }
+            return state.tabs[tabID]?.reserveTraversal(delta: delta)
         }
 
         guard let target else {
             return
         }
 
-        let preservedHint: FyrePresentationHint?
-        switch target.entry.presentationHint {
-        case .sheet, .fullScreenCover:
-            preservedHint = target.entry.presentationHint
-        case .push, .replace, .popToRoot, nil:
-            preservedHint = nil
-        }
-
         commitVML(
             target.entry.vml,
             into: tabID,
             url: target.entry.url,
-            presentationHint: preservedHint,
+            presentationHint: Self.preservedModalHint(from: target.entry.presentationHint),
             historyMode: .traverse(
                 targetIndex: target.index,
                 expectedGeneration: target.expectedGeneration,
@@ -1434,35 +2109,37 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     ) -> RenderCommit? {
         switch historyMode {
         case .push, .pushOrHint:
-            let isOpen = state.withLock { $0.tabs[tabID] != nil }
-            guard isOpen else {
+            let canProceed = state.withLock { state -> Bool in
+                guard !state.isShutdown, let tab = state.tabs[tabID] else {
+                    return false
+                }
+                return tab.canCommit(historyMode: historyMode)
+            }
+            guard canProceed else {
                 return nil
             }
         case .reloadCurrent, .traverse:
             break
         }
 
-        // Parse outside the lock with 0-based relative node IDs; remap atomically inside Lock #2.
-        var relativeCount: FyreNodeID = 0
+        // Parse outside the lock with 0-based relative node IDs.
         let relativeRoot: FyreSubtreeNode
+        let relativeCount: UInt64
         do {
-            relativeRoot = try LocalVMLParser.parse(vml, startingNodeID: &relativeCount)
+            let parsed = try LocalVMLParser.parseRelative(vml)
+            relativeRoot = parsed.root
+            relativeCount = parsed.nodeCount
         } catch {
             let description = (error as? LocalVMLParseError)?.description ?? error.localizedDescription
             let shouldDrain = state.withLock { state -> Bool in
-                guard state.tabs[tabID] != nil else {
+                guard !state.isShutdown, let tab = state.tabs[tabID] else {
                     return false
                 }
                 switch historyMode {
-                case .push, .pushOrHint:
+                case .pushOrHint:
                     break
-                case let .reloadCurrent(expectedGeneration, expectedEntryKey):
-                    guard let tab = state.tabs[tabID],
-                          tab.historyGeneration == expectedGeneration,
-                          tab.pendingIndex == tab.currentIndex,
-                          tab.currentIndex >= 0,
-                          tab.currentIndex < tab.history.count,
-                          tab.history[tab.currentIndex].key == expectedEntryKey else {
+                case .push, .reloadCurrent:
+                    guard tab.canCommit(historyMode: historyMode) else {
                         return false
                     }
                 case let .traverse(_, expectedGeneration, _):
@@ -1485,23 +2162,47 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
         let extractedTitle = Self.extractTitle(from: relativeRoot)
 
-        let (commit, shouldDrain): (RenderCommit?, Bool) = state.withLock { state in
-            guard let (commit, navEvent) = state.tabs[tabID]?.commitParsedTree(
-                tabID: tabID,
-                relativeRoot: relativeRoot,
-                nodeCount: relativeCount,
-                vml: vml,
-                url: url,
-                extractedTitle: extractedTitle,
-                presentationHint: presentationHint,
-                historyMode: historyMode
-            ) else {
-                return (nil, false)
+        // Reserve a non-zero ID range atomically (O(1) under lock), then remap and build
+        // the MutableTree completely outside the global Mutex.
+        let reservedBaseID: FyreNodeID? = state.withLock { state in
+            guard !state.isShutdown,
+                  var tab = state.tabs[tabID],
+                  tab.canCommit(historyMode: historyMode) else {
+                return nil
             }
-            let d1 = Self.enqueueDelivery(.commit(commit), in: &state)
-            let d2 = Self.enqueueDelivery(.navigation(navEvent), in: &state)
-            return (commit, d1 || d2)
+            let baseID = Self.reserveNodeIDRange(nextNodeID: &tab.nextNodeID, count: relativeCount)
+            state.tabs[tabID] = tab
+            return baseID
         }
+        guard let reservedBaseID else {
+            return nil
+        }
+
+        let remappedRoot = Self.remapNodeIDs(relativeRoot, offset: reservedBaseID)
+        var builtTree = MutableTree()
+        guard builtTree.reset(from: remappedRoot) else {
+            return nil
+        }
+
+        let (commit, shouldDrain, oldTree): (RenderCommit?, Bool, MutableTree?) = state.withLock { state in
+            guard !state.isShutdown,
+                  let result = state.tabs[tabID]?.commitPreparedTree(
+                    tabID: tabID,
+                    remappedRoot: remappedRoot,
+                    builtTree: builtTree,
+                    vml: vml,
+                    url: url,
+                    extractedTitle: extractedTitle,
+                    presentationHint: presentationHint,
+                    historyMode: historyMode
+                  ) else {
+                return (nil, false, nil)
+            }
+            let d1 = Self.enqueueDelivery(.commit(result.commit), in: &state)
+            let d2 = Self.enqueueDelivery(.navigation(result.navEvent), in: &state)
+            return (result.commit, d1 || d2, result.oldTree)
+        }
+        withExtendedLifetime(oldTree) {}
 
         if shouldDrain {
             drainDeliveriesLoop()
@@ -1554,26 +2255,28 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
-    private static func advanceNextNodeID(_ nextNodeID: inout FyreNodeID, past maxID: FyreNodeID) {
-        if maxID == UInt64.max {
-            if nextNodeID == 0 || nextNodeID == UInt64.max {
-                nextNodeID = 1
-            }
-        } else {
-            let candidate = maxID &+ 1
+    private static func advanceNextNodeID(_ nextNodeID: inout FyreNodeID, with scan: NodeIDScan) {
+        if let maxFinite = scan.maxFiniteID {
+            let candidate = maxFinite &+ 1
             if candidate > nextNodeID {
                 nextNodeID = candidate
             }
+        }
+        if scan.sawMaxValue && (nextNodeID == 0 || nextNodeID == UInt64.max) {
+            nextNodeID = 1
         }
         if nextNodeID == 0 {
             nextNodeID = 1
         }
     }
 
-    private static func maxNodeID(in ops: [RenderOp]) -> FyreNodeID? {
-        var maxID: FyreNodeID?
+    private static func scanNodeIDs(in ops: [RenderOp]) -> NodeIDScan {
+        var scan = NodeIDScan()
         var stack: [FyreSubtreeNode] = []
+        var opSeenIDs: Set<FyreNodeID> = []
         for op in ops {
+            stack.removeAll(keepingCapacity: true)
+            opSeenIDs.removeAll(keepingCapacity: true)
             switch op {
             case let .resetDocument(root):
                 stack.append(root)
@@ -1582,20 +2285,44 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             default:
                 continue
             }
+            var opScan = NodeIDScan()
+            var hasDuplicateID = false
             while let node = stack.popLast() {
-                if let current = maxID {
+                guard opSeenIDs.insert(node.id).inserted else {
+                    hasDuplicateID = true
+                    break
+                }
+                if node.id == UInt64.max {
+                    opScan.sawMaxValue = true
+                } else if let current = opScan.maxFiniteID {
                     if node.id > current {
-                        maxID = node.id
+                        opScan.maxFiniteID = node.id
                     }
                 } else {
-                    maxID = node.id
+                    opScan.maxFiniteID = node.id
                 }
                 for child in node.children {
                     stack.append(child)
                 }
             }
+            // Subtrees with duplicate node IDs are rejected atomically by MutableTree,
+            // so do not expand shared DAG branches or advance nextNodeID for them.
+            if !hasDuplicateID {
+                if opScan.sawMaxValue {
+                    scan.sawMaxValue = true
+                }
+                if let candidate = opScan.maxFiniteID {
+                    if let existing = scan.maxFiniteID {
+                        if candidate > existing {
+                            scan.maxFiniteID = candidate
+                        }
+                    } else {
+                        scan.maxFiniteID = candidate
+                    }
+                }
+            }
         }
-        return maxID
+        return scan
     }
 
     private static func remapNodeIDs(_ root: FyreSubtreeNode, offset: FyreNodeID) -> FyreSubtreeNode {
@@ -1643,7 +2370,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         guard state.delegate != nil else {
             return false
         }
-        state.pendingDeliveries.append(event)
+        state.pendingDeliveries.enqueue(event)
         if !state.isDelivering {
             state.isDelivering = true
             return true
@@ -1654,20 +2381,9 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     private func drainDeliveriesLoop() {
         while true {
             let next: (DeliveryEvent, (any FyreHostDelegate)?)? = state.withLock { state in
-                guard state.pendingDeliveryHead < state.pendingDeliveries.count else {
-                    state.pendingDeliveries.removeAll(keepingCapacity: false)
-                    state.pendingDeliveryHead = 0
+                guard let event = state.pendingDeliveries.dequeue() else {
                     state.isDelivering = false
                     return nil
-                }
-                let event = state.pendingDeliveries[state.pendingDeliveryHead]
-                state.pendingDeliveryHead += 1
-                if state.pendingDeliveryHead == state.pendingDeliveries.count {
-                    state.pendingDeliveries.removeAll(keepingCapacity: state.pendingDeliveries.count <= 256)
-                    state.pendingDeliveryHead = 0
-                } else if state.pendingDeliveryHead >= 64 && state.pendingDeliveryHead * 2 >= state.pendingDeliveries.count {
-                    state.pendingDeliveries.removeFirst(state.pendingDeliveryHead)
-                    state.pendingDeliveryHead = 0
                 }
                 return (event, state.delegate)
             }

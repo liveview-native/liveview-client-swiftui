@@ -10,6 +10,7 @@ extension TouchBarCustomizationLabelModifier: RuntimeViewModifier {
     public static var baseName: String { "touchBarCustomizationLabel" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TouchBarCustomizationLabelModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {

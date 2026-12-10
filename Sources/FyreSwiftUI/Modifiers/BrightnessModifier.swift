@@ -10,23 +10,28 @@ extension BrightnessModifier: RuntimeViewModifier {
     public static var baseName: String { "brightness" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Double(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "BrightnessModifier", argument: "amount")
-            }
-            self = .brightness(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "BrightnessModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "BrightnessModifier", argument: "amount")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "BrightnessModifier", errors: errors)
+        guard let value0 = Swift.Double(finiteSyntax: arg0.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "BrightnessModifier",
+                argument: "amount",
+                reason: "amount must be a finite number"
+            )
+        }
+        self = .brightness(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .brightness(let value0):
-            _content.brightness(value0)
+            if value0.isFinite {
+                _content.brightness(value0)
+            } else {
+                _content
+            }
         }
     }
 }

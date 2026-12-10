@@ -4,7 +4,7 @@ import SwiftUI
 @available(iOS 16.4, macOS 13.3, tvOS 16.4, watchOS 9.4, visionOS 1.0, *)
 extension MenuActionDismissBehavior: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "MenuActionDismissBehavior") else {
             return nil
         }
 

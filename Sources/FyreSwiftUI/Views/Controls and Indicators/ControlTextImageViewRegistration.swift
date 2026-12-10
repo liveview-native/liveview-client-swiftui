@@ -12,6 +12,7 @@ extension FyreElementRegistry {
         registerView("ProgressView") { ProgressView(node: $0) }
         registerView("Link") { Link(node: $0) }
         registerView("ShareLink") { ShareLink(node: $0) }
+        registerView("SharePreview") { _ in EmptyView() }
         registerView("TextFieldLink") { TextFieldLink(node: $0) }
         registerView("Menu") { Menu(node: $0) }
         registerView("ColorPicker") { ColorPicker(node: $0) }
@@ -41,7 +42,99 @@ enum FyreControlHelpers {
 
     @MainActor
     static func isDisabled(_ node: FyreNode) -> Bool {
-        node.interactionStates.contains(.disabled) || node.boolAttribute("disabled")
+        node.isDisabled
+    }
+
+    @MainActor
+    static func activate(
+        _ node: FyreNode,
+        session: FyreTabSession?,
+        fyreContext: FyreRenderContext,
+        isFrozenSnapshot: Bool
+    ) {
+        guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
+        if let activeSession = session ?? fyreContext.session {
+            activeSession.activate(node.id)
+        } else {
+            fyreContext.withNode(node).activate(node.id)
+        }
+    }
+
+    @MainActor
+    static func editControl(
+        _ node: FyreNode,
+        state: FyreControlState,
+        session: FyreTabSession?,
+        fyreContext: FyreRenderContext,
+        isFrozenSnapshot: Bool
+    ) {
+        guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
+        if let activeSession = session ?? fyreContext.session {
+            activeSession.editControl(node.id, state: state)
+        } else {
+            fyreContext.withNode(node).editControl(node.id, state: state)
+        }
+    }
+
+    @MainActor
+    static func dispatchCustomEvent(
+        _ node: FyreNode,
+        name: String,
+        detail: [String: Any],
+        session: FyreTabSession?,
+        fyreContext: FyreRenderContext,
+        isFrozenSnapshot: Bool
+    ) {
+        guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
+        if let activeSession = session ?? fyreContext.session {
+            activeSession.dispatchCustomEvent(node.id, name: name, detail: detail)
+        } else {
+            fyreContext.withNode(node).dispatchCustomEvent(node.id, name: name, detail: detail)
+        }
+    }
+
+    @MainActor
+    static func updateBinding(
+        _ node: FyreNode,
+        attributeName: String,
+        value: String?,
+        eventName: String,
+        session: FyreTabSession?,
+        fyreContext: FyreRenderContext,
+        isFrozenSnapshot: Bool
+    ) {
+        guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
+        if let activeSession = session ?? fyreContext.session {
+            activeSession.updateBinding(
+                node.id,
+                attributeName: attributeName,
+                value: value,
+                eventName: eventName
+            )
+        } else {
+            fyreContext.withNode(node).updateBinding(
+                node.id,
+                attributeName: attributeName,
+                value: value,
+                eventName: eventName
+            )
+        }
+    }
+
+    @MainActor
+    static func navigate(
+        _ node: FyreNode,
+        to url: URL,
+        session: FyreTabSession?,
+        fyreContext: FyreRenderContext,
+        isFrozenSnapshot: Bool
+    ) {
+        guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
+        if let activeSession = session ?? fyreContext.session {
+            activeSession.navigate(to: url)
+        } else {
+            fyreContext.withNode(node).navigate(to: url)
+        }
     }
 
     @MainActor
@@ -64,27 +157,35 @@ enum FyreControlHelpers {
     }
 }
 
-/// Reconciles local text input drafts with echoed `.setControlState` commits so
+/// Reconciles local text input drafts with server-originated control sync commits so
 /// rapid keystrokes (`"a"` -> `"ab"`) and CJK/IME compositions are never clobbered
-/// while focused, while still allowing external server resets and unfocused syncs.
+/// while focused, while still ensuring any server-authoritative reset, rollback, or clear
+/// immediately overrides the local draft.
 struct FyreTextDraftState: Equatable {
-    private static let maxRecentSentHistory = 32
+    private static let maxUnacknowledgedEdits = 4_096
 
     var draftText: String = ""
     var hasLocalDraft: Bool = false
     var pendingLocalEdits: Int = 0
-    private(set) var recentSentTexts: [String] = []
+    private(set) var unacknowledgedEdits: [String] = []
+    private(set) var lastSyncedServerRevision: UInt64 = 0
     private var expectingOptimisticSync: Bool = false
+
+    /// Unacknowledged outbound text edits awaiting host echo.
+    var recentSentTexts: [String] { unacknowledgedEdits }
 
     func displayedText(authoritative: String) -> String {
         hasLocalDraft ? draftText : authoritative
     }
 
-    mutating func syncFromAuthoritative(_ text: String) {
+    mutating func syncFromAuthoritative(_ text: String, serverSyncRevision: UInt64? = nil) {
         draftText = text
         hasLocalDraft = true
         pendingLocalEdits = 0
-        recentSentTexts.removeAll()
+        unacknowledgedEdits.removeAll()
+        if let serverSyncRevision {
+            lastSyncedServerRevision = serverSyncRevision
+        }
         expectingOptimisticSync = false
     }
 
@@ -106,20 +207,67 @@ struct FyreTextDraftState: Equatable {
 
         guard hasSession else {
             pendingLocalEdits = 0
-            recentSentTexts.removeAll()
+            unacknowledgedEdits.removeAll()
             expectingOptimisticSync = false
             return false
         }
 
-        recentSentTexts.append(newValue)
-        if recentSentTexts.count > Self.maxRecentSentHistory {
-            recentSentTexts.removeFirst(recentSentTexts.count - Self.maxRecentSentHistory)
+        unacknowledgedEdits.append(newValue)
+        if unacknowledgedEdits.count > Self.maxUnacknowledgedEdits {
+            unacknowledgedEdits.removeFirst(unacknowledgedEdits.count - Self.maxUnacknowledgedEdits)
         }
-        pendingLocalEdits = recentSentTexts.count
-        // FyreTabSession.editControl synchronously mirrors the edit onto node.controlState,
-        // which triggers `.onChange(of: currentText)` with `newValue` before the host echoes.
+        pendingLocalEdits = unacknowledgedEdits.count
+        // FyreTabSession.editControl synchronously mirrors the edit onto node.controlState
+        // without advancing `node.serverControlSyncRevision`.
         expectingOptimisticSync = (newValue != authoritative)
         return true
+    }
+
+    /// Reconciles an authoritative text observation using `node.serverControlSyncRevision`.
+    mutating func handleAuthoritativeChange(
+        _ updatedText: String,
+        isFocused: Bool,
+        serverSyncRevision: UInt64
+    ) {
+        if !isFocused {
+            syncFromAuthoritative(updatedText, serverSyncRevision: serverSyncRevision)
+            return
+        }
+
+        if serverSyncRevision == lastSyncedServerRevision {
+            // Local optimistic mirror from `FyreTabSession.editControl` (not a server commit).
+            if expectingOptimisticSync && updatedText == draftText {
+                expectingOptimisticSync = false
+                return
+            }
+            if hasLocalDraft && updatedText == draftText {
+                return
+            }
+            // Detached / direct attribute mutation outside FyreNodeStore with no pending echoes.
+            if unacknowledgedEdits.isEmpty {
+                syncFromAuthoritative(updatedText, serverSyncRevision: serverSyncRevision)
+            }
+            return
+        }
+
+        // Server-originated commit arrived (`serverControlSyncRevision` advanced).
+        lastSyncedServerRevision = serverSyncRevision
+        expectingOptimisticSync = false
+
+        if let idx = unacknowledgedEdits.firstIndex(of: updatedText) {
+            // Drain this acknowledged edit and any superseded earlier edits so subsequent
+            // server rollbacks to earlier strings are recognized as authoritative resets.
+            unacknowledgedEdits.removeSubrange(...idx)
+            pendingLocalEdits = unacknowledgedEdits.count
+            if unacknowledgedEdits.isEmpty && updatedText != draftText {
+                draftText = updatedText
+                hasLocalDraft = true
+            }
+            return
+        }
+
+        // Genuine external server reset/rollback/clear while focused.
+        syncFromAuthoritative(updatedText, serverSyncRevision: serverSyncRevision)
     }
 
     mutating func handleAuthoritativeChange(_ updatedText: String, isFocused: Bool) {
@@ -131,17 +279,15 @@ struct FyreTextDraftState: Equatable {
             expectingOptimisticSync = false
             return
         }
-        if updatedText == draftText {
-            if let idx = recentSentTexts.firstIndex(of: updatedText) {
-                recentSentTexts.removeSubrange(...idx)
-            }
-            pendingLocalEdits = recentSentTexts.count
+        if let idx = unacknowledgedEdits.firstIndex(of: updatedText) {
+            // Stale echoed commit from an earlier local edit — ignore so draft/IME is preserved.
+            unacknowledgedEdits.removeSubrange(...idx)
+            pendingLocalEdits = unacknowledgedEdits.count
             return
         }
-        if let idx = recentSentTexts.firstIndex(of: updatedText) {
-            // Stale echoed commit from an earlier local edit — ignore so draft/IME is preserved.
-            recentSentTexts.removeSubrange(...idx)
-            pendingLocalEdits = recentSentTexts.count
+        if updatedText == draftText {
+            unacknowledgedEdits.removeAll()
+            pendingLocalEdits = 0
             return
         }
         // Genuine external update while focused (not one of our in-flight echoes).
@@ -150,8 +296,63 @@ struct FyreTextDraftState: Equatable {
 
     mutating func handleBlur() {
         pendingLocalEdits = 0
-        recentSentTexts.removeAll()
+        unacknowledgedEdits.removeAll()
         expectingOptimisticSync = false
+    }
+
+    mutating func handleBlur(authoritative: String, serverSyncRevision: UInt64? = nil) {
+        syncFromAuthoritative(authoritative, serverSyncRevision: serverSyncRevision)
+    }
+}
+
+/// Applies `node.style`, `.disabled(node.isDisabled)`, and node/context environment
+/// on structural elements rendered directly without an enclosing `NodeView`
+/// (such as `<ToolbarItem>`, `<ToolbarItemGroup>`, `<ToolbarTitleMenu>`, `<Tab>`, and `<Picker>` sections).
+@MainActor
+struct FyreUnwrappedElementModifier: ViewModifier {
+    let node: FyreNode
+
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
+    }
+
+    private var modifierCollection: ModifierCollection {
+        guard let style = node.style, !style.isEmpty else {
+            return .empty
+        }
+        let parsed = activeModifierParser?.parse(style) ?? ModifierParser.parseStatic(style)
+        FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
+        return parsed.allAsViewModifiers
+    }
+
+    func body(content: Content) -> some View {
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+        let boundContext: FyreRenderContext = if fyreContext.isAttached {
+            fyreContext.withNode(node).withFrozenSnapshot(frozen)
+        } else {
+            FyreRenderContext(
+                session: activeSession,
+                node: node,
+                namespace: fyreContext.namespace,
+                isFrozenSnapshot: frozen
+            )
+        }
+
+        content
+            .environment(\.fyreStackAxis, nil)
+            .modifier(modifierCollection)
+            .disabled(node.isDisabled)
+            .environment(node)
+            .environment(\.fyreContext, boundContext)
     }
 }
 
@@ -280,6 +481,16 @@ enum FyreDateParsing {
         timeZone: .gmt
     )
 
+    /// Gregorian calendar pinned to the current local time zone and POSIX locale so
+    /// ISO-8601 `yyyy-MM-dd` dates never drift under non-Gregorian user calendars
+    /// (e.g. Buddhist, Japanese, or Islamic).
+    static var gregorianLocalCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = Calendar.current.timeZone
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        return calendar
+    }
+
     /// Parses ISO-8601 timestamps (including fractional seconds, lowercase `t`/`z`, UTC `Z`,
     /// numeric offsets, Elixir space-separated timestamps, naive datetimes treated as UTC,
     /// and exact `yyyy-MM-dd` calendar dates).
@@ -321,7 +532,7 @@ enum FyreDateParsing {
         // Only fall back to local calendar date when the string is an exact 10-char `yyyy-MM-dd`.
         if normalized.count == 10,
            let components = parseCalendarDateComponents(normalized),
-           let date = Calendar.current.date(from: components) {
+           let date = gregorianLocalCalendar.date(from: components) {
             return date
         }
 
@@ -333,7 +544,7 @@ enum FyreDateParsing {
         standardISO8601Style.format(date)
     }
 
-    /// Parses an exact 10-character `yyyy-MM-dd` date string into local calendar `DateComponents`
+    /// Parses an exact 10-character `yyyy-MM-dd` date string into Gregorian `DateComponents`
     /// compatible with `SwiftUI.MultiDatePicker`, rejecting impossible dates such as `2024-02-31`
     /// or `2023-02-29`.
     static func parseCalendarDateComponents(_ raw: String) -> DateComponents? {
@@ -352,8 +563,8 @@ enum FyreDateParsing {
             return nil
         }
 
-        let calendar = Calendar.current
-        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else {
+        let calendar = gregorianLocalCalendar
+        guard let date = calendar.date(from: DateComponents(calendar: calendar, year: year, month: month, day: day)) else {
             return nil
         }
         let resolved = calendar.dateComponents([.calendar, .era, .year, .month, .day], from: date)
@@ -363,7 +574,7 @@ enum FyreDateParsing {
         return resolved
     }
 
-    /// Parses a date bound for `MultiDatePicker` (exact `yyyy-MM-dd` in local calendar,
+    /// Parses a date bound for `MultiDatePicker` (exact `yyyy-MM-dd` in local Gregorian calendar,
     /// or full ISO-8601 timestamp preserving time and timezone).
     static func parseCalendarDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -372,18 +583,28 @@ enum FyreDateParsing {
             guard let components = parseCalendarDateComponents(trimmed) else {
                 return nil
             }
-            return Calendar.current.date(from: components)
+            return gregorianLocalCalendar.date(from: components)
         }
         return parseISO8601DateTime(trimmed)
     }
 
-    /// Formats `DateComponents` into `yyyy-MM-dd`.
+    /// Formats `DateComponents` into Gregorian ISO-8601 `yyyy-MM-dd`.
     static func formatCalendarDate(_ components: DateComponents) -> String? {
+        let gregorian = gregorianLocalCalendar
+        if let sourceCalendar = components.calendar, sourceCalendar.identifier != .gregorian {
+            if let date = sourceCalendar.date(from: components) {
+                let resolved = gregorian.dateComponents([.year, .month, .day], from: date)
+                if let year = resolved.year, let month = resolved.month, let day = resolved.day {
+                    return String(format: "%04d-%02d-%02d", year, month, day)
+                }
+            }
+            return nil
+        }
         if let year = components.year, let month = components.month, let day = components.day {
             return String(format: "%04d-%02d-%02d", year, month, day)
         }
-        if let date = Calendar.current.date(from: components) {
-            let resolved = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        if let date = (components.calendar ?? gregorian).date(from: components) {
+            let resolved = gregorian.dateComponents([.year, .month, .day], from: date)
             if let year = resolved.year, let month = resolved.month, let day = resolved.day {
                 return String(format: "%04d-%02d-%02d", year, month, day)
             }
@@ -403,7 +624,8 @@ enum FyreDateParsing {
 
 enum FyreCSSColor {
     /// Parses CSS hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), `rgb()`, `rgba()`,
-    /// or basic named CSS colors into normalized sRGB RGBA components, or `nil` if invalid.
+    /// `hsl()`, `hsla()`, or unified named CSS/SwiftUI colors into normalized sRGB RGBA components,
+    /// or `nil` if invalid.
     static func parseRGBA(from cssValue: String) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
         let trimmed = cssValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -413,11 +635,21 @@ enum FyreCSSColor {
             return parseHex(String(lower.dropFirst()))
         } else if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
             return parseRGBFunction(lower)
-        } else if let named = namedColors[lower] {
+        } else if lower.hasPrefix("hsl(") || lower.hasPrefix("hsla(") {
+            return parseHSLFunction(lower)
+        } else if let named = namedColorRGBA(for: lower) {
             return named
         } else {
             return parseHex(lower)
         }
+    }
+
+    /// Looks up a lowercased CSS or `system-*` named color in normalized sRGB RGBA.
+    static func namedColorRGBA(for lowercasedName: String) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
+        let key = lowercasedName.hasPrefix("system-")
+            ? String(lowercasedName.dropFirst(7))
+            : lowercasedName
+        return namedColors[key]
     }
 
     /// Parses CSS hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), `rgb()`, `rgba()`,
@@ -508,13 +740,96 @@ enum FyreCSSColor {
     }
 
     static func parseRGBFunction(_ value: String) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
-        guard value.hasSuffix(")"),
-              let openParen = value.firstIndex(of: "("),
-              openParen < value.index(before: value.endIndex) else {
+        guard let (tokens, slashAlphaPart) = splitColorFunctionArguments(value, prefixes: ["rgb(", "rgba("]) else {
             return nil
         }
 
-        let inner = String(value[value.index(after: openParen)..<value.index(before: value.endIndex)])
+        guard let r = parseChannel(tokens[0]),
+              let g = parseChannel(tokens[1]),
+              let b = parseChannel(tokens[2]) else {
+            return nil
+        }
+
+        let alphaToken = slashAlphaPart ?? (tokens.count == 4 ? tokens[3] : nil)
+        let a: CGFloat
+        if let alphaToken {
+            guard let parsedAlpha = parseAlpha(alphaToken) else { return nil }
+            a = parsedAlpha
+        } else {
+            a = 1.0
+        }
+
+        return (r, g, b, a)
+    }
+
+    static func parseHSLFunction(_ value: String) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
+        guard let (tokens, slashAlphaPart) = splitColorFunctionArguments(value, prefixes: ["hsl(", "hsla("]) else {
+            return nil
+        }
+
+        guard let hueDegrees = parseHueDegrees(tokens[0]),
+              let saturation = parseHSLPercentOrNumber(tokens[1]),
+              let lightness = parseHSLPercentOrNumber(tokens[2]) else {
+            return nil
+        }
+
+        let alphaToken = slashAlphaPart ?? (tokens.count == 4 ? tokens[3] : nil)
+        let a: CGFloat
+        if let alphaToken {
+            guard let parsedAlpha = parseAlpha(alphaToken) else { return nil }
+            a = parsedAlpha
+        } else {
+            a = 1.0
+        }
+
+        var h = hueDegrees.truncatingRemainder(dividingBy: 360.0)
+        if h < 0 {
+            h += 360.0
+        }
+        let s = saturation
+        let l = lightness
+
+        let c = (1.0 - abs(2.0 * l - 1.0)) * s
+        let x = c * (1.0 - abs((h / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
+        let m = l - c / 2.0
+
+        let (r1, g1, b1): (Double, Double, Double)
+        switch h {
+        case 0..<60:
+            (r1, g1, b1) = (c, x, 0)
+        case 60..<120:
+            (r1, g1, b1) = (x, c, 0)
+        case 120..<180:
+            (r1, g1, b1) = (0, c, x)
+        case 180..<240:
+            (r1, g1, b1) = (0, x, c)
+        case 240..<300:
+            (r1, g1, b1) = (x, 0, c)
+        default:
+            (r1, g1, b1) = (c, 0, x)
+        }
+
+        return (
+            clampDoubleToUnit(r1 + m),
+            clampDoubleToUnit(g1 + m),
+            clampDoubleToUnit(b1 + m),
+            a
+        )
+    }
+
+    private static func splitColorFunctionArguments(
+        _ value: String,
+        prefixes: [String]
+    ) -> (tokens: [String], slashAlpha: String?)? {
+        let lower = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.hasSuffix(")"),
+              prefixes.contains(where: { lower.hasPrefix($0) }),
+              let openParen = lower.firstIndex(of: "("),
+              openParen < lower.index(before: lower.endIndex) else {
+            return nil
+        }
+
+        let inner = String(lower[lower.index(after: openParen)..<lower.index(before: lower.endIndex)])
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let colorPart: String
@@ -552,43 +867,71 @@ enum FyreCSSColor {
         guard tokens.count == 3 || (tokens.count == 4 && slashAlphaPart == nil) else {
             return nil
         }
+        return (tokens, slashAlphaPart)
+    }
 
-        guard let r = parseChannel(tokens[0]),
-              let g = parseChannel(tokens[1]),
-              let b = parseChannel(tokens[2]) else {
-            return nil
+    private static func parseHueDegrees(_ token: String) -> Double? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasSuffix("deg") {
+            let num = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            return FyreNumberParsing.parseDouble(num)
         }
-
-        let alphaToken = slashAlphaPart ?? (tokens.count == 4 ? tokens[3] : nil)
-        let a: CGFloat
-        if let alphaToken {
-            guard let parsedAlpha = parseAlpha(alphaToken) else { return nil }
-            a = parsedAlpha
-        } else {
-            a = 1.0
+        if trimmed.hasSuffix("grad") {
+            let num = String(trimmed.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = FyreNumberParsing.parseDouble(num) else { return nil }
+            let deg = parsed * 0.9
+            return deg.isFinite ? deg : nil
         }
+        if trimmed.hasSuffix("rad") {
+            let num = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = FyreNumberParsing.parseDouble(num) else { return nil }
+            let deg = parsed * (180.0 / Double.pi)
+            return deg.isFinite ? deg : nil
+        }
+        if trimmed.hasSuffix("turn") {
+            let num = String(trimmed.dropLast(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let parsed = FyreNumberParsing.parseDouble(num) else { return nil }
+            let deg = parsed * 360.0
+            return deg.isFinite ? deg : nil
+        }
+        return FyreNumberParsing.parseDouble(trimmed)
+    }
 
-        return (r, g, b, a)
+    private static func parseHSLPercentOrNumber(_ token: String) -> Double? {
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix("%") {
+            let numberPart = String(trimmed.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
+            return min(max(pct / 100.0, 0.0), 1.0)
+        }
+        guard let num = FyreNumberParsing.parseDouble(trimmed) else { return nil }
+        return min(max(num / 100.0, 0.0), 1.0)
     }
 
     private static func parseChannel(_ token: String) -> CGFloat? {
         if token.hasSuffix("%") {
             let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
             guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
-            return clamp(CGFloat(pct / 100.0))
+            return clampDoubleToUnit(pct / 100.0)
         }
         guard let num = FyreNumberParsing.parseDouble(token) else { return nil }
-        return clamp(CGFloat(num / 255.0))
+        return clampDoubleToUnit(num / 255.0)
     }
 
     private static func parseAlpha(_ token: String) -> CGFloat? {
         if token.hasSuffix("%") {
             let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
             guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
-            return clamp(CGFloat(pct / 100.0))
+            return clampDoubleToUnit(pct / 100.0)
         }
         guard let num = FyreNumberParsing.parseDouble(token) else { return nil }
-        return clamp(CGFloat(num))
+        return clampDoubleToUnit(num)
+    }
+
+    private static func clampDoubleToUnit(_ value: Double) -> CGFloat {
+        guard value.isFinite else { return 0.0 }
+        return CGFloat(min(max(value, 0.0), 1.0))
     }
 
     private static func clamp(_ value: CGFloat) -> CGFloat {
@@ -618,6 +961,7 @@ enum FyreCSSColor {
         "fuchsia": (1, 0, 1, 1),
         "brown": (165.0 / 255.0, 42.0 / 255.0, 42.0 / 255.0, 1),
         "indigo": (75.0 / 255.0, 0, 130.0 / 255.0, 1),
+        "mint": (0, 199.0 / 255.0, 190.0 / 255.0, 1),
         "teal": (0, 128.0 / 255.0, 128.0 / 255.0, 1),
         "maroon": (128.0 / 255.0, 0, 0, 1),
         "navy": (0, 0, 128.0 / 255.0, 1),

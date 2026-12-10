@@ -34,7 +34,7 @@ struct ImageView: View {
     }
 
     private var activeModifierParser: ModifierParser? {
-        modifierParser ?? fyreContext.modifierParser
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var activeSession: FyreTabSession? {
@@ -78,14 +78,15 @@ struct ImageView: View {
         if let baseImage = resolvedImage(using: parser) {
             switch source {
             case let .node(node):
-                if let style = node.style, !style.isEmpty, let parser {
-                    let parsed = parser.parse(style)
-                    let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
-                    let (modifiedImage, viewModifiers) = parsed.applyToImage(baseImage)
-                    modifiedImage.modifier(viewModifiers)
-                } else {
-                    baseImage
-                }
+                let (modifiedImage, viewModifiers): (SwiftUI.Image, ModifierCollection) = {
+                    guard let style = node.style, !style.isEmpty else {
+                        return (baseImage, .empty)
+                    }
+                    let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+                    FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
+                    return parsed.applyToImage(baseImage)
+                }()
+                modifiedImage.modifier(viewModifiers)
             case .image:
                 baseImage
             }
@@ -94,14 +95,15 @@ struct ImageView: View {
 
     /// Returns the image with image-specific modifiers applied (for embedding inside `Text` or `SharePreview`).
     var imageContent: SwiftUI.Image? {
-        imageContent(using: nil)
+        imageContent(using: nil, session: nil)
     }
 
-    func imageContent(using parser: ModifierParser?) -> SwiftUI.Image? {
+    func imageContent(using parser: ModifierParser?, session: FyreTabSession? = nil) -> SwiftUI.Image? {
         guard var result = resolvedImage(using: parser) else { return nil }
         if case let .node(node) = source,
            let style = node.style, !style.isEmpty {
             let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+            FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
             let (modifiedImage, _) = parsed.applyToImage(result)
             result = modifiedImage
         }
@@ -144,7 +146,7 @@ struct ImageView: View {
 
         for child in node.nonTemplateChildren() {
             switch child.kind {
-            case .comment:
+            case .comment, .template:
                 continue
             case .text:
                 let trimmed = child.textValue.trimmingCharacters(in: .whitespacesAndNewlines)

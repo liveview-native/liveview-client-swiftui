@@ -13,18 +13,12 @@ extension ColorEffectModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if !os(watchOS)
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Shader(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ColorEffectModifier", argument: "shader")
-            }
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
-            self = .colorEffect(value0, isEnabled: isEnabled)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "ColorEffectModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Shader(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ColorEffectModifier", argument: "shader")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ColorEffectModifier", errors: errors)
+        let isEnabled: Swift.Bool = try syntax.parseDefaultArgument(named: "isEnabled", default: true, modifier: "ColorEffectModifier")
+        self = .colorEffect(value0, isEnabled: isEnabled)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "ColorEffectModifier", errors: [])
         #endif

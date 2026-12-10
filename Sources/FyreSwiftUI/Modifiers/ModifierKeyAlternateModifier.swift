@@ -11,26 +11,20 @@ extension ModifierKeyAlternateModifier: RuntimeViewModifier {
     public static var baseName: String { "modifierKeyAlternate" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.EventModifiers(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ModifierKeyAlternateModifier", argument: "modifiers")
-            }
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ModifierKeyAlternateModifier", argument: "alternate")
-            }
-            self = .modifierKeyAlternate(value0, value1)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 2, modifier: "ModifierKeyAlternateModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.EventModifiers(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ModifierKeyAlternateModifier", argument: "modifiers")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "ModifierKeyAlternateModifier", errors: errors)
+        guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ModifierKeyAlternateModifier", argument: "alternate")
+        }
+        self = .modifierKeyAlternate(value0, value1)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .modifierKeyAlternate(let value0, let value1):
-            _content.modifierKeyAlternate(value0, { value1 })
+            _content.modifierKeyAlternate(value0, { value1.environment(\.fyreStackAxis, nil) })
         }
     }
 }

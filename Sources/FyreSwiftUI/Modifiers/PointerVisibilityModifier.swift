@@ -16,8 +16,20 @@ extension PointerVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "pointerVisibility" }
 
     public init(syntax: ModifierCall) throws {
-        guard let visibility = syntax.arguments.first.flatMap({ Visibility(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "PointerVisibilityModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "PointerVisibilityModifier", argument: "visibility")
+        }
+        guard let visibility = Visibility(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "PointerVisibilityModifier",
+                argument: "visibility",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as Visibility"
+            )
         }
         self = .pointerVisibility(visibility)
     }

@@ -5,6 +5,7 @@ import FyreBridge
 extension EnvironmentValues {
     @Entry public var fyreNamespace: Namespace.ID? = nil
     @Entry public var fyreIsFrozenSnapshot: Bool = false
+    @Entry public var fyreZOrder: Int = 0
 }
 
 extension View {
@@ -50,6 +51,7 @@ public struct NodeView: View {
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+    @Environment(\.fyreZOrder) private var parentZOrder
 
     public init(node: FyreNode) {
         self.node = node
@@ -69,14 +71,15 @@ public struct NodeView: View {
 
     private var nodeContext: FyreRenderContext {
         if fyreContext.isAttached {
-            return fyreContext.withNode(node)
+            return fyreContext.withNode(node).withFrozenSnapshot(isFrozenSnapshot)
         }
         return FyreRenderContext(
             session: activeSession,
             engine: activeEngine,
             modifierParser: activeModifierParser,
             node: node,
-            namespace: fyreContext.namespace
+            namespace: fyreContext.namespace,
+            isFrozenSnapshot: isFrozenSnapshot
         )
     }
 
@@ -98,6 +101,10 @@ public struct NodeView: View {
         switch node.tagName {
         case "head", "script", "style":
             EmptyView()
+        case "NavigationStack":
+            // Never wrap <NavigationStack> in `.id(explicitID)` — toggling or changing
+            // its `id` attribute would tear down SwiftUI's NavigationStack state.
+            trackedElementView
         default:
             if let explicitID = node.explicitID, !explicitID.isEmpty {
                 trackedElementView.id(explicitID)
@@ -107,75 +114,142 @@ public struct NodeView: View {
         }
     }
 
+    private func resolveElementStyleAndZOrder(
+        registry: FyreElementRegistry
+    ) -> (modifierCollection: ModifierCollection, zOrderBase: Int) {
+        let isContextSpecific = registry.isContextSpecificModifierView(node.tagName)
+        guard let style = node.style, !style.isEmpty, let parser = activeModifierParser else {
+            return (.empty, parentZOrder)
+        }
+
+        if isContextSpecific {
+            // Context-specific views (Text, Image, Shape) apply their own modifiers,
+            // so only inspect cached parsed modifiers when `zIndex` appears in `style`.
+            guard style.contains("zIndex") else {
+                return (.empty, parentZOrder)
+            }
+            let parsed = parser.parse(style)
+            let zOffset = Self.explicitZIndex(in: parsed).map(Self.zIndexOffset(from:)) ?? 0
+            return (.empty, Self.saturatingAdd(parentZOrder, zOffset))
+        }
+
+        let parsed = parser.parse(style)
+        reportModifierIssuesIfNeeded(parsed, style: style)
+        let zOffset = Self.explicitZIndex(in: parsed).map(Self.zIndexOffset(from:)) ?? 0
+        return (parsed.allAsViewModifiers, Self.saturatingAdd(parentZOrder, zOffset))
+    }
+
+    private static func explicitZIndex(in parsed: ParsedModifierCollection) -> Double? {
+        var resolved: Double?
+        for entry in parsed.allAsViewModifiers.modifiers {
+            if case .zIndex(let value) = entry.modifier as? ZIndexModifier, value.isFinite {
+                resolved = value
+            }
+        }
+        return resolved
+    }
+
+    private static func zIndexOffset(from explicitZIndex: Double) -> Int {
+        guard explicitZIndex.isFinite else { return 0 }
+        // Quantize to 0.01 precision clamped to [-1_000, +1_000] * 16_384 = [-1_638_400_000, +1_638_400_000],
+        // preserving distinct sub-integer zIndex ordering and fitting safely inside 32-bit Int (watchOS).
+        let clamped = min(max(explicitZIndex, -1_000.0), 1_000.0)
+        let quantized = Int((clamped * 100.0).rounded())
+        return quantized * 16_384
+    }
+
+    private static func saturatingAdd(_ a: Int, _ b: Int) -> Int {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        if overflow {
+            return b >= 0 ? Int.max : Int.min
+        }
+        return sum
+    }
+
     @ViewBuilder
     private var trackedElementView: some View {
-        if isFrozenSnapshot || Self.structuralContainerTags.contains(node.tagName) {
-            resolvedElementView
-        } else {
-            resolvedElementView
-                .modifier(
-                    NodeGeometryTrackingModifier(
-                        node: node,
-                        session: activeSession,
-                        tracksText: false
+        if let registry = activeEngine?.registry {
+            let styleAndZOrder = resolveElementStyleAndZOrder(registry: registry)
+            let content = resolvedElementView(
+                registry: registry,
+                modifierCollection: styleAndZOrder.modifierCollection,
+                zOrderBase: styleAndZOrder.zOrderBase
+            )
+            if isFrozenSnapshot || Self.structuralContainerTags.contains(node.tagName) {
+                content
+            } else {
+                content
+                    .modifier(
+                        NodeGeometryTrackingModifier(
+                            node: node,
+                            session: activeSession,
+                            tracksText: false,
+                            zOrderBase: styleAndZOrder.zOrderBase
+                        )
                     )
-                )
+            }
+        } else {
+            let content = unknownElementFallback(boundContext: nodeContext)
+            if isFrozenSnapshot || Self.structuralContainerTags.contains(node.tagName) {
+                content
+            } else {
+                content
+                    .modifier(
+                        NodeGeometryTrackingModifier(
+                            node: node,
+                            session: activeSession,
+                            tracksText: false,
+                            zOrderBase: parentZOrder
+                        )
+                    )
+            }
         }
     }
 
     @ViewBuilder
-    private var resolvedElementView: some View {
+    private func resolvedElementView(
+        registry: FyreElementRegistry,
+        modifierCollection: ModifierCollection,
+        zOrderBase: Int
+    ) -> some View {
         let boundContext = nodeContext
-        if let registry = activeEngine?.registry {
-            let renderResult = registry.renderViewResult(for: node, onError: { error in
-                FyreDiagnostics.emit(
-                    severity: .error,
-                    category: .view,
-                    code: "FYRE-VIEW-001",
-                    message: "View builder for '<\(node.tagName)>' threw an error: \(error.localizedDescription) — falling back to rendering children.",
-                    hint: "Inspect the registered view builder for '<\(node.tagName)>' and validate required attributes before throwing.",
-                    node: node,
-                    session: activeSession,
-                    dedupeKey: "view-error:\(node.id):\(node.tagName)",
-                    deferSessionRecord: true
-                )
-            })
+        let renderResult = registry.renderViewResult(for: node, onError: { error in
+            FyreDiagnostics.emit(
+                severity: .error,
+                category: .view,
+                code: "FYRE-VIEW-001",
+                message: "View builder for '<\(node.tagName)>' threw an error: \(error.localizedDescription) — falling back to rendering children.",
+                hint: "Inspect the registered view builder for '<\(node.tagName)>' and validate required attributes before throwing.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "view-error:\(node.id):\(node.tagName)",
+                deferSessionRecord: true
+            )
+        })
 
-            switch renderResult {
-            case .rendered(let rendered):
-                if !registry.isContextSpecificModifierView(node.tagName),
-                   let style = node.style,
-                   !style.isEmpty,
-                   let parser = activeModifierParser
-                {
-                    let parsed = parser.parse(style)
-                    let _ = reportModifierIssuesIfNeeded(parsed, style: style)
-                    // Apply style modifiers INSIDE .environment(node) / .environment(\.fyreContext, ...)
-                    // so node-aware modifiers (OnAppear, Sheet, Alert, Gesture, $binding, etc.)
-                    // always resolve this node rather than its parent.
-                    rendered
-                        .modifier(parsed.allAsViewModifiers)
-                        .disabled(node.isDisabled)
-                        .environment(node)
-                        .environment(\.fyreContext, boundContext)
-                } else {
-                    rendered
-                        .disabled(node.isDisabled)
-                        .environment(node)
-                        .environment(\.fyreContext, boundContext)
-                }
+        switch renderResult {
+        case .rendered(let rendered):
+            // Always apply `.modifier(modifierCollection)` on the same structural branch so
+            // toggling `style=""` <-> `style="opacity(0.5)"` never flips `_ConditionalContent`
+            // and destroys descendant SwiftUI `@State` / focus / IME drafts.
+            // Apply style modifiers INSIDE `.environment(node)` / `.environment(\.fyreContext, ...)`
+            // so node-aware modifiers always resolve this node rather than its parent.
+            rendered
+                .modifier(modifierCollection)
+                .disabled(node.isDisabled)
+                .environment(node)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreZOrder, zOrderBase)
 
-            case .failedFallback(let fallbackView):
-                // Do not distribute `node.style` across every child inside the fallback Group.
-                fallbackView
-                    .disabled(node.isDisabled)
-                    .environment(node)
-                    .environment(\.fyreContext, boundContext)
+        case .failedFallback(let fallbackView):
+            // Do not distribute `node.style` across every child inside the fallback Group.
+            fallbackView
+                .disabled(node.isDisabled)
+                .environment(node)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreZOrder, zOrderBase)
 
-            case .unknown:
-                unknownElementFallback(boundContext: boundContext)
-            }
-        } else {
+        case .unknown:
             unknownElementFallback(boundContext: boundContext)
         }
     }
@@ -258,7 +332,8 @@ public struct NodeView: View {
                         NodeGeometryTrackingModifier(
                             node: node,
                             session: activeSession,
-                            tracksText: true
+                            tracksText: true,
+                            zOrderBase: parentZOrder
                         )
                     )
             }
@@ -273,10 +348,11 @@ private struct NodeGeometryTrackingModifier: ViewModifier {
     let node: FyreNode
     let session: FyreTabSession?
     let tracksText: Bool
+    let zOrderBase: Int
 
-    /// Non-observable box holding the last reported frame and unique ownership token
-    /// so updating it inside `.onGeometryChange` never triggers a redundant SwiftUI
-    /// body invalidation and stale `.onDisappear` callbacks cannot clobber a newer live view.
+    /// Non-observable box holding the last reported frame, node identity, and unique
+    /// ownership token so updating it inside `.onGeometryChange` never triggers a redundant
+    /// SwiftUI body invalidation and stale `.onDisappear` callbacks cannot clobber a newer live view.
     @MainActor
     private final class RenderStateBox {
         private static var nextOwnerID: UInt64 = 0
@@ -284,7 +360,9 @@ private struct NodeGeometryTrackingModifier: ViewModifier {
         let ownerID: UInt64
         var lastFrame: FyreRect = .zero
         var lastNodeID: FyreNodeID = 0
-        var lastReportedSequence: UInt64 = 0
+        var lastInstanceID: UInt64 = 0
+        var lastZOrderBase: Int = 0
+        weak var lastNode: FyreNode?
         var hasReportedFrame: Bool = false
         var isDisappeared: Bool = false
 
@@ -297,66 +375,79 @@ private struct NodeGeometryTrackingModifier: ViewModifier {
         }
     }
 
-    @State private var stateBox = RenderStateBox()
+    // Lazily allocated on first lifecycle/geometry callback so SwiftUI body passes do not
+    // construct throwaway RenderStateBox instances on every evaluation.
+    @State private var stateBox: RenderStateBox?
+
+    private func resolvedStateBox() -> RenderStateBox {
+        if let existing = stateBox {
+            return existing
+        }
+        let created = RenderStateBox()
+        stateBox = created
+        return created
+    }
 
     func body(content: Content) -> some View {
         if tracksText {
             trackedBase(content)
                 .onChange(of: node.textValue) { _, newText in
+                    let box = resolvedStateBox()
                     guard let session,
                           session.store.node(for: node.id) === node,
-                          !stateBox.isDisappeared,
-                          stateBox.hasReportedFrame,
-                          stateBox.lastFrame.width > 0 || stateBox.lastFrame.height > 0
+                          !box.isDisappeared,
+                          box.hasReportedFrame,
+                          box.lastFrame.width > 0 || box.lastFrame.height > 0
                     else {
                         return
                     }
-                    node.activeGeometryOwnerID = stateBox.ownerID
-                    session.geometry.updateNode(
-                        node.id,
-                        frame: stateBox.lastFrame,
+                    node.activeGeometryOwnerID = box.ownerID
+                    session.enqueueGeometryUpdate(
+                        node: node,
+                        frame: box.lastFrame,
                         isRendered: true,
+                        zOrderBase: zOrderBase,
                         renderedText: newText
                     )
-                    session.notifyLayoutUpdated()
                 }
         } else {
             trackedBase(content)
         }
     }
 
-    private func reportCurrentFrame(_ rect: FyreRect, force: Bool = false) {
+    private func reportCurrentFrame(_ rect: FyreRect, box: RenderStateBox, force: Bool = false) {
         guard let session,
-              session.store.node(for: node.id) === node
+              session.store.node(for: node.id) === node,
+              !box.isDisappeared
         else {
             return
         }
-        let currentSeq = session.store.lastSequence
-        let missingFromSnapshot = !session.geometry.isRendered(node.id)
-        let ownerChanged = node.activeGeometryOwnerID != stateBox.ownerID
-        guard force
-            || !stateBox.hasReportedFrame
-            || stateBox.isDisappeared
-            || stateBox.lastNodeID != node.id
-            || missingFromSnapshot
-            || ownerChanged
-            || rect != stateBox.lastFrame
-        else {
+        let sameNodeInstance = box.lastInstanceID == node.instanceID && box.lastNodeID == node.id
+        let ownerMatches = node.activeGeometryOwnerID == box.ownerID
+        // Short-circuit unchanged frames before touching GeometrySnapshot locks.
+        if !force
+            && box.hasReportedFrame
+            && sameNodeInstance
+            && ownerMatches
+            && rect == box.lastFrame
+            && zOrderBase == box.lastZOrderBase
+        {
             return
         }
-        stateBox.hasReportedFrame = true
-        stateBox.isDisappeared = false
-        stateBox.lastNodeID = node.id
-        stateBox.lastReportedSequence = currentSeq
-        stateBox.lastFrame = rect
-        node.activeGeometryOwnerID = stateBox.ownerID
-        session.geometry.updateNode(
-            node.id,
+        box.hasReportedFrame = true
+        box.lastNodeID = node.id
+        box.lastInstanceID = node.instanceID
+        box.lastNode = node
+        box.lastFrame = rect
+        box.lastZOrderBase = zOrderBase
+        node.activeGeometryOwnerID = box.ownerID
+        session.enqueueGeometryUpdate(
+            node: node,
             frame: rect,
             isRendered: true,
+            zOrderBase: zOrderBase,
             renderedText: tracksText ? node.textValue : nil
         )
-        session.notifyLayoutUpdated()
     }
 
     private func trackedBase(_ content: Content) -> some View {
@@ -367,32 +458,68 @@ private struct NodeGeometryTrackingModifier: ViewModifier {
                 guard let rect = Self.sanitizedRect(from: newFrame) else {
                     return
                 }
-                reportCurrentFrame(rect)
+                let box = resolvedStateBox()
+                if box.isDisappeared {
+                    // Cache latest frame for future `.onAppear` without resurrecting
+                    // an offscreen or disappearing view as `isRendered: true`.
+                    box.lastFrame = rect
+                    box.hasReportedFrame = true
+                    return
+                }
+                reportCurrentFrame(rect, box: box)
             }
             .onAppear {
-                guard stateBox.isDisappeared else { return }
-                stateBox.isDisappeared = false
-                if stateBox.hasReportedFrame {
-                    reportCurrentFrame(stateBox.lastFrame, force: true)
+                let box = resolvedStateBox()
+                let wasDisappeared = box.isDisappeared
+                box.isDisappeared = false
+                if box.hasReportedFrame && (wasDisappeared || box.lastInstanceID != node.instanceID) {
+                    reportCurrentFrame(box.lastFrame, box: box, force: true)
                 }
             }
-            .onChange(of: node.id) { _, _ in
-                if stateBox.hasReportedFrame && !stateBox.isDisappeared {
-                    reportCurrentFrame(stateBox.lastFrame, force: true)
+            .onChange(of: node.instanceID) { _, _ in
+                let box = resolvedStateBox()
+                if let previousNode = box.lastNode,
+                   previousNode !== node,
+                   previousNode.activeGeometryOwnerID == box.ownerID,
+                   let session,
+                   session.store.node(for: previousNode.id) === previousNode
+                {
+                    session.enqueueGeometryUpdate(
+                        node: previousNode,
+                        frame: box.lastFrame,
+                        isRendered: false,
+                        zOrderBase: box.lastZOrderBase,
+                        renderedText: nil
+                    )
+                }
+                if box.hasReportedFrame && !box.isDisappeared {
+                    reportCurrentFrame(box.lastFrame, box: box, force: true)
+                } else {
+                    box.lastNode = node
+                    box.lastNodeID = node.id
+                    box.lastInstanceID = node.instanceID
+                }
+            }
+            .onChange(of: zOrderBase) { _, _ in
+                let box = resolvedStateBox()
+                if box.hasReportedFrame && !box.isDisappeared {
+                    reportCurrentFrame(box.lastFrame, box: box, force: true)
                 }
             }
             .onDisappear {
-                stateBox.isDisappeared = true
+                let box = resolvedStateBox()
+                box.isDisappeared = true
                 guard let session,
                       session.store.node(for: node.id) === node,
-                      node.activeGeometryOwnerID == stateBox.ownerID
+                      node.activeGeometryOwnerID == box.ownerID
                 else {
                     return
                 }
-                session.geometry.updateNode(
-                    node.id,
-                    frame: stateBox.lastFrame,
+                session.enqueueGeometryUpdate(
+                    node: node,
+                    frame: box.lastFrame,
                     isRendered: false,
+                    zOrderBase: box.lastZOrderBase,
                     renderedText: nil
                 )
             }

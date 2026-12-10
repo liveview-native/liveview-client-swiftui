@@ -18,19 +18,27 @@ extension TabViewCustomizationModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        if let firstArg = syntax.arguments.first,
-           let nodeBinding = NodeBinding<TabViewCustomizationState>(syntax: firstArg.expression) {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "TabViewCustomizationModifier"
+        )
+        if let firstArg = syntax.unlabeledArgument(at: 0) {
+            guard let nodeBinding = NodeBinding<TabViewCustomizationState>(syntax: firstArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "TabViewCustomizationModifier",
+                    argument: "customization",
+                    reason: "expected a $binding reference"
+                )
+            }
             self = .customizationBinding(nodeBinding)
             return
         }
 
-        if syntax.arguments.isEmpty {
-            self = .customizationNone
-            return
-        }
-        #endif
-
+        self = .customizationNone
+        #else
         throw ModifierParseError.noMatchingVariant(modifier: "TabViewCustomizationModifier", errors: [])
+        #endif
     }
 
     @ViewBuilder
@@ -51,18 +59,24 @@ private struct TabViewCustomizationModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     @State private var customization = TabViewCustomization()
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         switch modifier {
         case .customizationBinding(let nodeBinding):
             content
                 .tabViewCustomization($customization)
                 .onChange(of: customization) { _, _ in
-                    guard let node, let session else { return }
-                    session.dispatchCustomEvent(
-                        node.id,
+                    guard !frozen, let activeNode, let activeSession else { return }
+                    activeSession.dispatchCustomEvent(
+                        activeNode.id,
                         name: nodeBinding.eventName,
                         detailJSON: "{}"
                     )

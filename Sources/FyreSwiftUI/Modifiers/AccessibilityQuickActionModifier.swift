@@ -22,7 +22,7 @@ public enum AccessibilityQuickActionModifier: @unchecked Sendable {
         case prompt
 
         init?(syntax: ModifierExpr) {
-            guard case .member(_, let name) = syntax else {
+            guard let name = syntax.memberName(allowingBase: "AccessibilityQuickActionStyle") else {
                 return nil
             }
             switch name {
@@ -48,40 +48,28 @@ extension AccessibilityQuickActionModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(watchOS)
-        var errors: [Error] = []
+        try syntax.validateArguments(allowedLabels: ["style", "isActive", "content"], maxUnlabeled: 0, modifier: "AccessibilityQuickActionModifier")
 
-        // Try to parse: accessibilityQuickAction(style:, isActive:, content:)
-        do {
-            guard let style = syntax.argument(named: "style").flatMap({ Style(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "style")
-            }
-            guard let isActive = syntax.argument(named: "isActive").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "isActive")
-            }
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "content")
+        guard let style = syntax.argument(named: "style").flatMap({ Style(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "style")
+        }
+        guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "content")
+        }
+
+        if let isActiveArg = syntax.argument(named: "isActive") {
+            guard let isActive = NodeBinding<Bool>(syntax: isActiveArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AccessibilityQuickActionModifier",
+                    argument: "isActive",
+                    reason: "expected $binding"
+                )
             }
             self = .styleIsActiveContent(style: style, isActive: isActive, content: content)
             return
-        } catch {
-            errors.append(error)
         }
 
-        // Try to parse: accessibilityQuickAction(style:, content:)
-        do {
-            guard let style = syntax.argument(named: "style").flatMap({ Style(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "style")
-            }
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityQuickActionModifier", argument: "content")
-            }
-            self = .styleContent(style: style, content: content)
-            return
-        } catch {
-            errors.append(error)
-        }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityQuickActionModifier", errors: errors)
+        self = .styleContent(style: style, content: content)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityQuickActionModifier", errors: [])
         #endif
@@ -105,34 +93,77 @@ private struct AccessibilityQuickActionModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @ViewBuilder
+    private func propagated(_ viewRef: ViewReference) -> some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
 
     var body: some View {
-        switch modifier {
-        case .styleContent(let style, let contentView):
-            switch style {
-            case .outline:
-                content.accessibilityQuickAction(style: .outline) {
-                    contentView
-                }
-            case .prompt:
-                content.accessibilityQuickAction(style: .prompt) {
-                    contentView
-                }
-            }
-        case .styleIsActiveContent(let style, let isActive, let contentView):
-            if let node, let session {
+        if effectiveFrozen {
+            content
+        } else {
+            switch modifier {
+            case .styleContent(let style, let contentView):
                 switch style {
                 case .outline:
-                    content.accessibilityQuickAction(style: .outline, isActive: isActive.binding(node: node, session: session)) {
-                        contentView
+                    content.accessibilityQuickAction(style: .outline) {
+                        propagated(contentView)
                     }
                 case .prompt:
-                    content.accessibilityQuickAction(style: .prompt, isActive: isActive.binding(node: node, session: session)) {
-                        contentView
+                    content.accessibilityQuickAction(style: .prompt) {
+                        propagated(contentView)
                     }
                 }
-            } else {
-                content
+            case .styleIsActiveContent(let style, let isActive, let contentView):
+                if let activeNode, let activeSession {
+                    switch style {
+                    case .outline:
+                        content.accessibilityQuickAction(style: .outline, isActive: isActive.binding(node: activeNode, session: activeSession)) {
+                            propagated(contentView)
+                        }
+                    case .prompt:
+                        content.accessibilityQuickAction(style: .prompt, isActive: isActive.binding(node: activeNode, session: activeSession)) {
+                            propagated(contentView)
+                        }
+                    }
+                } else {
+                    content
+                }
             }
         }
     }

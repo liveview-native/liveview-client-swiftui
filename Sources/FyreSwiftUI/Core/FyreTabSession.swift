@@ -40,6 +40,16 @@ public struct FyreDebugDiagnostic: Identifiable, Sendable, Equatable {
 public final class FyreTabSession: Identifiable {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "TabSession")
     private static let maxDiagnostics = 20
+    private static let maxHistoryTraversalSteps = 1_024
+
+    private struct PendingGeometryUpdate {
+        let nodeID: FyreNodeID
+        let instanceID: UInt64
+        let frame: FyreRect
+        let isRendered: Bool
+        let zOrderBase: Int
+        let renderedText: String?
+    }
 
     private struct LifecycleState: Sendable {
         var isInvalidated: Bool = false
@@ -55,6 +65,9 @@ public final class FyreTabSession: Identifiable {
     /// Currently active modal dialog requested by the engine, if any.
     public var activeDialog: FyreDialogRequest?
 
+    /// Observable count of dialogs currently queued behind ``activeDialog``.
+    public private(set) var pendingDialogCount: Int = 0
+
     /// Bounded ring of recent diagnostic messages (capped at 20 entries).
     public var debugDiagnostics: [FyreDebugDiagnostic] = []
 
@@ -66,6 +79,18 @@ public final class FyreTabSession: Identifiable {
 
     /// Whether at least one `NavigationStack` destination view is currently mounted for this session.
     public private(set) var hasMountedDestination: Bool = false
+
+    /// Synchronously tracks the node ID most recently targeted by ``setFocus(_:)``
+    /// (and synced with server `.setFocus` commits) so blur handlers firing during
+    /// focus transfer can tell whether another field already claimed focus.
+    public private(set) var pendingFocusNodeID: FyreNodeID?
+
+    /// Monotonically incremented on each local ``editControl(_:state:)`` call.
+    public private(set) var outboundEditRevision: UInt64 = 0
+
+    /// Refcounted mounted destination map tracked by `@Observable` so
+    /// ``isDestinationMounted(_:)`` triggers SwiftUI updates when a destination mounts/unmounts.
+    private var mountedDestinationCounts: [String: Int] = [:]
 
     @ObservationIgnored
     private let hostRef: any FyreEngineHost
@@ -83,27 +108,52 @@ public final class FyreTabSession: Identifiable {
     private var pendingDialogs: [FyreDialogRequest] = []
 
     @ObservationIgnored
+    private var dialogPromotionTask: Task<Void, Never>?
+
+    @ObservationIgnored
     private var layoutUpdatePending: Bool = false
 
     @ObservationIgnored
+    private var pendingGeometryUpdates: [FyreNodeID: PendingGeometryUpdate] = [:]
+
+    @ObservationIgnored
+    private var geometryFlushPending: Bool = false
+
+    @ObservationIgnored
+    private var viewportUpdatePending: Bool = false
+
+    @ObservationIgnored
+    private var latestPendingViewport: FyreViewportMetrics?
+
+    @ObservationIgnored
+    private var lastSentViewport: FyreViewportMetrics?
+
+    @ObservationIgnored
+    private var lastHoverStateByNode: [FyreNodeID: Bool] = [:]
+
+    @ObservationIgnored
     private var pendingOutgoingSnapshot: (key: String, snapshot: FyreNodeSnapshot)?
+
+    @ObservationIgnored
+    private var awaitingResyncReset: Bool = false
 
     /// Watchdog delay before flagging a SwiftUI sheet or pop transition that never materialized.
     @ObservationIgnored
     public var presentationWatchdogDelay: Duration = .milliseconds(750)
 
+    /// Brief delay after dismissing an alert before promoting the next queued dialog
+    /// so SwiftUI alert dismissal callbacks settle cleanly.
     @ObservationIgnored
-    private var isMountedInFyreView: Bool = false
+    public var dialogPromotionDelay: Duration = .milliseconds(50)
 
     @ObservationIgnored
-    private var mountedModalIDs: Set<String> = []
+    private var fyreViewMountCount: Int = 0
 
     @ObservationIgnored
-    private var mountedDestinationIDs: Set<String> = []
+    private var mountedModalCounts: [String: Int] = [:]
 
-    /// Number of dialogs currently queued behind ``activeDialog``.
-    public var pendingDialogCount: Int {
-        pendingDialogs.count
+    private var isMountedInFyreView: Bool {
+        fyreViewMountCount > 0
     }
 
     public init(
@@ -157,9 +207,11 @@ public final class FyreTabSession: Identifiable {
             task.cancel()
         }
         if !wasInvalidated {
+            let pumpTask = outboundPumpTask
             let host = hostRef
             let tabID = id
             Task {
+                await pumpTask.value
                 await host.closeTab(tabID)
             }
         }
@@ -177,11 +229,23 @@ public final class FyreTabSession: Identifiable {
         guard !alreadyInvalidated else { return }
 
         cancelAllWatchdogs()
+        dialogPromotionTask?.cancel()
+        dialogPromotionTask = nil
         pendingOutgoingSnapshot = nil
+        awaitingResyncReset = false
         layoutUpdatePending = false
-        isMountedInFyreView = false
-        mountedModalIDs.removeAll()
-        mountedDestinationIDs.removeAll()
+        geometryFlushPending = false
+        pendingGeometryUpdates.removeAll(keepingCapacity: false)
+        viewportUpdatePending = false
+        latestPendingViewport = nil
+        lastSentViewport = nil
+        lastHoverStateByNode.removeAll(keepingCapacity: false)
+        if pendingFocusNodeID != nil {
+            pendingFocusNodeID = nil
+        }
+        fyreViewMountCount = 0
+        mountedModalCounts.removeAll()
+        mountedDestinationCounts.removeAll()
         if hasMountedDestination {
             hasMountedDestination = false
         }
@@ -195,6 +259,7 @@ public final class FyreTabSession: Identifiable {
             dialogsToDismiss.append(contentsOf: pendingDialogs)
             pendingDialogs.removeAll()
         }
+        syncPendingDialogCount()
 
         if !dialogsToDismiss.isEmpty {
             let host = engine.host
@@ -207,6 +272,11 @@ public final class FyreTabSession: Identifiable {
         }
 
         outboundContinuation.finish()
+    }
+
+    /// Awaits completion of all enqueued outbound operations after ``invalidate()`` finishes the pump.
+    func awaitOutboundPumpDrained() async {
+        await outboundPumpTask.value
     }
 
     func handleMemoryPressure() {
@@ -231,13 +301,14 @@ public final class FyreTabSession: Identifiable {
             startsWithReset = false
         }
 
-        let isStaleReset = startsWithReset
-            && store.lastSequence > 0
-            && commit.sequence <= store.lastSequence
+        let isFreshReset = startsWithReset
+            && FyreNodeStore.isFreshResetSequence(commit.sequence, after: store.lastSequence)
+
+        let wasAwaitingResync = awaitingResyncReset && isFreshReset
 
         var candidateOutgoing: (key: String, snapshot: FyreNodeSnapshot)?
-        if startsWithReset,
-           !isStaleReset,
+        if isFreshReset,
+           !wasAwaitingResync,
            navigation.maxSnapshots > 0,
            navigation.rootEntry != nil,
            let previousRoot = store.root,
@@ -249,14 +320,38 @@ public final class FyreTabSession: Identifiable {
         let result = store.apply(commit)
         switch result {
         case .applied:
-            if let candidateOutgoing {
+            if isFreshReset {
+                pendingGeometryUpdates.removeAll(keepingCapacity: true)
+                lastHoverStateByNode.removeAll(keepingCapacity: true)
+            }
+            if wasAwaitingResync {
+                awaitingResyncReset = false
+                pendingOutgoingSnapshot = nil
+            } else if let candidateOutgoing {
                 pendingOutgoingSnapshot = candidateOutgoing
             }
             // Note: do NOT clear `pendingOutgoingSnapshot` on intervening incremental commits
             // arriving before the matching navigation event.
 
+            // Keep `pendingFocusNodeID` synced when server updates focus, resets the document,
+            // or removes the node that had pending focus.
+            let touchedFocus = commit.ops.contains { op in
+                switch op {
+                case .setFocus, .resetDocument:
+                    return true
+                default:
+                    return false
+                }
+            }
+            if touchedFocus || (pendingFocusNodeID.map { store.node(for: $0) == nil } ?? false) {
+                if pendingFocusNodeID != store.focusedNodeID {
+                    pendingFocusNodeID = store.focusedNodeID
+                }
+            }
+
         case .sequenceGap(let expected, let received):
             pendingOutgoingSnapshot = nil
+            awaitingResyncReset = true
             FyreDiagnostics.emit(
                 severity: .warning,
                 category: .commit,
@@ -311,6 +406,7 @@ public final class FyreTabSession: Identifiable {
             activeDialog = request
         } else {
             pendingDialogs.append(request)
+            syncPendingDialogCount()
             if activeDialog == nil {
                 promoteNextPendingDialogIfNeeded()
             }
@@ -319,6 +415,10 @@ public final class FyreTabSession: Identifiable {
 
     func receiveNavigationFailure(url: URL, errorDescription: String) {
         guard !isInvalidated else { return }
+
+        pendingOutgoingSnapshot = nil
+        awaitingResyncReset = false
+        navigation.cancelPendingUserPop()
 
         lastFailedNavigationURL = url
         lastNavigationError = errorDescription
@@ -335,40 +435,73 @@ public final class FyreTabSession: Identifiable {
     // MARK: - Presentation & Navigation Watchdog Hooks
 
     func noteFyreViewMounted(_ mounted: Bool) {
-        isMountedInFyreView = mounted
-        if !mounted {
-            cancelAllWatchdogs()
-            mountedModalIDs.removeAll()
-            mountedDestinationIDs.removeAll()
-            if hasMountedDestination {
-                hasMountedDestination = false
+        if mounted {
+            fyreViewMountCount += 1
+        } else {
+            fyreViewMountCount = max(0, fyreViewMountCount - 1)
+            if fyreViewMountCount == 0 {
+                cancelAllWatchdogs()
+                mountedModalCounts.removeAll()
+                mountedDestinationCounts.removeAll()
+                if hasMountedDestination {
+                    hasMountedDestination = false
+                }
             }
         }
     }
 
     func noteModalMounted(entryID: String) {
-        mountedModalIDs.insert(entryID)
+        mountedModalCounts[entryID, default: 0] += 1
         cancelWatchdog(forKey: "modal:\(entryID)")
     }
 
     func noteModalUnmounted(entryID: String) {
-        mountedModalIDs.remove(entryID)
+        guard let count = mountedModalCounts[entryID] else { return }
+        if count <= 1 {
+            mountedModalCounts.removeValue(forKey: entryID)
+        } else {
+            mountedModalCounts[entryID] = count - 1
+        }
     }
 
-    func noteDestinationMounted(entryID: String) {
-        mountedDestinationIDs.insert(entryID)
+    /// Registers a mounted `NavigationStack` destination entry using reference counting
+    /// so overlapping push/pop transitions never misreport modal ownership.
+    public func registerMountedDestination(_ id: String) {
+        mountedDestinationCounts[id, default: 0] += 1
         if !hasMountedDestination {
             hasMountedDestination = true
         }
     }
 
-    func noteDestinationUnmounted(entryID: String) {
-        mountedDestinationIDs.remove(entryID)
-        cancelWatchdog(forKey: "pop:\(entryID)")
-        let stillHasMounted = !mountedDestinationIDs.isEmpty
+    /// Unregisters a mounted `NavigationStack` destination entry using reference counting.
+    public func unregisterMountedDestination(_ id: String) {
+        guard let count = mountedDestinationCounts[id] else {
+            cancelWatchdog(forKey: "pop:\(id)")
+            return
+        }
+        if count <= 1 {
+            mountedDestinationCounts.removeValue(forKey: id)
+            cancelWatchdog(forKey: "pop:\(id)")
+        } else {
+            mountedDestinationCounts[id] = count - 1
+        }
+        let stillHasMounted = !mountedDestinationCounts.isEmpty
         if hasMountedDestination != stillHasMounted {
             hasMountedDestination = stillHasMounted
         }
+    }
+
+    /// Returns whether the `NavigationStack` destination with identifier `id` is currently mounted.
+    public func isDestinationMounted(_ id: String) -> Bool {
+        (mountedDestinationCounts[id] ?? 0) > 0
+    }
+
+    func noteDestinationMounted(entryID: String) {
+        registerMountedDestination(entryID)
+    }
+
+    func noteDestinationUnmounted(entryID: String) {
+        unregisterMountedDestination(entryID)
     }
 
     private func setWatchdog(_ task: Task<Void, Never>, forKey key: String) {
@@ -419,7 +552,7 @@ public final class FyreTabSession: Identifiable {
                 let stillRequested =
                     self.navigation.activeSheet?.id == modalEntry.id
                     || self.navigation.activeFullScreenCover?.id == modalEntry.id
-                guard stillRequested, !self.mountedModalIDs.contains(modalEntry.id) else { return }
+                guard stillRequested, (self.mountedModalCounts[modalEntry.id] ?? 0) == 0 else { return }
                 FyreDiagnostics.emit(
                     severity: .error,
                     category: .presentation,
@@ -436,7 +569,7 @@ public final class FyreTabSession: Identifiable {
         // 2. Verify popped NavigationStack destinations actually unmount in SwiftUI.
         let currentPathIDs = Set(navigation.path.map(\.id))
         for entry in previousPathEntries where !currentPathIDs.contains(entry.id) {
-            guard mountedDestinationIDs.contains(entry.id) else { continue }
+            guard isDestinationMounted(entry.id) else { continue }
             let key = "pop:\(entry.id)"
             let delay = presentationWatchdogDelay
             let task = Task { @MainActor [weak self] in
@@ -444,7 +577,7 @@ public final class FyreTabSession: Identifiable {
                 guard !Task.isCancelled, let self, self.isMountedInFyreView, !self.isInvalidated else { return }
                 self.removeWatchdogEntry(forKey: key)
                 let stillPopped = !self.navigation.path.contains { $0.id == entry.id }
-                guard stillPopped, self.mountedDestinationIDs.contains(entry.id) else { return }
+                guard stillPopped, self.isDestinationMounted(entry.id) else { return }
                 FyreDiagnostics.emit(
                     severity: .error,
                     category: .navigation,
@@ -468,8 +601,12 @@ public final class FyreTabSession: Identifiable {
 
     /// Dispatches a live form control edit and optimistically mirrors it on the node.
     public func editControl(_ nodeID: FyreNodeID, state: FyreControlState) {
-        if let node = store.node(for: nodeID), node.controlState != state {
-            node.controlState = state
+        outboundEditRevision &+= 1
+        if let node = store.node(for: nodeID) {
+            node.outboundEditRevision &+= 1
+            if node.controlState != state {
+                node.controlState = state
+            }
         }
         dispatchInput(.editControl(nodeID: nodeID, state: state))
     }
@@ -498,13 +635,25 @@ public final class FyreTabSession: Identifiable {
         dispatchInput(.ime(nodeID: nodeID, phase: phase, text: text))
     }
 
-    /// Updates focus to `nodeID` (or clears focus when `nil`).
+    /// Updates focus to `nodeID` (or clears focus when `nil`), synchronously updating
+    /// ``pendingFocusNodeID`` before enqueuing the asynchronous host input event.
     public func setFocus(_ nodeID: FyreNodeID?) {
+        if pendingFocusNodeID != nodeID {
+            pendingFocusNodeID = nodeID
+        }
         dispatchInput(.focus(nodeID: nodeID))
     }
 
-    /// Reports hover state changes for `nodeID`.
+    /// Reports hover state changes for `nodeID`, coalescing duplicate consecutive identical states.
     public func setHover(_ nodeID: FyreNodeID, isHovering: Bool) {
+        if lastHoverStateByNode[nodeID] == isHovering {
+            return
+        }
+        if isHovering {
+            lastHoverStateByNode[nodeID] = true
+        } else {
+            lastHoverStateByNode[nodeID] = false
+        }
         dispatchInput(.hover(nodeID: nodeID, isHovering: isHovering))
     }
 
@@ -551,7 +700,8 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
-    /// Updates a two-way bound attribute on `nodeID` and notifies the engine with `eventName`.
+    /// Updates a two-way bound attribute on `nodeID` through ``FyreNodeStore`` (keeping
+    /// associated `controlState` synchronized) and notifies the engine with `eventName`.
     public func updateBinding(
         _ nodeID: FyreNodeID,
         attributeName: String,
@@ -559,13 +709,11 @@ public final class FyreTabSession: Identifiable {
         eventName: String,
         detailJSON: String? = nil
     ) {
-        if let node = store.node(for: nodeID) {
-            if let value {
-                node.setAttribute(attributeName, value: value)
-            } else {
-                node.removeAttribute(attributeName)
-            }
-        }
+        store.applyLocalBindingMutation(
+            nodeID: nodeID,
+            attributeName: attributeName,
+            value: value
+        )
 
         dispatchInput(
             .attributeMutation(
@@ -608,13 +756,14 @@ public final class FyreTabSession: Identifiable {
     }
 
     /// Traverses this tab's session history atomically by `delta` steps
-    /// (negative for back, positive for forward).
+    /// (negative for back, positive for forward), clamped to a safe step ceiling.
     public func goHistory(delta: Int) {
         guard delta != 0 else { return }
+        let clampedDelta = min(max(delta, -Self.maxHistoryTraversalSteps), Self.maxHistoryTraversalSteps)
         let host = engine.host
         let tabID = id
         enqueueOutbound {
-            await host.goHistory(tabID: tabID, delta: delta)
+            await host.goHistory(tabID: tabID, delta: clampedDelta)
         }
     }
 
@@ -627,14 +776,13 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
-    /// Delivers the user's response to ``activeDialog``, clears the active prompt,
-    /// and promotes the next queued dialog (if any) on the next main-actor turn.
-    public func respondToDialog(_ response: FyreDialogResponse) {
-        guard let request = activeDialog else { return }
+    /// Delivers the user's response to ``activeDialog`` only if its identifier matches
+    /// `requestID`, preventing stale dismissal callbacks from dismissing a newly promoted dialog.
+    public func respondToDialog(requestID: UInt64, response: FyreDialogResponse) {
+        guard let request = activeDialog, request.id == requestID else { return }
         activeDialog = nil
 
         let host = engine.host
-        let requestID = request.id
         enqueueOutbound {
             await host.respondToDialog(requestID: requestID, response: response)
         }
@@ -642,22 +790,45 @@ public final class FyreTabSession: Identifiable {
         promoteNextPendingDialogIfNeeded()
     }
 
+    /// Delivers the user's response to ``activeDialog``, clears the active prompt,
+    /// and promotes the next queued dialog (if any) after a brief settle delay.
+    public func respondToDialog(_ response: FyreDialogResponse) {
+        guard let request = activeDialog else { return }
+        respondToDialog(requestID: request.id, response: response)
+    }
+
     private func promoteNextPendingDialogIfNeeded() {
         guard !isInvalidated, activeDialog == nil, !pendingDialogs.isEmpty else { return }
-        Task { @MainActor [weak self] in
-            await Task.yield()
-            guard let self,
+        dialogPromotionTask?.cancel()
+        let delay = dialogPromotionDelay
+        dialogPromotionTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            } else {
+                await Task.yield()
+            }
+            guard !Task.isCancelled,
+                  let self,
                   !self.isInvalidated,
                   self.activeDialog == nil,
                   !self.pendingDialogs.isEmpty
             else {
                 return
             }
+            self.dialogPromotionTask = nil
             self.activeDialog = self.pendingDialogs.removeFirst()
+            self.syncPendingDialogCount()
         }
     }
 
-    // MARK: - Viewport, Visibility, CSS Env & Layout Coalescing
+    private func syncPendingDialogCount() {
+        let count = pendingDialogs.count
+        if pendingDialogCount != count {
+            pendingDialogCount = count
+        }
+    }
+
+    // MARK: - Viewport, Visibility, CSS Env & Batched Layout Coalescing
 
     /// Reports tab visibility changes to the engine host.
     public func setVisibility(_ visible: Bool) {
@@ -668,13 +839,29 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
-    /// Updates both ``geometry`` and the engine host with new viewport metrics.
+    /// Updates ``geometry`` immediately and coalesces rapid viewport updates to the engine host.
     public func setViewport(_ metrics: FyreViewportMetrics) {
         geometry.updateViewport(metrics)
-        let host = engine.host
-        let tabID = id
-        enqueueOutbound {
-            await host.setViewport(tabID: tabID, metrics: metrics)
+        guard !isInvalidated else { return }
+        latestPendingViewport = metrics
+        guard !viewportUpdatePending else { return }
+        viewportUpdatePending = true
+
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !self.isInvalidated else { return }
+            self.viewportUpdatePending = false
+            guard let latest = self.latestPendingViewport else { return }
+            self.latestPendingViewport = nil
+            if self.lastSentViewport == latest {
+                return
+            }
+            self.lastSentViewport = latest
+            let host = self.engine.host
+            let tabID = self.id
+            self.enqueueOutbound {
+                await host.setViewport(tabID: tabID, metrics: latest)
+            }
         }
     }
 
@@ -685,6 +872,134 @@ public final class FyreTabSession: Identifiable {
         enqueueOutbound {
             await host.setCSSEnv(tabID: tabID, env: env)
         }
+    }
+
+    /// Combines an inherited/explicit `zIndex` base with tree pre-order paint order safely
+    /// within 32-bit and 64-bit `Int` bounds.
+    static func combineZOrder(base: Int, treePaintOrder: Int) -> Int {
+        if base == 0 {
+            return treePaintOrder
+        }
+        let clampedOrder = min(max(0, treePaintOrder), 16_383)
+        let (sum, overflow) = base.addingReportingOverflow(clampedOrder)
+        if overflow {
+            return base >= 0 ? Int.max : Int.min
+        }
+        return sum
+    }
+
+    /// Enqueues a node geometry update to be flushed in a single batched `GeometrySnapshot.updateNodes`
+    /// call on the next main-actor turn.
+    func enqueueGeometryUpdate(
+        node: FyreNode,
+        frame: FyreRect,
+        isRendered: Bool,
+        zOrderBase: Int,
+        renderedText: String?
+    ) {
+        guard !isInvalidated else { return }
+        node.lastReportedFrame = frame
+        node.lastReportedIsRendered = isRendered
+        node.lastReportedZOrderBase = zOrderBase
+        if let renderedText {
+            node.lastReportedRenderedText = renderedText
+        }
+        pendingGeometryUpdates[node.id] = PendingGeometryUpdate(
+            nodeID: node.id,
+            instanceID: node.instanceID,
+            frame: frame,
+            isRendered: isRendered,
+            zOrderBase: zOrderBase,
+            renderedText: isRendered ? node.lastReportedRenderedText : nil
+        )
+        scheduleGeometryFlushIfNeeded()
+    }
+
+    /// Records the resolved rendered text for `node` (e.g. from `<Text>` views) and
+    /// schedules a batched geometry snapshot update if the node is currently rendered.
+    public func updateRenderedText(_ text: String?, for node: FyreNode) {
+        guard !isInvalidated, store.node(for: node.id) === node else { return }
+        guard node.lastReportedRenderedText != text else { return }
+        node.lastReportedRenderedText = text
+        guard node.lastReportedIsRendered, let frame = node.lastReportedFrame else { return }
+        pendingGeometryUpdates[node.id] = PendingGeometryUpdate(
+            nodeID: node.id,
+            instanceID: node.instanceID,
+            frame: frame,
+            isRendered: true,
+            zOrderBase: node.lastReportedZOrderBase,
+            renderedText: text
+        )
+        scheduleGeometryFlushIfNeeded()
+    }
+
+    private func scheduleGeometryFlushIfNeeded() {
+        guard !isInvalidated, !geometryFlushPending else { return }
+        geometryFlushPending = true
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            self?.flushPendingGeometryUpdates()
+        }
+    }
+
+    private func flushPendingGeometryUpdates() {
+        geometryFlushPending = false
+        guard !isInvalidated else {
+            pendingGeometryUpdates.removeAll(keepingCapacity: false)
+            return
+        }
+        guard !pendingGeometryUpdates.isEmpty else { return }
+
+        let queued = pendingGeometryUpdates
+        pendingGeometryUpdates.removeAll(keepingCapacity: true)
+
+        let shiftedRenderedNodes = store.recomputePaintOrderIfNeeded()
+
+        var batch: [(nodeID: FyreNodeID, frame: FyreRect, isRendered: Bool, zOrder: Int, renderedText: String?)] = []
+        batch.reserveCapacity(queued.count + shiftedRenderedNodes.count)
+
+        for (_, update) in queued {
+            guard let liveNode = store.node(for: update.nodeID),
+                  liveNode.instanceID == update.instanceID
+            else {
+                continue
+            }
+            let zOrder = Self.combineZOrder(
+                base: update.zOrderBase,
+                treePaintOrder: liveNode.treePaintOrder
+            )
+            batch.append((
+                nodeID: update.nodeID,
+                frame: update.frame,
+                isRendered: update.isRendered,
+                zOrder: zOrder,
+                renderedText: update.renderedText
+            ))
+        }
+
+        for shifted in shiftedRenderedNodes where queued[shifted.id] == nil {
+            guard store.node(for: shifted.id) === shifted,
+                  shifted.lastReportedIsRendered,
+                  let frame = shifted.lastReportedFrame
+            else {
+                continue
+            }
+            let zOrder = Self.combineZOrder(
+                base: shifted.lastReportedZOrderBase,
+                treePaintOrder: shifted.treePaintOrder
+            )
+            batch.append((
+                nodeID: shifted.id,
+                frame: frame,
+                isRendered: true,
+                zOrder: zOrder,
+                renderedText: shifted.lastReportedRenderedText
+            ))
+        }
+
+        guard !batch.isEmpty else { return }
+        geometry.updateNodes(batch)
+        notifyLayoutUpdated()
     }
 
     /// Coalesces bursts of layout geometry updates into a single `notifyLayoutUpdated`

@@ -18,160 +18,155 @@ extension DismissalConfirmationDialogModifier: RuntimeViewModifier {
     public static var baseName: String { "dismissalConfirmationDialog" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "titleKey")
-            }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            guard let message = syntax.argument(named: "message").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "message")
-            }
-            self = .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["shouldPresent", "actions", "message"],
+            maxUnlabeled: 1,
+            modifier: "DismissalConfirmationDialogModifier"
+        )
+        guard let titleArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "title")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "titleResource")
-            }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            guard let message = syntax.argument(named: "message").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "message")
-            }
-            self = .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
-            return
-        } catch {
-            errors.append(error)
+        guard let shouldPresentArg = syntax.argument(named: "shouldPresent"),
+              let shouldPresent = Swift.Bool(syntax: shouldPresentArg.expression) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "title")
-            }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            guard let message = syntax.argument(named: "message").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "message")
-            }
-            self = .dismissalConfirmationDialogWithStringSwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
-            return
-        } catch {
-            errors.append(error)
+        guard let actionsArg = syntax.argument(named: "actions"),
+              let actions = ViewReference(syntax: actionsArg.expression) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "title")
+
+        let message: ViewReference?
+        if let messageArg = syntax.argument(named: "message") {
+            guard let parsedMessage = ViewReference(syntax: messageArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "DismissalConfirmationDialogModifier",
+                    argument: "message",
+                    reason: "expected template reference identifier"
+                )
             }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            guard let message = syntax.argument(named: "message").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "message")
-            }
-            self = .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
-            return
-        } catch {
-            errors.append(error)
+            message = parsedMessage
+        } else {
+            message = nil
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "titleKey")
+
+        let expr = titleArg.expression
+        if let message {
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
+                return
             }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
+            if let value0 = Foundation.LocalizedStringResource(syntax: expr) {
+                self = .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
+                return
             }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
+            if let value0 = String(syntax: expr) {
+                self = .dismissalConfirmationDialogWithStringSwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
+                return
             }
-            self = .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
-            return
-        } catch {
-            errors.append(error)
+            if let value0 = SwiftUICore.Text(syntax: expr) {
+                self = .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolViewView(value0, shouldPresent: shouldPresent, actions: actions, message: message)
+                return
+            }
+        } else {
+            if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
+                self = .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
+                return
+            }
+            if let value0 = Foundation.LocalizedStringResource(syntax: expr) {
+                self = .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
+                return
+            }
+            if let value0 = String(syntax: expr) {
+                self = .dismissalConfirmationDialogWithStringSwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
+                return
+            }
+            if let value0 = SwiftUICore.Text(syntax: expr) {
+                self = .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
+                return
+            }
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "titleResource")
-            }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            self = .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "title")
-            }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            self = .dismissalConfirmationDialogWithStringSwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
-            return
-        } catch {
-            errors.append(error)
-        }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "title")
-            }
-            guard let shouldPresent = syntax.argument(named: "shouldPresent").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "shouldPresent")
-            }
-            guard let actions = syntax.argument(named: "actions").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DismissalConfirmationDialogModifier", argument: "actions")
-            }
-            self = .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolView(value0, shouldPresent: shouldPresent, actions: actions)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "DismissalConfirmationDialogModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "DismissalConfirmationDialogModifier",
+            argument: "title",
+            reason: "expected a String, LocalizedStringKey, LocalizedStringResource, or Text"
+        )
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
-        case .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions })
-        case .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions })
-        case .dismissalConfirmationDialogWithStringSwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions })
-        case .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions })
-        case .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions }, message: { message })
-        case .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions }, message: { message })
-        case .dismissalConfirmationDialogWithStringSwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions }, message: { message })
-        case .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
-            _content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { actions }, message: { message })
+        DismissalConfirmationDialogModifierBody(modifier: self, content: _content)
+    }
+}
+
+private struct DismissalConfirmationDialogModifierBody<Content: View>: View {
+    let modifier: DismissalConfirmationDialogModifier
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @ViewBuilder
+    private func propagated(_ viewRef: ViewReference) -> some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+
+    var body: some View {
+        if effectiveFrozen {
+            content
+        } else {
+            switch modifier {
+            case .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) })
+            case .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) })
+            case .dismissalConfirmationDialogWithStringSwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) })
+            case .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolView(let value0, shouldPresent: let shouldPresent, actions: let actions):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) })
+            case .dismissalConfirmationDialogWithSwiftUICoreLocalizedStringKeySwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) }, message: { propagated(message) })
+            case .dismissalConfirmationDialogWithFoundationLocalizedStringResourceSwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) }, message: { propagated(message) })
+            case .dismissalConfirmationDialogWithStringSwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) }, message: { propagated(message) })
+            case .dismissalConfirmationDialogWithSwiftUICoreTextSwiftBoolViewView(let value0, shouldPresent: let shouldPresent, actions: let actions, message: let message):
+                content.dismissalConfirmationDialog(value0, shouldPresent: shouldPresent, actions: { propagated(actions) }, message: { propagated(message) })
+            }
         }
     }
 }

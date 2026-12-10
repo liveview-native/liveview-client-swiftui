@@ -17,6 +17,7 @@ struct Link: View {
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
@@ -26,10 +27,19 @@ struct Link: View {
         FyreControlHelpers.isDisabled(node)
     }
 
-    private func resolveDestinationURL() -> URL? {
+    private func resolveDestinationURL() -> (url: URL?, hadNonEmptyInput: Bool) {
         let baseURL = FyreControlHelpers.activeURL(for: activeSession)
-        return FyreControlHelpers.resolveURL(node.attributeValue(for: "destination"), relativeTo: baseURL)
-            ?? FyreControlHelpers.resolveURL(node.attributeValue(for: "href"), relativeTo: baseURL)
+        if let rawDest = node.attributeValue(for: "destination"),
+           !rawDest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return (node.safeLinkURL(for: "destination", relativeTo: baseURL, session: activeSession), true)
+        }
+        if let rawHref = node.attributeValue(for: "href"),
+           !rawHref.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return (node.safeLinkURL(for: "href", relativeTo: baseURL, session: activeSession), true)
+        }
+        return (nil, false)
     }
 
     private func shouldOpenExternally(url: URL) -> Bool {
@@ -47,40 +57,47 @@ struct Link: View {
     }
 
     var body: some View {
-        if let url = resolveDestinationURL() {
+        let resolved = resolveDestinationURL()
+        if let url = resolved.url {
             if shouldOpenExternally(url: url), url.scheme != nil {
                 SwiftUI.Link(destination: url) {
                     node.childrenViews()
                         .environment(\.fyreStackAxis, nil)
                 }
-                .disabled(isDisabled)
             } else {
                 SwiftUI.Button {
                     guard !isDisabled else { return }
-                    activeSession?.navigate(to: url)
+                    FyreControlHelpers.navigate(
+                        node,
+                        to: url,
+                        session: session,
+                        fyreContext: fyreContext,
+                        isFrozenSnapshot: isFrozenSnapshot
+                    )
                 } label: {
                     node.childrenViews()
                         .environment(\.fyreStackAxis, nil)
                 }
-                .disabled(isDisabled)
             }
         } else {
-            let rawDest = node.attributeValue(for: "destination") ?? node.attributeValue(for: "href") ?? ""
-            let _ = FyreDiagnostics.emit(
-                severity: .warning,
-                category: .attribute,
-                code: "FYRE-ATTR-001",
-                message: "Missing or invalid destination URL on <Link> (\"\(rawDest)\") — rendering label without link.",
-                hint: "Provide a valid URL in the 'destination' or 'href' attribute of <Link>.",
-                node: node,
-                session: activeSession,
-                dedupeKey: "link-url:\(node.id):\(rawDest)",
-                deferSessionRecord: true
-            )
+            if !resolved.hadNonEmptyInput {
+                let rawDest = node.attributeValue(for: "destination") ?? node.attributeValue(for: "href") ?? ""
+                let _ = FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Missing or invalid destination URL on <Link> (\"\(rawDest)\") — rendering label without link.",
+                    hint: "Provide a valid URL in the 'destination' or 'href' attribute of <Link>.",
+                    node: node,
+                    session: activeSession,
+                    dedupeKey: "link-url:\(node.id):\(rawDest)",
+                    deferSessionRecord: true
+                )
+            }
             SwiftUI.Group {
                 node.childrenViews()
+                    .environment(\.fyreStackAxis, nil)
             }
-            .disabled(isDisabled)
         }
     }
 }

@@ -12,6 +12,10 @@ public final class NavigationCoordinator {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "Navigation")
 
     /// Represents a single entry in the native navigation hierarchy.
+    ///
+    /// Equality and hashing use only the stable ``id`` so metadata updates such as
+    /// `sameDocumentReplace` updating `url` or `title` never tear down mounted SwiftUI
+    /// `NavigationStack` destinations or modals.
     public struct StackEntry: Identifiable, Hashable, Sendable {
         public let id: String
         public let entryIndex: Int
@@ -32,6 +36,14 @@ public final class NavigationCoordinator {
             self.title = title
             self.presentationHint = presentationHint
         }
+
+        public static func == (lhs: StackEntry, rhs: StackEntry) -> Bool {
+            lhs.id == rhs.id
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(id)
+        }
     }
 
     /// Entries pushed onto `NavigationStack` after ``rootEntry``.
@@ -49,9 +61,10 @@ public final class NavigationCoordinator {
             } else {
                 currentEntryIndex = max(0, currentEntryIndex - popCount)
             }
+            let historySteps = max(popCount, poppedFromIndex - currentEntryIndex)
             pendingUserPopTargetIndex = currentEntryIndex
             pendingUserPopFromIndex = poppedFromIndex
-            onUserPop?(popCount)
+            onUserPop?(historySteps)
         }
     }
 
@@ -63,17 +76,37 @@ public final class NavigationCoordinator {
         didSet {
             guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
             guard let dismissed = oldValue, activeSheet == nil else { return }
-            lastUserPoppedEntryKey = dismissed.id
+            var poppedFromIndex = dismissed.entryIndex
+            // When dismissing a sheet that owns a nested full-screen cover, dismiss the
+            // nested cover as well so it is not left dangling or re-presented on root.
+            if let nestedCover = activeFullScreenCover, nestedCover.entryIndex >= dismissed.entryIndex {
+                poppedFromIndex = max(poppedFromIndex, nestedCover.entryIndex)
+                lastUserPoppedEntryKey = nestedCover.id
+                isHandlingUserNavigation = true
+                activeFullScreenCover = nil
+                isHandlingUserNavigation = false
+            } else {
+                lastUserPoppedEntryKey = dismissed.id
+            }
+
             if let cover = activeFullScreenCover {
                 currentEntryIndex = cover.entryIndex
             } else if let top = path.last {
                 currentEntryIndex = top.entryIndex
             } else if let root = rootEntry {
                 currentEntryIndex = root.entryIndex
+            } else {
+                currentEntryIndex = max(0, poppedFromIndex - 1)
             }
+
+            let historySteps = max(1, poppedFromIndex - currentEntryIndex)
             pendingUserPopTargetIndex = currentEntryIndex
-            pendingUserPopFromIndex = dismissed.entryIndex
-            onUserDismissSheet?()
+            pendingUserPopFromIndex = poppedFromIndex
+            if historySteps > 1, let onUserPop {
+                onUserPop(historySteps)
+            } else {
+                onUserDismissSheet?()
+            }
         }
     }
 
@@ -89,10 +122,17 @@ public final class NavigationCoordinator {
                 currentEntryIndex = top.entryIndex
             } else if let root = rootEntry {
                 currentEntryIndex = root.entryIndex
+            } else {
+                currentEntryIndex = max(0, dismissed.entryIndex - 1)
             }
+            let historySteps = max(1, dismissed.entryIndex - currentEntryIndex)
             pendingUserPopTargetIndex = currentEntryIndex
             pendingUserPopFromIndex = dismissed.entryIndex
-            onUserDismissFullScreenCover?()
+            if historySteps > 1, let onUserPop {
+                onUserPop(historySteps)
+            } else {
+                onUserDismissFullScreenCover?()
+            }
         }
     }
 
@@ -192,8 +232,20 @@ public final class NavigationCoordinator {
 
         let resolvedEntryKey: String
         if event.entryKey.isEmpty {
-            syntheticKeyCounter &+= 1
-            resolvedEntryKey = "fyre-entry-\(event.entryIndex)-\(syntheticKeyCounter)"
+            let canReuseExistingID: Bool = switch event.kind {
+            case .sameDocumentTraverse, .sameDocumentReplace:
+                event.presentationHint != .popToRoot
+            case .committed:
+                event.presentationHint != .popToRoot && event.entryIndex <= currentEntryIndex
+            case .sameDocumentPush:
+                false
+            }
+            if canReuseExistingID, let existingID = existingEntryID(at: event.entryIndex) {
+                resolvedEntryKey = existingID
+            } else {
+                syntheticKeyCounter &+= 1
+                resolvedEntryKey = "fyre-entry-\(event.entryIndex)-\(syntheticKeyCounter)"
+            }
         } else {
             resolvedEntryKey = event.entryKey
         }
@@ -316,33 +368,54 @@ public final class NavigationCoordinator {
         } else {
             currentEntryIndex = max(0, currentEntryIndex - popCount)
         }
+        let historySteps = max(popCount, poppedFromIndex - currentEntryIndex)
         pendingUserPopTargetIndex = currentEntryIndex
         pendingUserPopFromIndex = poppedFromIndex
 
-        goBackHandler(popCount)
+        goBackHandler(historySteps)
     }
 
     /// Handles user dismissal of the currently presented sheet.
+    ///
+    /// When the sheet owns a nested full-screen cover, dismisses the nested cover as well.
     public func handleSheetDismissed(goBackHandler: () -> Void) {
         guard !isApplyingEngineNavigation else { return }
         guard let dismissed = activeSheet else { return }
 
-        lastUserPoppedEntryKey = dismissed.id
+        var poppedFromIndex = dismissed.entryIndex
 
         isHandlingUserNavigation = true
         activeSheet = nil
+        if let nestedCover = activeFullScreenCover, nestedCover.entryIndex >= dismissed.entryIndex {
+            poppedFromIndex = max(poppedFromIndex, nestedCover.entryIndex)
+            lastUserPoppedEntryKey = nestedCover.id
+            activeFullScreenCover = nil
+        } else {
+            lastUserPoppedEntryKey = dismissed.id
+        }
         isHandlingUserNavigation = false
+
         if let cover = activeFullScreenCover {
             currentEntryIndex = cover.entryIndex
         } else if let top = path.last {
             currentEntryIndex = top.entryIndex
         } else if let root = rootEntry {
             currentEntryIndex = root.entryIndex
+        } else {
+            currentEntryIndex = max(0, poppedFromIndex - 1)
         }
         pendingUserPopTargetIndex = currentEntryIndex
-        pendingUserPopFromIndex = dismissed.entryIndex
+        pendingUserPopFromIndex = poppedFromIndex
 
         goBackHandler()
+    }
+
+    /// Cancels any pending interactive user-pop suppression state (for example,
+    /// when a navigation request triggered by a user pop fails).
+    public func cancelPendingUserPop() {
+        pendingUserPopTargetIndex = nil
+        pendingUserPopFromIndex = nil
+        lastUserPoppedEntryKey = nil
     }
 
     /// Handles user dismissal of the currently presented full-screen cover.
@@ -370,16 +443,10 @@ public final class NavigationCoordinator {
 
     // MARK: - Snapshot Cache
 
-    /// Retrieves a cached frozen snapshot for `entryKey`, refreshing its LRU recency.
+    /// Retrieves a cached frozen snapshot for `entryKey` without mutating cache order
+    /// (strictly read-only and safe to call from SwiftUI `View.body`).
     public func snapshot(for entryKey: String) -> FyreNodeSnapshot? {
-        guard let snapshot = snapshotsByKey[entryKey] else {
-            return nil
-        }
-        if snapshotOrder.last != entryKey {
-            snapshotOrder.removeAll { $0 == entryKey }
-            snapshotOrder.append(entryKey)
-        }
-        return snapshot
+        snapshotsByKey[entryKey]
     }
 
     /// Evicts all retained snapshots (for example, in response to memory pressure).
@@ -408,7 +475,38 @@ public final class NavigationCoordinator {
 
     // MARK: - Private Transition Helpers
 
+    private func existingEntryID(at entryIndex: Int) -> String? {
+        if let cover = activeFullScreenCover, cover.entryIndex == entryIndex {
+            return cover.id
+        }
+        if let sheet = activeSheet, sheet.entryIndex == entryIndex {
+            return sheet.id
+        }
+        if let match = path.last(where: { $0.entryIndex == entryIndex }) {
+            return match.id
+        }
+        if let root = rootEntry, root.entryIndex == entryIndex {
+            return root.id
+        }
+        return nil
+    }
+
     private func applyCommittedOrPush(entry: StackEntry, allowTraversal: Bool) {
+        if entry.presentationHint == .popToRoot {
+            activeSheet = nil
+            activeFullScreenCover = nil
+            path.removeAll()
+            rootEntry = entry
+            return
+        }
+
+        // Check backward traversal BEFORE modal presentation branches so a backward `.committed`
+        // returning to an earlier `.sheet` / `.fullScreenCover` trims newer `path` entries first.
+        if rootEntry != nil && allowTraversal && entry.entryIndex < currentEntryIndex {
+            applyTraverse(entry: entry)
+            return
+        }
+
         switch entry.presentationHint {
         case .sheet:
             if rootEntry == nil {
@@ -444,11 +542,6 @@ public final class NavigationCoordinator {
 
         guard let existingRoot = rootEntry else {
             rootEntry = entry
-            return
-        }
-
-        if allowTraversal && entry.entryIndex < currentEntryIndex {
-            applyTraverse(entry: entry)
             return
         }
 

@@ -14,8 +14,20 @@ extension SymbolVariantModifier: RuntimeViewModifier {
     public static var baseName: String { "symbolVariant" }
 
     public init(syntax: ModifierCall) throws {
-        guard let variant = syntax.arguments.first.flatMap({ SymbolVariants(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SymbolVariantModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SymbolVariantModifier", argument: "variant")
+        }
+        guard let variant = SymbolVariants(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SymbolVariantModifier",
+                argument: "variant",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as SymbolVariants"
+            )
         }
         self = .symbolVariant(variant)
     }

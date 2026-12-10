@@ -16,6 +16,7 @@ extension DisclosureGroupStyleModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS)
         if #available(iOS 16.0, macOS 13.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DisclosureGroupStyleModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyDisclosureGroupStyle(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "DisclosureGroupStyleModifier", argument: "style")
                 }

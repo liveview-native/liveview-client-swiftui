@@ -16,6 +16,7 @@ extension GlassEffectTransitionModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "GlassEffectTransitionModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.GlassEffectTransition(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "GlassEffectTransitionModifier", argument: "transition")
                 }

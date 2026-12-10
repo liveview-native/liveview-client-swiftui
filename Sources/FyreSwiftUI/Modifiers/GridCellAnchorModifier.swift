@@ -10,23 +10,22 @@ extension GridCellAnchorModifier: RuntimeViewModifier {
     public static var baseName: String { "gridCellAnchor" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "GridCellAnchorModifier", argument: "anchor")
-            }
-            self = .gridCellAnchor(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "GridCellAnchorModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }),
+              value0.x.isFinite, value0.y.isFinite else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "GridCellAnchorModifier", argument: "anchor")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "GridCellAnchorModifier", errors: errors)
+        self = .gridCellAnchor(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .gridCellAnchor(let value0):
-            _content.gridCellAnchor(value0)
+            if value0.x.isFinite, value0.y.isFinite {
+                _content.gridCellAnchor(value0)
+            } else {
+                _content
+            }
         }
     }
 }

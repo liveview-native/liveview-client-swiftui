@@ -12,6 +12,7 @@ extension ColorMultiplyModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ColorMultiplyModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Color(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "ColorMultiplyModifier", argument: "color")
             }

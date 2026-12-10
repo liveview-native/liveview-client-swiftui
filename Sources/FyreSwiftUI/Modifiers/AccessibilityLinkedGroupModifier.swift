@@ -27,28 +27,22 @@ extension AccessibilityLinkedGroupModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityLinkedGroup" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLinkedGroupModifier", argument: "id")
-            }
-
-            // Parse namespace as identifier (e.g., linkedGroup) or string literal (e.g., "linkedGroup")
-            let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
-                namespaceId = identifierName
-            } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
-                namespaceId = stringLiteral
-            } else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLinkedGroupModifier", argument: "in")
-            }
-
-            self = .accessibilityLinkedGroup(id: id, in: namespaceId)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["id", "in"], maxUnlabeled: 0, modifier: "AccessibilityLinkedGroupModifier")
+        guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLinkedGroupModifier", argument: "id")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityLinkedGroupModifier", errors: errors)
+
+        // Parse namespace as identifier (e.g., linkedGroup) or string literal (e.g., "linkedGroup")
+        let namespaceId: String
+        if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
+            namespaceId = identifierName
+        } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
+            namespaceId = stringLiteral
+        } else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityLinkedGroupModifier", argument: "in")
+        }
+
+        self = .accessibilityLinkedGroup(id: id, in: namespaceId)
     }
 
     @ViewBuilder

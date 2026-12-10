@@ -17,7 +17,8 @@ extension HoverEffectDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "hoverEffectDisabled" }
 
     public init(syntax: ModifierCall) throws {
-        let disabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "HoverEffectDisabledModifier")
+        let disabled: Bool = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "disabled", default: true, modifier: "HoverEffectDisabledModifier")
         self = .hoverEffectDisabled(disabled)
     }
 

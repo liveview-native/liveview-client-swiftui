@@ -14,7 +14,23 @@ extension ListRowSpacingModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(tvOS) || os(visionOS)
         if #available(iOS 15.0, tvOS 27.0, visionOS 1.0, *) {
-            let value0: CoreFoundation.CGFloat? = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ListRowSpacingModifier")
+            let value0: CoreFoundation.CGFloat?
+            if let arg0 = syntax.unlabeledArgument(at: 0) {
+                if arg0.expression.isNil {
+                    value0 = nil
+                } else if let parsed = CoreFoundation.CGFloat(nonNegativeFiniteSyntax: arg0.expression) {
+                    value0 = parsed
+                } else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "ListRowSpacingModifier",
+                        argument: "spacing",
+                        reason: "spacing must be finite and >= 0, or nil"
+                    )
+                }
+            } else {
+                value0 = nil
+            }
             self = .listRowSpacing(value0)
             return
         }
@@ -29,7 +45,15 @@ extension ListRowSpacingModifier: RuntimeViewModifier {
         switch self {
         case .listRowSpacing(let value0):
             if #available(iOS 15.0, tvOS 27.0, visionOS 1.0, *) {
-                _content.listRowSpacing(value0)
+                if let value0 {
+                    if value0.isFinite, value0 >= 0 {
+                        _content.listRowSpacing(value0)
+                    } else {
+                        _content
+                    }
+                } else {
+                    _content.listRowSpacing(Optional<CoreFoundation.CGFloat>.none)
+                }
             } else {
                 _content
             }

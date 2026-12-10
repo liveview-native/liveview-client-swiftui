@@ -16,8 +16,9 @@ extension GlassEffectModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             do {
-                let value0: SwiftUICore.Glass = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Glass(syntax: $0.expression) }) ?? .regular
-                let `in`: AnyShape = syntax.argument(named: "in").flatMap({ AnyShape(syntax: $0.expression) }) ?? AnyShape(DefaultGlassEffectShape())
+                try syntax.validateArguments(allowedLabels: ["in"], maxUnlabeled: 1, modifier: "GlassEffectModifier")
+                let value0: SwiftUICore.Glass = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "glass", default: .regular, modifier: "GlassEffectModifier")
+                let `in`: AnyShape = try syntax.parseDefaultArgument(named: "in", default: AnyShape(DefaultGlassEffectShape()), modifier: "GlassEffectModifier")
                 self = .glassEffect(value0, in: `in`)
                 return
             } catch {

@@ -11,37 +11,63 @@ extension ToolbarTitleMenuModifier: RuntimeViewModifier {
     public static var baseName: String { "toolbarTitleMenu" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
+        try syntax.validateArguments(
+            allowedLabels: ["content"],
+            maxUnlabeled: 0,
+            modifier: "ToolbarTitleMenuModifier"
+        )
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            do {
-                guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarTitleMenuModifier", argument: "content")
-                }
-                self = .toolbarTitleMenu(content: content)
-                return
-            } catch {
-                errors.append(error)
+            guard let contentArg = syntax.argument(named: "content") else {
+                throw ModifierParseError.missingRequiredArgument(modifier: "ToolbarTitleMenuModifier", argument: "content")
             }
+            guard let content = ViewReference(syntax: contentArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "ToolbarTitleMenuModifier",
+                    argument: "content",
+                    reason: "expected a template slot identifier"
+                )
+            }
+            self = .toolbarTitleMenu(content: content)
+            return
         }
         #endif
-        throw ModifierParseError.noMatchingVariant(modifier: "ToolbarTitleMenuModifier", errors: errors)
+        throw ModifierParseError.noMatchingVariant(modifier: "ToolbarTitleMenuModifier", errors: [])
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .toolbarTitleMenu(content: let contentAny):
-            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-                if let content = contentAny as? ViewReference {
-        _content.toolbarTitleMenu(content: { content })
-    } else {
-        _content
-    }
+            if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *),
+               let menuContent = contentAny as? ViewReference {
+                ToolbarTitleMenuHost(menuContent: menuContent, content: _content)
             } else {
                 _content
             }
         #endif
+        }
+    }
+}
+
+@available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
+private struct ToolbarTitleMenuHost<Content: View>: View {
+    let menuContent: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.toolbarTitleMenu {
+            menuContent
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

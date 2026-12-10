@@ -10,6 +10,83 @@ extension Binding: SyntaxConvertible {
     }
 }
 
+/// Shared JSON detail encoding helpers for ``NodeBinding``.
+///
+/// Fast-paths primitive types (`Bool`, `Int`, `Double`, `CGFloat`, `String`, `String?`)
+/// without allocating a `JSONEncoder`, and reuses a single `@MainActor` `JSONEncoder`
+/// for any generic `Encodable` fallback.
+private enum NodeBindingJSON {
+    @MainActor
+    private static let sharedEncoder = JSONEncoder()
+
+    static func encodeDetailJSON(_ value: Bool) -> String {
+        value ? #"{"value":true}"# : #"{"value":false}"#
+    }
+
+    static func encodeDetailJSON(_ value: Int) -> String {
+        #"{"value":\#(value)}"#
+    }
+
+    static func encodeDetailJSON(_ value: Double) -> String {
+        guard value.isFinite else { return "{}" }
+        let normalized = value == 0 ? 0.0 : value
+        return #"{"value":\#(normalized)}"#
+    }
+
+    static func encodeDetailJSON(_ value: CGFloat) -> String {
+        encodeDetailJSON(Double(value))
+    }
+
+    static func encodeDetailJSON(_ value: String) -> String {
+        var result = #"{"value":""#
+        result.reserveCapacity(value.utf8.count + 12)
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x22: // '"'
+                result.append("\\\"")
+            case 0x5C: // '\'
+                result.append("\\\\")
+            case 0x08: // '\b'
+                result.append("\\b")
+            case 0x0C: // '\f'
+                result.append("\\f")
+            case 0x0A: // '\n'
+                result.append("\\n")
+            case 0x0D: // '\r'
+                result.append("\\r")
+            case 0x09: // '\t'
+                result.append("\\t")
+            case 0x00...0x1F:
+                let hex = String(scalar.value, radix: 16, uppercase: false)
+                result.append(hex.count == 1 ? "\\u000\(hex)" : "\\u00\(hex)")
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        result.append("\"}")
+        return result
+    }
+
+    static func encodeDetailJSON(_ value: String?) -> String {
+        guard let value else {
+            return #"{"value":null}"#
+        }
+        return encodeDetailJSON(value)
+    }
+
+    @MainActor
+    static func encodeDetailJSON<T: Encodable>(generic value: T?) -> String {
+        guard let value else {
+            return #"{"value":null}"#
+        }
+        guard let data = try? sharedEncoder.encode(value),
+              let jsonValue = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return #"{"value":\#(jsonValue)}"#
+    }
+}
+
 /// A binding reference parsed from `$identifier` syntax.
 ///
 /// This type preserves the exact camelCase attribute name extracted from `$identifier`.
@@ -48,18 +125,6 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
         return nil
     }
 
-    /// Safely encodes `{ "value": <json> }` without force-try.
-    private static func encodeDetailJSON<T: Encodable>(value: T?) -> String {
-        guard let value else {
-            return #"{"value":null}"#
-        }
-        guard let data = try? JSONEncoder().encode(value),
-              let jsonValue = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return #"{"value":\#(jsonValue)}"#
-    }
-
     /// Creates a SwiftUI `Binding<Bool>` connected to `node`'s attribute and `session`.
     @MainActor
     public func binding(node: FyreNode, session: FyreTabSession) -> Binding<Value> where Value == Bool {
@@ -74,7 +139,7 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 node.boolAttribute(attributeName)
             },
             set: { newValue in
-                let detailJSON = Self.encodeDetailJSON(value: newValue)
+                let detailJSON = NodeBindingJSON.encodeDetailJSON(newValue)
                 session.updateBinding(
                     node.id,
                     attributeName: attributeName,
@@ -109,7 +174,7 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 node.attributeValue(for: attributeName) ?? ""
             },
             set: { newValue in
-                let detailJSON = Self.encodeDetailJSON(value: newValue)
+                let detailJSON = NodeBindingJSON.encodeDetailJSON(newValue)
                 session.updateBinding(
                     node.id,
                     attributeName: attributeName,
@@ -144,7 +209,7 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 node.attributeValue(for: attributeName)
             },
             set: { newValue in
-                let detailJSON = Self.encodeDetailJSON(value: newValue)
+                let detailJSON = NodeBindingJSON.encodeDetailJSON(newValue)
                 session.updateBinding(
                     node.id,
                     attributeName: attributeName,
@@ -185,7 +250,7 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
             },
             set: { newValue in
                 guard newValue.isFinite else { return }
-                let detailJSON = Self.encodeDetailJSON(value: newValue)
+                let detailJSON = NodeBindingJSON.encodeDetailJSON(newValue)
                 session.updateBinding(
                     node.id,
                     attributeName: attributeName,
@@ -220,7 +285,7 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
                 node.attributeValue(for: attributeName).flatMap(Int.init) ?? 0
             },
             set: { newValue in
-                let detailJSON = Self.encodeDetailJSON(value: newValue)
+                let detailJSON = NodeBindingJSON.encodeDetailJSON(newValue)
                 session.updateBinding(
                     node.id,
                     attributeName: attributeName,

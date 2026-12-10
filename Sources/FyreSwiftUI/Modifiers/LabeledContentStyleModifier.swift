@@ -9,6 +9,7 @@ extension LabeledContentStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "labeledContentStyle" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "LabeledContentStyleModifier")
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyLabeledContentStyle(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "LabeledContentStyleModifier", argument: "style")
         }

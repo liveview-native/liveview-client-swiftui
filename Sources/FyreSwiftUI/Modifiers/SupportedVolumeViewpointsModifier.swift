@@ -24,8 +24,20 @@ extension SupportedVolumeViewpointsModifier: RuntimeViewModifier {
     public static var baseName: String { "supportedVolumeViewpoints" }
 
     public init(syntax: ModifierCall) throws {
-        guard let value0 = (syntax.arguments.first).flatMap({ SquareAzimuth.Set(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "SupportedVolumeViewpointsModifier"
+        )
+        guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SupportedVolumeViewpointsModifier", argument: "viewpoints")
+        }
+        guard let value0 = SquareAzimuth.Set(syntax: arg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SupportedVolumeViewpointsModifier",
+                argument: "viewpoints",
+                reason: "could not parse '\(arg.expression.boundedDescription())' as SquareAzimuth.Set"
+            )
         }
         self = .supportedVolumeViewpoints(value0)
     }

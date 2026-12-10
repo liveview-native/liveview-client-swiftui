@@ -17,7 +17,8 @@ extension InteractionActivityTrackingTagModifier: RuntimeViewModifier {
     public static var baseName: String { "interactionActivityTrackingTag" }
 
     public init(syntax: ModifierCall) throws {
-        guard let tag = syntax.arguments.first.flatMap({ String(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "InteractionActivityTrackingTagModifier")
+        guard let tag = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "InteractionActivityTrackingTagModifier", argument: "tag")
         }
         self = .interactionActivityTrackingTag(tag)

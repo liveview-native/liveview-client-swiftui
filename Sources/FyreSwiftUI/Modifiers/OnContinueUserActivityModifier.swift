@@ -11,10 +11,30 @@ extension OnContinueUserActivityModifier: RuntimeViewModifier {
     public static var baseName: String { "onContinueUserActivity" }
 
     public init(syntax: ModifierCall) throws {
-        guard let activityType = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
+        try syntax.validateArguments(
+            allowedLabels: ["perform"],
+            maxUnlabeled: 1,
+            modifier: "OnContinueUserActivityModifier"
+        )
+        guard let activityArg = syntax.unlabeledArgument(at: 0),
+              let activityType = String(syntax: activityArg.expression),
+              !activityType.isEmpty else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnContinueUserActivityModifier", argument: "activityType")
         }
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "continueUserActivity"
+        let perform: String
+        if let arg = syntax.argument(named: "perform") {
+            guard let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnContinueUserActivityModifier",
+                    argument: "perform",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            perform = name
+        } else {
+            perform = "continueUserActivity"
+        }
         self = .onContinueUserActivity(activityType: activityType, perform: perform)
     }
 
@@ -34,12 +54,18 @@ private struct OnContinueUserActivityModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onContinueUserActivity(activityType) { activity in
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: [
                     "activityType": activityType,

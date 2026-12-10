@@ -111,15 +111,20 @@ public extension FyreEngineHost {
     /// Traverses session history by `delta` steps (negative for back, positive for forward).
     ///
     /// Hosts that support atomic multi-step traversal should override this method.
+    /// The default step-by-step fallback caps traversal at 1,024 steps and stops early
+    /// if the current task is cancelled.
     func goHistory(tabID: FyreTabID, delta: Int) async {
         guard delta != 0 else { return }
+        let maxSteps: UInt = 1_024
+        let steps = Int(min(delta.magnitude, maxSteps))
         if delta < 0 {
-            let steps = delta == Int.min ? Int.max : -delta
             for _ in 0..<steps {
+                if Task.isCancelled { break }
                 await goBack(tabID: tabID)
             }
         } else {
-            for _ in 0..<delta {
+            for _ in 0..<steps {
+                if Task.isCancelled { break }
                 await goForward(tabID: tabID)
             }
         }

@@ -16,7 +16,8 @@ extension ButtonRepeatBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "buttonRepeatBehavior" }
 
     public init(syntax: ModifierCall) throws {
-        guard let behavior = syntax.arguments.first.flatMap({ ButtonRepeatBehavior(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ButtonRepeatBehaviorModifier")
+        guard let behavior = syntax.unlabeledArgument(at: 0).flatMap({ ButtonRepeatBehavior(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ButtonRepeatBehaviorModifier", argument: "behavior")
         }
         self = .buttonRepeatBehavior(behavior)

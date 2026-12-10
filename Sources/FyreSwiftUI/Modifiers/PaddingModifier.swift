@@ -20,7 +20,17 @@ extension PaddingModifier: RuntimeViewModifier {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.EdgeInsets(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "PaddingModifier", argument: "insets")
             }
-            self = .paddingWithSwiftUICoreEdgeInsets(Self.sanitizeEdgeInsets(value0))
+            guard value0.top.isFinite,
+                  value0.leading.isFinite,
+                  value0.bottom.isFinite,
+                  value0.trailing.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "PaddingModifier",
+                    argument: "insets",
+                    reason: "EdgeInsets components must be finite"
+                )
+            }
+            self = .paddingWithSwiftUICoreEdgeInsets(value0)
             return
         } catch {
             errors.append(error)
@@ -30,10 +40,10 @@ extension PaddingModifier: RuntimeViewModifier {
             guard syntax.arguments.count == 1 else {
                 throw ModifierParseError.unexpectedArgumentCount(modifier: "PaddingModifier", expected: [1], found: syntax.arguments.count)
             }
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
+            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(finiteSyntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "PaddingModifier", argument: "length")
             }
-            self = .paddingWithCoreFoundationCGFloat(Self.sanitizePadding(value0))
+            self = .paddingWithCoreFoundationCGFloat(value0)
             return
         } catch {
             errors.append(error)
@@ -51,7 +61,16 @@ extension PaddingModifier: RuntimeViewModifier {
                 name: "length",
                 modifier: "PaddingModifier"
             )
-            self = .paddingWithSwiftUICoreEdgeSetCoreFoundationCGFloatOptional(value0, Self.sanitizeOptionalPadding(rawLength))
+            if let rawLength {
+                guard rawLength.isFinite else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "PaddingModifier",
+                        argument: "length",
+                        reason: "padding length must be finite"
+                    )
+                }
+            }
+            self = .paddingWithSwiftUICoreEdgeSetCoreFoundationCGFloatOptional(value0, rawLength)
             return
         } catch {
             errors.append(error)
@@ -59,21 +78,21 @@ extension PaddingModifier: RuntimeViewModifier {
         throw ModifierParseError.noMatchingVariant(modifier: "PaddingModifier", errors: errors)
     }
 
-    private static func sanitizePadding(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
-        value.isFinite ? Swift.max(0, value) : 0
+    private static func sanitizeFinite(_ value: CoreFoundation.CGFloat) -> CoreFoundation.CGFloat {
+        value.isFinite ? value : 0
     }
 
-    private static func sanitizeOptionalPadding(_ value: CoreFoundation.CGFloat?) -> CoreFoundation.CGFloat? {
+    private static func sanitizeOptionalFinite(_ value: CoreFoundation.CGFloat?) -> CoreFoundation.CGFloat? {
         guard let value else { return nil }
-        return value.isFinite ? Swift.max(0, value) : 0
+        return value.isFinite ? value : 0
     }
 
     private static func sanitizeEdgeInsets(_ insets: SwiftUICore.EdgeInsets) -> SwiftUICore.EdgeInsets {
         SwiftUICore.EdgeInsets(
-            top: sanitizePadding(insets.top),
-            leading: sanitizePadding(insets.leading),
-            bottom: sanitizePadding(insets.bottom),
-            trailing: sanitizePadding(insets.trailing)
+            top: sanitizeFinite(insets.top),
+            leading: sanitizeFinite(insets.leading),
+            bottom: sanitizeFinite(insets.bottom),
+            trailing: sanitizeFinite(insets.trailing)
         )
     }
 
@@ -83,9 +102,9 @@ extension PaddingModifier: RuntimeViewModifier {
         case .paddingWithSwiftUICoreEdgeInsets(let value0):
             _content.padding(Self.sanitizeEdgeInsets(value0))
         case .paddingWithSwiftUICoreEdgeSetCoreFoundationCGFloatOptional(let value0, let value1):
-            _content.padding(value0, Self.sanitizeOptionalPadding(value1))
+            _content.padding(value0, Self.sanitizeOptionalFinite(value1))
         case .paddingWithCoreFoundationCGFloat(let value0):
-            _content.padding(Self.sanitizePadding(value0))
+            _content.padding(Self.sanitizeFinite(value0))
         }
     }
 }

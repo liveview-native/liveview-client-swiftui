@@ -19,7 +19,8 @@ extension BackgroundStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "backgroundStyle" }
 
     public init(syntax: ModifierCall) throws {
-        guard let style = syntax.arguments.first.flatMap({ AnyShapeStyle(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "BackgroundStyleModifier")
+        guard let style = syntax.unlabeledArgument(at: 0).flatMap({ AnyShapeStyle(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "BackgroundStyleModifier", argument: "style")
         }
         self = .backgroundStyle(style)

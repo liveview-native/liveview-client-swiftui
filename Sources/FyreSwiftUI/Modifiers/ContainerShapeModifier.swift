@@ -15,7 +15,8 @@ extension ContainerShapeModifier: RuntimeViewModifier {
     public static var baseName: String { "containerShape" }
 
     public init(syntax: ModifierCall) throws {
-        guard let shape = syntax.arguments.first.flatMap({ AnyInsettableShape(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ContainerShapeModifier")
+        guard let shape = syntax.unlabeledArgument(at: 0).flatMap({ AnyInsettableShape(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ContainerShapeModifier", argument: "shape")
         }
         self = .containerShape(shape)

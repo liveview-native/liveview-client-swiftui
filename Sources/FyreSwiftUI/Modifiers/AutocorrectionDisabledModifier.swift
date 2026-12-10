@@ -16,8 +16,8 @@ extension AutocorrectionDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "autocorrectionDisabled" }
 
     public init(syntax: ModifierCall) throws {
-        let value = syntax.unlabeledArgument(at: 0)
-            .flatMap({ Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AutocorrectionDisabledModifier")
+        let value: Bool = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "disable", default: true, modifier: "AutocorrectionDisabledModifier")
         self = .autocorrectionDisabled(value)
     }
 

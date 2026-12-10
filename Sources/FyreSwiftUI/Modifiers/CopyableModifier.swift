@@ -26,24 +26,47 @@ extension CopyableModifier: RuntimeViewModifier {
     public static var baseName: String { "copyable" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "CopyableModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "CopyableModifier", argument: "payload")
+        }
+
         // Try to parse as array of strings: copyable(["a", "b"])
-        if case .array(let elements) = syntax.arguments.first?.expression {
-            let strings = elements.compactMap { element in
-                String(syntax: element)
+        if case .array(let elements) = arg0.expression {
+            var strings: [String] = []
+            strings.reserveCapacity(elements.count)
+            for element in elements {
+                guard let value = String(syntax: element) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "CopyableModifier",
+                        argument: "payload",
+                        reason: "every array element must be a String literal"
+                    )
+                }
+                strings.append(value)
             }
-            if !strings.isEmpty {
-                self = .copyable(payload: strings)
-                return
+            guard !strings.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "CopyableModifier",
+                    argument: "payload",
+                    reason: "payload array cannot be empty"
+                )
             }
+            self = .copyable(payload: strings)
+            return
         }
 
         // Try to parse as single string: copyable("text")
-        if let singleString = syntax.arguments.first.flatMap({ String(syntax: $0.expression) }) {
+        if let singleString = String(syntax: arg0.expression) {
             self = .copyable(payload: [singleString])
             return
         }
 
-        throw ModifierParseError.missingRequiredArgument(modifier: "CopyableModifier", argument: "payload")
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "CopyableModifier",
+            argument: "payload",
+            reason: "expected String or [String]"
+        )
     }
 
     @ViewBuilder

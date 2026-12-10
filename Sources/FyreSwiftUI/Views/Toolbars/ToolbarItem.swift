@@ -44,8 +44,8 @@ public struct FyreToolbarContent: ToolbarContent {
 
     @ToolbarContentBuilder
     public var body: some ToolbarContent {
-        ForEach(resolvedItems, id: \.stableRenderID) { child in
-            FyreToolbarChildContent(child: child)
+        ForEach(FyreNode.disambiguatedChildren(resolvedItems)) { item in
+            FyreToolbarChildContent(child: item.node)
         }
     }
 
@@ -88,42 +88,60 @@ public struct FyreToolbarContent: ToolbarContent {
         }
 
         var result: [FyreNode] = []
-        func collect(_ nodes: [FyreNode]) {
-            for child in nodes {
-                switch child.kind {
-                case .comment, .template:
+        var stack: [FyreNode] = []
+        stack.reserveCapacity(direct.count)
+        for child in direct.reversed() {
+            stack.append(child)
+        }
+
+        while let child = stack.popLast() {
+            switch child.kind {
+            case .comment, .template:
+                continue
+            case .text:
+                if child.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     continue
-                case .text:
-                    if child.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        continue
+                }
+                result.append(child)
+            case .element:
+                if child.tagName == "Group",
+                   (child.style == nil || child.style?.isEmpty == true),
+                   !child.isDisabled,
+                   Self.containsToolbarPrimitive(in: child.nonTemplateChildren())
+                {
+                    let nested = child.nonTemplateChildren()
+                    for item in nested.reversed() {
+                        stack.append(item)
                     }
+                } else {
                     result.append(child)
-                case .element:
-                    if child.tagName == "Group",
-                       (child.style == nil || child.style?.isEmpty == true),
-                       Self.containsToolbarPrimitive(in: child.nonTemplateChildren())
-                    {
-                        collect(child.nonTemplateChildren())
-                    } else {
-                        result.append(child)
-                    }
-                case .document, .documentFragment, .documentType:
-                    collect(child.children)
+                }
+            case .document, .documentFragment, .documentType:
+                let nested = child.children
+                for item in nested.reversed() {
+                    stack.append(item)
                 }
             }
         }
-        collect(direct)
         return result
     }
 
     private static func containsToolbarPrimitive(in nodes: [FyreNode]) -> Bool {
-        for child in nodes where child.kind == .element {
+        var stack: [FyreNode] = []
+        stack.reserveCapacity(nodes.count)
+        for node in nodes.reversed() {
+            stack.append(node)
+        }
+
+        while let child = stack.popLast() {
+            guard child.kind == .element else { continue }
             switch child.tagName {
             case "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu":
                 return true
             case "Group":
-                if containsToolbarPrimitive(in: child.nonTemplateChildren()) {
-                    return true
+                let nested = child.nonTemplateChildren()
+                for item in nested.reversed() {
+                    stack.append(item)
                 }
             default:
                 continue
@@ -168,8 +186,8 @@ public struct FyreCustomizableToolbarContent: CustomizableToolbarContent {
 
     @ToolbarContentBuilder
     public var body: some CustomizableToolbarContent {
-        ForEach(resolvedItems, id: \.stableRenderID) { child in
-            FyreCustomizableToolbarChildContent(child: child, session: resolvedSession)
+        ForEach(FyreNode.disambiguatedChildren(resolvedItems)) { item in
+            FyreCustomizableToolbarChildContent(child: item.node, session: resolvedSession)
         }
     }
 }
@@ -248,7 +266,7 @@ struct ToolbarItem: ToolbarContent {
     var body: some ToolbarContent {
         SwiftUI.ToolbarItem(placement: placement) {
             node.childrenViews()
-                .environment(\.fyreStackAxis, nil)
+                .modifier(FyreUnwrappedElementModifier(node: node))
         }
     }
 }
@@ -281,14 +299,14 @@ struct CustomizableToolbarItem: CustomizableToolbarContent {
     var body: some CustomizableToolbarContent {
         SwiftUI.ToolbarItem(id: itemID, placement: placement) {
             node.childrenViews(in: "content", default: true)
-                .environment(\.fyreStackAxis, nil)
+                .modifier(FyreUnwrappedElementModifier(node: node))
         }
         .defaultCustomization(defaultVisibility, options: alwaysAvailable ? .alwaysAvailable : [])
         .customizationBehavior(customizationBehavior)
     }
 
     static func resolvedItemID(for node: FyreNode, session: FyreTabSession?) -> String {
-        if let id = node.attributeValue(for: "id")?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let id = node.explicitID?.trimmingCharacters(in: .whitespacesAndNewlines),
            !id.isEmpty
         {
             return id

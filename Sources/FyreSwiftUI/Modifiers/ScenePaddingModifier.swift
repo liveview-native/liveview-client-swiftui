@@ -15,7 +15,17 @@ extension ScenePaddingModifier: RuntimeViewModifier {
     public static var baseName: String { "scenePadding" }
 
     public init(syntax: ModifierCall) throws {
-        let edges = syntax.arguments.first.flatMap({ Edge.Set(syntax: $0.expression) }) ?? .all
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "ScenePaddingModifier"
+        )
+        let edges: Edge.Set = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "edges",
+            default: .all,
+            modifier: "ScenePaddingModifier"
+        )
         self = .scenePadding(edges)
     }
 

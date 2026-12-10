@@ -16,7 +16,8 @@ extension MenuIndicatorModifier: RuntimeViewModifier {
     public static var baseName: String { "menuIndicator" }
 
     public init(syntax: ModifierCall) throws {
-        guard let visibility = syntax.arguments.first.flatMap({ Visibility(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "MenuIndicatorModifier")
+        guard let visibility = syntax.unlabeledArgument(at: 0).flatMap({ Visibility(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "MenuIndicatorModifier", argument: "visibility")
         }
         self = .menuIndicator(visibility)

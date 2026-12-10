@@ -7,6 +7,21 @@ import Testing
 // MARK: - Test Doubles
 
 private struct RegistryTestError: Error {}
+private struct RegistryOverrideError: Error {}
+
+@MainActor
+private struct ThrowingBaseViewModifier: RuntimeViewModifier {
+    static var baseName: String { "dualThrowMod" }
+    init(syntax: ModifierCall) throws { throw RegistryTestError() }
+    func body(content: Content) -> some View { content }
+}
+
+@MainActor
+private struct ThrowingOverrideViewModifier: RuntimeViewModifier {
+    static var baseName: String { "dualThrowMod" }
+    init(syntax: ModifierCall) throws { throw RegistryOverrideError() }
+    func body(content: Content) -> some View { content }
+}
 
 @MainActor
 private struct CustomTagViewModifierA: RuntimeViewModifier {
@@ -137,7 +152,9 @@ struct FyreElementRegistryTests {
             "Form", "LabeledContent",
             "ControlGroup", "DisclosureGroup", "Group", "GroupBox",
             "ScrollView", "Spacer", "Divider", "ViewThatFits",
-            "TabView", "NavigationStack", "NavigationSplitView", "NavigationLink",
+            "TabView", "Tab",
+            "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu",
+            "NavigationStack", "NavigationSplitView", "NavigationLink",
             "Color", "NamespaceContext",
         ]
 
@@ -160,7 +177,7 @@ struct FyreElementRegistryTests {
         let expectedTags = [
             "Button", "PasteButton",
             "ContentUnavailableView", "Gauge", "ProgressView",
-            "Link", "ShareLink", "TextFieldLink",
+            "Link", "ShareLink", "SharePreview", "TextFieldLink",
             "Menu",
             "ColorPicker", "DatePicker", "MultiDatePicker", "Picker",
             "Slider", "Stepper", "Toggle",
@@ -355,6 +372,16 @@ struct FyreElementRegistryTests {
         let emptyCall = ModifierCall(name: "strictMod")
         let fallbackResolved = try #require(registry.resolveViewModifier(named: "strictMod", syntax: emptyCall))
         #expect((fallbackResolved.modifier as? FallbackViewModifier)?.isFallback == true)
+
+        // When both base and override throw, resolveViewModifierWithDiagnostic reports the override's error.
+        registry.registerViewModifier(ThrowingBaseViewModifier.self)
+        registry.registerViewModifier(ThrowingOverrideViewModifier.self)
+        let diagResult = registry.resolveViewModifierWithDiagnostic(
+            named: "dualThrowMod",
+            syntax: ModifierCall(name: "dualThrowMod")
+        )
+        #expect(diagResult.modifier == nil)
+        #expect(diagResult.lastError is RegistryOverrideError)
     }
 
     @Test("Custom text, image, and shape modifier registration and override precedence")
@@ -529,12 +556,13 @@ struct FyreElementRegistryTests {
         }
     }
 
-    @Test("suggestedViewTag resolves case mismatches in O(1) via lowercased index")
+    @Test("suggestedViewTag resolves case mismatches in O(1) via lowercased index and returns nil for exact-case tags")
     func suggestedViewTagUsesLowercasedIndex() {
         let registry = FyreElementRegistry.standard()
         #expect(registry.suggestedViewTag(for: "vstack") == "VStack")
         #expect(registry.suggestedViewTag(for: "NAVIGATIONSTACK") == "NavigationStack")
         #expect(registry.suggestedViewTag(for: "textfield") == "TextField")
+        #expect(registry.suggestedViewTag(for: "VStack") == nil)
         #expect(registry.suggestedViewTag(for: "CompletelyUnknownTag") == nil)
     }
 

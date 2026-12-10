@@ -32,11 +32,13 @@ enum ResizableModifier: RuntimeImageModifier {
         for arg in args {
             switch arg.label {
             case "capInsets":
-                guard let parsed = EdgeInsets(syntax: arg.expression) else {
+                guard let parsed = EdgeInsets(syntax: arg.expression),
+                      parsed.top.isFinite, parsed.leading.isFinite,
+                      parsed.bottom.isFinite, parsed.trailing.isFinite else {
                     throw ModifierParseError.invalidArgumentValue(
                         modifier: "ResizableModifier",
                         argument: "capInsets",
-                        reason: "could not parse '\(arg.expression.trimmedDescription)' as EdgeInsets"
+                        reason: "could not parse '\(arg.expression.trimmedDescription)' as finite EdgeInsets"
                     )
                 }
                 capInsets = parsed

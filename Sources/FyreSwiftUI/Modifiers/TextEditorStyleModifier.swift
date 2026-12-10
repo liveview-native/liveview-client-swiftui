@@ -9,6 +9,7 @@ extension TextEditorStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "textEditorStyle" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "TextEditorStyleModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyTextEditorStyle(syntax: $0.expression) }) else {

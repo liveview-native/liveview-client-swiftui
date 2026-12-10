@@ -44,8 +44,6 @@ let package = Package(
         .executableTarget(
             name: "FyrePreviewApp",
             dependencies: [
-                "FyreBridge",
-                "FyreSwiftUI",
                 "FyreShowcaseKit",
             ]
         ),

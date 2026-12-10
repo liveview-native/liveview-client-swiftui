@@ -28,16 +28,43 @@ extension OrnamentModifier: RuntimeViewModifier {
     public static var baseName: String { "ornament" }
 
     public init(syntax: ModifierCall) throws {
-        let visibility: Visibility = syntax.argument(named: "visibility").flatMap({ Visibility(syntax: $0.expression) }) ?? .automatic
+        try syntax.validateArguments(
+            allowedLabels: ["visibility", "attachmentAnchor", "contentAlignment", "ornament"],
+            maxUnlabeled: 0,
+            modifier: "OrnamentModifier"
+        )
+        let visibility: Visibility = try syntax.parseDefaultArgument(
+            named: "visibility",
+            default: .automatic,
+            modifier: "OrnamentModifier"
+        )
 
-        guard let attachmentAnchor = syntax.argument(named: "attachmentAnchor").flatMap({ OrnamentAttachmentAnchor(syntax: $0.expression) }) else {
+        guard let anchorArg = syntax.argument(named: "attachmentAnchor") else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OrnamentModifier", argument: "attachmentAnchor")
         }
+        guard let attachmentAnchor = OrnamentAttachmentAnchor(syntax: anchorArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OrnamentModifier",
+                argument: "attachmentAnchor",
+                reason: "could not parse '\(anchorArg.expression.boundedDescription())' as OrnamentAttachmentAnchor"
+            )
+        }
 
-        let contentAlignment: Alignment = syntax.argument(named: "contentAlignment").flatMap({ Alignment(syntax: $0.expression) }) ?? .center
+        let contentAlignment: Alignment = try syntax.parseDefaultArgument(
+            named: "contentAlignment",
+            default: .center,
+            modifier: "OrnamentModifier"
+        )
 
-        guard let ornament = syntax.argument(named: "ornament").flatMap({ ViewReference(syntax: $0.expression) }) else {
+        guard let ornamentArg = syntax.argument(named: "ornament") else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OrnamentModifier", argument: "ornament")
+        }
+        guard let ornament = ViewReference(syntax: ornamentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OrnamentModifier",
+                argument: "ornament",
+                reason: "expected a template slot identifier"
+            )
         }
 
         self = .ornament(visibility: visibility, attachmentAnchor: attachmentAnchor, contentAlignment: contentAlignment, ornament: ornament)
@@ -53,7 +80,17 @@ private struct OrnamentModifierBody: View {
     let modifier: OrnamentModifier
     let content: OrnamentModifier.Content
 
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreNamespace) private var fyreNamespace
+
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let activeNamespace = fyreNamespace ?? fyreContext.namespace
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
         switch modifier {
         case .ornament(let visibility, let attachmentAnchor, let contentAlignment, let ornamentContent):
             let alignment3D = Alignment3D(
@@ -62,7 +99,18 @@ private struct OrnamentModifierBody: View {
                 depth: .center
             )
             content.ornament(visibility: visibility, attachmentAnchor: attachmentAnchor, contentAlignment: alignment3D) {
-                ornamentContent
+                if let activeSession {
+                    ornamentContent
+                        .environment(\.fyreStackAxis, nil)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(activeNode)
+                        .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                } else {
+                    ornamentContent
+                        .environment(\.fyreStackAxis, nil)
+                        .environment(\.fyreContext, boundContext)
+                        .environment(activeNode)
+                }
             }
         }
     }

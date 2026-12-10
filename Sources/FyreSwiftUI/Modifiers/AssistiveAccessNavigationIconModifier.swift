@@ -18,24 +18,21 @@ extension AssistiveAccessNavigationIconModifier: RuntimeViewModifier {
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
+            if syntax.argument(named: "systemImage") != nil {
+                try syntax.validateArguments(allowedLabels: ["systemImage"], maxUnlabeled: 0, modifier: "AssistiveAccessNavigationIconModifier")
+                guard let systemImage = syntax.argument(named: "systemImage").flatMap({ Swift.String(syntax: $0.expression) }) else {
+                    throw ModifierParseError.invalidArgumentValue(modifier: "AssistiveAccessNavigationIconModifier", argument: "systemImage", reason: "expected String")
+                }
+                self = .assistiveAccessNavigationIconWithSwiftString(systemImage: systemImage)
+                return
+            }
+
             do {
+                try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AssistiveAccessNavigationIconModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Image(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "AssistiveAccessNavigationIconModifier", argument: "icon")
                 }
                 self = .assistiveAccessNavigationIconWithSwiftUICoreImage(value0)
-                return
-            } catch {
-                errors.append(error)
-            }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
-            do {
-                guard let systemImage = syntax.argument(named: "systemImage").flatMap({ Swift.String(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AssistiveAccessNavigationIconModifier", argument: "systemImage")
-                }
-                self = .assistiveAccessNavigationIconWithSwiftString(systemImage: systemImage)
                 return
             } catch {
                 errors.append(error)

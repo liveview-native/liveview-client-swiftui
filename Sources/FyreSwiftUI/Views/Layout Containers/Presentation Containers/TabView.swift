@@ -14,7 +14,9 @@ struct TabView: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     @State private var localSelection: String?
     @State private var hasLocalOverride: Bool = false
@@ -27,6 +29,10 @@ struct TabView: View {
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
+    }
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var tabNodes: [FyreNode] {
@@ -64,35 +70,55 @@ struct TabView: View {
                 let current = currentSelection
                 guard newValue != current else { return }
                 localSelection = newValue
-                if let activeSession {
-                    activeSession.editControl(node.id, state: .selection(values: [newValue]))
-                } else {
+                if activeSession == nil {
                     hasLocalOverride = true
                 }
+                FyreControlHelpers.editControl(
+                    node,
+                    state: .selection(values: [newValue]),
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             }
         )
     }
 
     var body: some View {
         tabContent
+            .onChange(of: node.id) { _, _ in
+                hasLocalOverride = false
+                localSelection = Self.authoritativeSelection(for: node)
+            }
             .onChange(of: authoritativeSelection) { _, newValue in
                 hasLocalOverride = false
                 if let newValue {
                     localSelection = newValue
                 }
             }
-            .onChange(of: availableTabValues) { _, newValues in
+            .onChange(of: availableTabValues) { oldValues, newValues in
                 guard let fallback = newValues.first else { return }
-                if let local = localSelection, !newValues.contains(local) {
+                if let local = localSelection, oldValues.contains(local), !newValues.contains(local) {
                     localSelection = fallback
                 }
-                if let authoritative = authoritativeSelection, !newValues.contains(authoritative) {
+                // Only coerce server selection back to `fallback` when the previously
+                // mounted tab was actively removed — never during incremental tab insertion
+                // before the server's target tab has been appended.
+                if let authoritative = authoritativeSelection,
+                   oldValues.contains(authoritative),
+                   !newValues.contains(authoritative)
+                {
                     localSelection = fallback
-                    if let activeSession {
-                        activeSession.editControl(node.id, state: .selection(values: [fallback]))
-                    } else {
+                    if activeSession == nil {
                         hasLocalOverride = true
                     }
+                    FyreControlHelpers.editControl(
+                        node,
+                        state: .selection(values: [fallback]),
+                        session: session,
+                        fyreContext: fyreContext,
+                        isFrozenSnapshot: isFrozenSnapshot
+                    )
                 }
             }
     }
@@ -103,18 +129,24 @@ struct TabView: View {
         if !tabs.isEmpty {
             let _ = diagnoseDuplicateTabValues(in: tabs)
             SwiftUI.TabView(selection: selectionBinding) {
-                ForEach(tabs, id: \.stableRenderID) { tabNode in
-                    makeTab(for: tabNode)
+                ForEach(FyreNode.disambiguatedChildren(tabs)) { item in
+                    makeTab(for: item.node)
                 }
             }
         } else {
             let children = fallbackTabChildren
             let _ = diagnoseDuplicateTabValues(in: children)
             SwiftUI.TabView(selection: selectionBinding) {
-                ForEach(children, id: \.stableRenderID) { child in
-                    NodeView(node: child)
-                        .environment(\.fyreStackAxis, nil)
-                        .tag(Self.tabValue(for: child))
+                ForEach(FyreNode.disambiguatedChildren(children)) { item in
+                    let child = item.node
+                    if child.attributeValue(for: "value") == nil && child.hasExplicitStyleTag(using: activeModifierParser) {
+                        NodeView(node: child)
+                            .environment(\.fyreStackAxis, nil)
+                    } else {
+                        NodeView(node: child)
+                            .environment(\.fyreStackAxis, nil)
+                            .tag(Self.tabValue(for: child))
+                    }
                 }
             }
         }
@@ -148,25 +180,26 @@ struct TabView: View {
         if tabNode.hasTemplate("label") {
             SwiftUI.Tab(value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
-                    .environment(\.fyreStackAxis, nil)
+                    .modifier(FyreUnwrappedElementModifier(node: tabNode))
             } label: {
                 tabNode.childrenViews(in: "label")
                     .environment(\.fyreStackAxis, nil)
+                    .disabled(tabNode.isDisabled)
             }
         } else if let image = tabNode.attributeValue(for: "image"), !image.isEmpty {
             SwiftUI.Tab(title, image: image, value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
-                    .environment(\.fyreStackAxis, nil)
+                    .modifier(FyreUnwrappedElementModifier(node: tabNode))
             }
         } else if let systemImage = tabNode.attributeValue(for: "systemImage"), !systemImage.isEmpty {
             SwiftUI.Tab(title, systemImage: systemImage, value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
-                    .environment(\.fyreStackAxis, nil)
+                    .modifier(FyreUnwrappedElementModifier(node: tabNode))
             }
         } else {
             SwiftUI.Tab(value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
-                    .environment(\.fyreStackAxis, nil)
+                    .modifier(FyreUnwrappedElementModifier(node: tabNode))
             } label: {
                 SwiftUI.Text(title)
             }
@@ -240,8 +273,11 @@ struct TabView: View {
         if let explicitValue = tabNode.attributeValue(for: "value") {
             return explicitValue
         }
-        if let explicitID = tabNode.attributeValue(for: "id"), !explicitID.isEmpty {
+        if let explicitID = tabNode.explicitID, !explicitID.isEmpty {
             return explicitID
+        }
+        if let styleTag = tabNode.explicitStyleStringTag(), !styleTag.isEmpty {
+            return styleTag
         }
         return String(tabNode.id)
     }

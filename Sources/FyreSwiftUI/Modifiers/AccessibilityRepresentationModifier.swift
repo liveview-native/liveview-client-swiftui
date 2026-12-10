@@ -10,23 +10,17 @@ extension AccessibilityRepresentationModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityRepresentation" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let representation = syntax.argument(named: "representation").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRepresentationModifier", argument: "representation")
-            }
-            self = .accessibilityRepresentation(representation: representation)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["representation"], maxUnlabeled: 0, modifier: "AccessibilityRepresentationModifier")
+        guard let representation = syntax.argument(named: "representation").flatMap({ ViewReference(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityRepresentationModifier", argument: "representation")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityRepresentationModifier", errors: errors)
+        self = .accessibilityRepresentation(representation: representation)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .accessibilityRepresentation(representation: let representation):
-            _content.accessibilityRepresentation(representation: { representation })
+            _content.accessibilityRepresentation(representation: { representation.environment(\.fyreStackAxis, nil) })
         }
     }
 }

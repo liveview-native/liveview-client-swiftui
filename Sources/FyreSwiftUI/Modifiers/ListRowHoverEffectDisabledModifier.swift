@@ -19,7 +19,8 @@ extension ListRowHoverEffectDisabledModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(visionOS)
-        let value0: Swift.Bool = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ListRowHoverEffectDisabledModifier")
+        let value0: Swift.Bool = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "disabled", default: true, modifier: "ListRowHoverEffectDisabledModifier")
         self = .listRowHoverEffectDisabled(value0)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "ListRowHoverEffectDisabledModifier", errors: [])

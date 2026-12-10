@@ -61,13 +61,46 @@ private final class DialogResponseStreamBox: Sendable {
     }
 }
 
+/// Lock-protected one-shot continuation signal used to await `@Observable` sequence updates without busy-spinning.
+private final class SignalContinuation: Sendable {
+    private struct State: Sendable {
+        var isResumed: Bool = false
+        var continuation: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = Mutex(State())
+
+    func install(_ continuation: CheckedContinuation<Void, Never>) {
+        let immediate = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            if state.isResumed {
+                return continuation
+            }
+            state.continuation = continuation
+            return nil
+        }
+        immediate?.resume()
+    }
+
+    func resume() {
+        let pending = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            guard !state.isResumed else { return nil }
+            state.isResumed = true
+            let continuation = state.continuation
+            state.continuation = nil
+            return continuation
+        }
+        pending?.resume()
+    }
+}
+
 /// Shared observable controller powering both `FyrePreviewApp` (SwiftPM CLI) and
-/// the multiplatform `FyreShowcase` Xcode app (iPhone, iPad, macOS).
+/// the multiplatform `FyreShowcase` Xcode app (iPhone, iPad, Mac, Vision Pro, Apple TV, Apple Watch).
 @Observable
 @MainActor
 public final class ShowcaseController {
     private static let logger = Logger(subsystem: "dev.fyre.showcase", category: "app")
-    private static let maxCommitWaitYields = 500
+    private static let commitWaitTimeout: Duration = .seconds(2)
+    private static let commitWaitSliceTimeout: Duration = .milliseconds(50)
     private static let maxBenchmarkSamples = 200
 
     public let host: LocalVMLMockHost
@@ -96,6 +129,11 @@ public final class ShowcaseController {
     private struct LiveVMLOverride: Equatable {
         let rootNodeID: FyreNodeID?
         let vml: String
+    }
+
+    private struct TabElementIndex {
+        let rootNodeID: FyreNodeID
+        var elementsByID: [String: FyreNodeID]
     }
 
     /// Tracked dynamic VML source overrides for screens that regenerate full VML (Collections filter, Resiliency Lab).
@@ -134,8 +172,14 @@ public final class ShowcaseController {
     @ObservationIgnored private var nextDialogID: UInt64 = 1
     @ObservationIgnored private var pendingDialogTabs: [UInt64: (tabID: FyreTabID, kindLabel: String)] = [:]
 
+    // Per-tab O(1) element ID index avoiding full-tree host materialization on slider ticks and inputs
+    @ObservationIgnored private var elementIndexByTab: [FyreTabID: TabElementIndex] = [:]
+    @ObservationIgnored private var prewarmedRoutes: Set<ShowcaseRoute> = []
+
     // Lifecycle & concurrency coalescing
+    @ObservationIgnored private var hasRegisteredHostHandlers: Bool = false
     @ObservationIgnored private var startTask: Task<Void, Error>?
+    @ObservationIgnored private var shutdownTask: Task<Void, Never>?
     @ObservationIgnored private var inFlightSessions: [ShowcaseRoute: Task<FyreTabSession?, Never>] = [:]
     @ObservationIgnored private let inputStreamBox = InputStreamBox()
     @ObservationIgnored private var inputConsumerTask: Task<Void, Never>?
@@ -160,27 +204,34 @@ public final class ShowcaseController {
             self.selectedRoute = initialRoute
         }
 
-        let inputBox = self.inputStreamBox
-        localHost.onInput { _, tabID, event in
-            inputBox.yield(tabID: tabID, event: event)
-        }
-
-        let dialogBox = self.dialogResponseStreamBox
-        localHost.onDialogResponse { _, requestID, response in
-            dialogBox.yield(requestID: requestID, response: response)
-        }
-
+        registerHostHandlers()
         startEventConsumers()
     }
 
     public static func routeFromLaunchArguments() -> ShowcaseRoute? {
-        let args = ProcessInfo.processInfo.arguments
-        guard let idx = args.firstIndex(of: "--route"), args.indices.contains(idx + 1) else {
-            return nil
+        routeFromArguments(ProcessInfo.processInfo.arguments)
+    }
+
+    /// Parses either `--route /path` (or `--route path`) and `--route=/path` (or `--route=path`) from `args`.
+    public static func routeFromArguments(_ args: [String]) -> ShowcaseRoute? {
+        for idx in args.indices {
+            let arg = args[idx]
+            let raw: String?
+            if arg == "--route", args.indices.contains(idx + 1) {
+                raw = args[idx + 1]
+            } else if arg.hasPrefix("--route=") {
+                raw = String(arg.dropFirst("--route=".count))
+            } else {
+                raw = nil
+            }
+            if let raw, !raw.isEmpty {
+                let normalized = raw.hasPrefix("/") ? raw : "/\(raw)"
+                if let route = ShowcaseRoute(rawValue: normalized) {
+                    return route
+                }
+            }
         }
-        let raw = args[idx + 1]
-        let normalized = raw.hasPrefix("/") ? raw : "/\(raw)"
-        return ShowcaseRoute(rawValue: normalized)
+        return nil
     }
 
     public var activeSession: FyreTabSession? {
@@ -203,6 +254,21 @@ public final class ShowcaseController {
     }
 
     // MARK: - Engine & Session Lifecycle
+
+    private func registerHostHandlers() {
+        guard !hasRegisteredHostHandlers else { return }
+        hasRegisteredHostHandlers = true
+
+        let inputBox = self.inputStreamBox
+        host.onInput { _, tabID, event in
+            inputBox.yield(tabID: tabID, event: event)
+        }
+
+        let dialogBox = self.dialogResponseStreamBox
+        host.onDialogResponse { _, requestID, response in
+            dialogBox.yield(requestID: requestID, response: response)
+        }
+    }
 
     private func startEventConsumers() {
         if inputConsumerTask == nil {
@@ -229,9 +295,14 @@ public final class ShowcaseController {
     }
 
     private func ensureEngineStarted() async -> Bool {
-        startEventConsumers()
+        if let pendingShutdown = shutdownTask {
+            await pendingShutdown.value
+        }
+        guard !Task.isCancelled else { return false }
 
         if engine.isStarted {
+            registerHostHandlers()
+            startEventConsumers()
             return true
         }
 
@@ -255,6 +326,8 @@ public final class ShowcaseController {
             guard !Task.isCancelled, engine.isStarted else {
                 return false
             }
+            registerHostHandlers()
+            startEventConsumers()
             startupError = nil
             return true
         } catch is CancellationError {
@@ -273,55 +346,44 @@ public final class ShowcaseController {
         }
     }
 
+    /// Starts the showcase engine without opening any tabs (used on watchOS catalog startup).
+    public func ensureStarted() async {
+        _ = await ensureEngineStarted()
+    }
+
+    /// Starts the engine and opens only the currently selected route on demand
+    /// (prewarming its modifier styles before opening so frame 1 paints warm).
+    public func ensureStartedAndOpenActive() async {
+        guard await ensureEngineStarted() else { return }
+        guard !Task.isCancelled else { return }
+        await ensureSession(for: selectedRoute)
+    }
+
+    /// Starts the engine and opens all 12 showcase routes (prewarming each route's
+    /// modifier cache before opening its tab).
     public func ensureStartedAndOpenAll() async {
         guard await ensureEngineStarted() else { return }
         guard !Task.isCancelled else { return }
 
-        // Open active route first so frame 1 paints immediately, then pre-open
-        // the remaining local VML showcase tabs and cooperatively warm ModifierParser's cache
-        // so switching across all 12 demos is instantaneous.
         let initialSelectedRoute = selectedRoute
         await ensureSession(for: initialSelectedRoute)
         for route in ShowcaseRoute.allCases where route != initialSelectedRoute {
             guard !Task.isCancelled, engine.isStarted else { return }
+            await Task.yield()
             await ensureSession(for: route)
         }
-        await prewarmModifierCache()
     }
 
-    private func prewarmModifierCache() async {
-        guard !Task.isCancelled, engine.isStarted else { return }
-
-        let activeRoute = selectedRoute
-        if let activeRoot = sessionsByRoute[activeRoute]?.store.root {
-            await prewarmStyles(in: activeRoot, yieldInterval: nil)
+    private func prewarmModifierCache(for route: ShowcaseRoute) {
+        guard engine.isStarted else { return }
+        if engine.modifierParser.cacheCount == 0 {
+            prewarmedRoutes.removeAll()
         }
+        guard prewarmedRoutes.insert(route).inserted else { return }
 
-        for route in ShowcaseRoute.allCases where route != activeRoute {
-            guard !Task.isCancelled, engine.isStarted else { return }
-            await Task.yield()
-            if let root = sessionsByRoute[route]?.store.root {
-                await prewarmStyles(in: root, yieldInterval: 30)
-            }
-        }
-    }
-
-    private func prewarmStyles(in root: FyreNode, yieldInterval: Int?) async {
-        var stack: [FyreNode] = [root]
-        var processedCount = 0
-
-        while let node = stack.popLast() {
-            guard !Task.isCancelled, engine.isStarted else { return }
-            if let style = node.style, !style.isEmpty {
-                _ = engine.modifierParser.parse(style)
-            }
-            for child in node.children.reversed() {
-                stack.append(child)
-            }
-            processedCount += 1
-            if let yieldInterval, processedCount % yieldInterval == 0 {
-                await Task.yield()
-            }
+        let vml = ShowcaseFixtures.vmlSource(for: route.url, fallback: route)
+        for style in ShowcaseFixtures.extractStyleStrings(from: vml) {
+            _ = engine.modifierParser.parse(style)
         }
     }
 
@@ -340,6 +402,9 @@ public final class ShowcaseController {
             return
         }
         guard engine.isStarted else { return }
+
+        // Prewarm the route's modifiers BEFORE opening the tab so SwiftUI frame 1 hits warm LRU entries.
+        prewarmModifierCache(for: route)
 
         let task = Task<FyreTabSession?, Never> { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.engine.isStarted else { return nil }
@@ -376,6 +441,7 @@ public final class ShowcaseController {
     public func reloadActiveRoute() {
         guard let session = activeSession else { return }
         liveVMLOverrides.removeValue(forKey: selectedRoute)
+        elementIndexByTab.removeValue(forKey: session.id)
         session.clearDiagnostics()
         session.clearNavigationError()
 
@@ -418,43 +484,140 @@ public final class ShowcaseController {
     }
 
     public func shutdown() async {
-        cancelBenchmarkTask()
-
-        inputStreamBox.finish()
-        inputConsumerTask?.cancel()
-        inputConsumerTask = nil
-
-        dialogResponseStreamBox.finish()
-        dialogResponseConsumerTask?.cancel()
-        dialogResponseConsumerTask = nil
-
-        startTask?.cancel()
-        startTask = nil
-
-        let pendingSessions = Array(inFlightSessions.values)
-        inFlightSessions.removeAll()
-        for task in pendingSessions {
-            task.cancel()
+        if let existing = shutdownTask {
+            await existing.value
+            return
         }
 
-        pendingDialogTabs.removeAll()
-        liveVMLOverrides.removeAll()
-        sessionsByRoute.removeAll()
-        await engine.shutdown()
+        let task = Task { @MainActor in
+            self.cancelBenchmarkTask()
+
+            self.inputStreamBox.finish()
+            self.inputConsumerTask?.cancel()
+            self.inputConsumerTask = nil
+
+            self.dialogResponseStreamBox.finish()
+            self.dialogResponseConsumerTask?.cancel()
+            self.dialogResponseConsumerTask = nil
+
+            self.startTask?.cancel()
+            self.startTask = nil
+
+            let pendingSessions = Array(self.inFlightSessions.values)
+            self.inFlightSessions.removeAll()
+            for pending in pendingSessions {
+                pending.cancel()
+            }
+
+            self.hasRegisteredHostHandlers = false
+            self.elementIndexByTab.removeAll()
+            self.prewarmedRoutes.removeAll()
+            self.pendingDialogTabs.removeAll()
+            self.liveVMLOverrides.removeAll()
+            self.sessionsByRoute.removeAll()
+
+            await self.engine.shutdown()
+            self.hasRegisteredHostHandlers = false
+            self.shutdownTask = nil
+        }
+
+        shutdownTask = task
+        await task.value
+        if shutdownTask == task {
+            shutdownTask = nil
+        }
+    }
+
+    // MARK: - Live Store Element Index (Zero Full-Tree Host Materialization)
+
+    private func elementNode(
+        withElementID elementID: String,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) -> FyreNode? {
+        guard let rootNode = session.store.root else {
+            elementIndexByTab.removeValue(forKey: tabID)
+            return nil
+        }
+
+        if elementIndexByTab[tabID]?.rootNodeID != rootNode.id {
+            elementIndexByTab[tabID] = Self.buildElementIndex(for: rootNode)
+        }
+
+        if let cachedNodeID = elementIndexByTab[tabID]?.elementsByID[elementID] {
+            if let liveNode = session.store.node(for: cachedNodeID) {
+                return liveNode
+            }
+            // Partial structural mutation invalidated cached node — rebuild once.
+            let rebuilt = Self.buildElementIndex(for: rootNode)
+            elementIndexByTab[tabID] = rebuilt
+            if let refreshedID = rebuilt.elementsByID[elementID] {
+                return session.store.node(for: refreshedID)
+            }
+            return nil
+        }
+
+        return nil
+    }
+
+    private static func buildElementIndex(for rootNode: FyreNode) -> TabElementIndex {
+        var elementsByID: [String: FyreNodeID] = [:]
+        var stack: [FyreNode] = [rootNode]
+        while let current = stack.popLast() {
+            if current.kind == .element, let elementID = current.explicitID ?? current.attributes["id"] {
+                elementsByID[elementID] = current.id
+            }
+            for child in current.children.reversed() {
+                stack.append(child)
+            }
+        }
+        return TabElementIndex(rootNodeID: rootNode.id, elementsByID: elementsByID)
+    }
+
+    private func textUpdateOp(
+        elementID: String,
+        text: String,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) -> RenderOp? {
+        guard let node = elementNode(withElementID: elementID, tabID: tabID, session: session) else {
+            return nil
+        }
+        return Self.textUpdateOp(for: node, text: text)
+    }
+
+    private static func textUpdateOp(for node: FyreNode, text: String) -> RenderOp {
+        if let textChild = node.children.first(where: { $0.kind == .text }) {
+            return .setText(nodeID: textChild.id, text: text)
+        }
+        return .setAttribute(nodeID: node.id, name: "content", value: text)
+    }
+
+    private func attributeUpdateOp(
+        elementID: String,
+        name: String,
+        value: String,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) -> RenderOp? {
+        guard let node = elementNode(withElementID: elementID, tabID: tabID, session: session) else {
+            return nil
+        }
+        return .setAttribute(nodeID: node.id, name: name, value: value)
     }
 
     // MARK: - Interactive Host Input Routing
 
     private func handleInput(tabID: FyreTabID, event: FyreInputEvent) async {
         guard let session = engine.session(for: tabID),
-              let root = host.currentRoot(for: tabID)
+              session.store.root != nil
         else {
             return
         }
 
         switch event {
         case let .activate(nodeID):
-            guard let element = ShowcaseFixtures.findNode(withID: nodeID, in: root) else {
+            guard let element = session.store.node(for: nodeID) else {
                 FyreDiagnostics.emit(
                     severity: .warning,
                     category: .event,
@@ -465,14 +628,14 @@ public final class ShowcaseController {
                 )
                 return
             }
-            guard let elementID = element.attributes["id"] else {
+            guard let elementID = element.explicitID ?? element.attributes["id"] else {
                 return
             }
-            await handleActivation(elementID: elementID, tabID: tabID, session: session, root: root)
+            await handleActivation(elementID: elementID, tabID: tabID, session: session)
 
         case let .editControl(nodeID, controlState):
-            guard let element = ShowcaseFixtures.findNode(withID: nodeID, in: root),
-                  let elementID = element.attributes["id"]
+            guard let element = session.store.node(for: nodeID),
+                  let elementID = element.explicitID ?? element.attributes["id"]
             else {
                 return
             }
@@ -480,8 +643,7 @@ public final class ShowcaseController {
                 elementID: elementID,
                 controlState: controlState,
                 tabID: tabID,
-                session: session,
-                root: root
+                session: session
             )
 
         case .key, .ime, .focus, .hover, .customEvent, .attributeMutation:
@@ -492,8 +654,7 @@ public final class ShowcaseController {
     private func handleActivation(
         elementID: String,
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         switch elementID {
         // MARK: Screen 1 — Counter
@@ -501,77 +662,77 @@ public final class ShowcaseController {
             counterValue -= 10
             counterInteractionCount += 1
             appendCounterHistory("-10 -> \(counterValue)")
-            await emitCounterUpdate(tabID: tabID, session: session, root: root)
+            await emitCounterUpdate(tabID: tabID, session: session)
 
         case "btn-counter-decrement":
             counterValue -= 1
             counterInteractionCount += 1
             appendCounterHistory("-1 -> \(counterValue)")
-            await emitCounterUpdate(tabID: tabID, session: session, root: root)
+            await emitCounterUpdate(tabID: tabID, session: session)
 
         case "btn-counter-increment":
             counterValue += 1
             counterInteractionCount += 1
             appendCounterHistory("+1 -> \(counterValue)")
-            await emitCounterUpdate(tabID: tabID, session: session, root: root)
+            await emitCounterUpdate(tabID: tabID, session: session)
 
         case "btn-counter-add-ten":
             counterValue += 10
             counterInteractionCount += 1
             appendCounterHistory("+10 -> \(counterValue)")
-            await emitCounterUpdate(tabID: tabID, session: session, root: root)
+            await emitCounterUpdate(tabID: tabID, session: session)
 
         case "btn-counter-reset":
             counterValue = 0
             counterInteractionCount = 0
             counterHistoryEntries = ["0"]
-            await emitCounterUpdate(tabID: tabID, session: session, root: root)
+            await emitCounterUpdate(tabID: tabID, session: session)
 
         // MARK: Screen 3 — Buttons, Menus & Links
         case "btn-demo-automatic":
-            await updateText(elementID: "buttons-last-action", text: "Tapped .automatic button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped .automatic button", tabID: tabID, session: session)
         case "btn-demo-bordered":
-            await updateText(elementID: "buttons-last-action", text: "Tapped .bordered button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped .bordered button", tabID: tabID, session: session)
         case "btn-demo-prominent":
-            await updateText(elementID: "buttons-last-action", text: "Tapped .borderedProminent button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped .borderedProminent button", tabID: tabID, session: session)
         case "btn-demo-borderless":
-            await updateText(elementID: "buttons-last-action", text: "Tapped .borderless button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped .borderless button", tabID: tabID, session: session)
         case "btn-demo-plain":
-            await updateText(elementID: "buttons-last-action", text: "Tapped .plain button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped .plain button", tabID: tabID, session: session)
         case "btn-role-cancel":
-            await updateText(elementID: "buttons-last-action", text: "Tapped role=\"cancel\" button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped role=\"cancel\" button", tabID: tabID, session: session)
         case "btn-role-destructive":
-            await updateText(elementID: "buttons-last-action", text: "Tapped role=\"destructive\" button", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped role=\"destructive\" button", tabID: tabID, session: session)
         case "btn-size-mini":
-            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.mini)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.mini)", tabID: tabID, session: session)
         case "btn-size-small":
-            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.small)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.small)", tabID: tabID, session: session)
         case "btn-size-regular":
-            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.regular)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.regular)", tabID: tabID, session: session)
         case "btn-size-large":
-            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.large)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped controlSize(.large)", tabID: tabID, session: session)
         case "btn-shape-capsule":
-            await updateText(elementID: "buttons-last-action", text: "Tapped buttonBorderShape(.capsule)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped buttonBorderShape(.capsule)", tabID: tabID, session: session)
         case "btn-shape-rounded":
-            await updateText(elementID: "buttons-last-action", text: "Tapped buttonBorderShape(.roundedRectangle)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Tapped buttonBorderShape(.roundedRectangle)", tabID: tabID, session: session)
         case "btn-disabled-target":
-            await updateText(elementID: "buttons-last-action", text: "Disabled-demo target tapped (enabled)", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "buttons-last-action", text: "Disabled-demo target tapped (enabled)", tabID: tabID, session: session)
 
         case "btn-cg-bold":
-            await toggleFormattingControl("Bold", tabID: tabID, session: session, root: root)
+            await toggleFormattingControl("Bold", tabID: tabID, session: session)
         case "btn-cg-italic":
-            await toggleFormattingControl("Italic", tabID: tabID, session: session, root: root)
+            await toggleFormattingControl("Italic", tabID: tabID, session: session)
         case "btn-cg-underline":
-            await toggleFormattingControl("Underline", tabID: tabID, session: session, root: root)
+            await toggleFormattingControl("Underline", tabID: tabID, session: session)
 
         case "btn-menu-share":
-            await updateMenuAction("Share selected", tabID: tabID, session: session, root: root)
+            await updateMenuAction("Share selected", tabID: tabID, session: session)
         case "btn-menu-duplicate":
-            await updateMenuAction("Duplicate selected", tabID: tabID, session: session, root: root)
+            await updateMenuAction("Duplicate selected", tabID: tabID, session: session)
         case "btn-menu-archive":
-            await updateMenuAction("Archive selected", tabID: tabID, session: session, root: root)
+            await updateMenuAction("Archive selected", tabID: tabID, session: session)
         case "btn-menu-delete":
-            await updateMenuAction("Delete selected (destructive)", tabID: tabID, session: session, root: root)
+            await updateMenuAction("Delete selected (destructive)", tabID: tabID, session: session)
 
         // MARK: Screen 4 — Form Controls
         case "btn-forms-reset":
@@ -586,15 +747,15 @@ public final class ShowcaseController {
         // MARK: Screen 5 — Indicators & States
         case "btn-prog-minus":
             progressValue = max(0.0, progressValue - 0.15)
-            await emitProgressUpdate(tabID: tabID, session: session, root: root)
+            await emitProgressUpdate(tabID: tabID, session: session)
 
         case "btn-prog-plus":
             progressValue = min(1.0, progressValue + 0.15)
-            await emitProgressUpdate(tabID: tabID, session: session, root: root)
+            await emitProgressUpdate(tabID: tabID, session: session)
 
         case "btn-prog-complete":
             progressValue = 1.0
-            await emitProgressUpdate(tabID: tabID, session: session, root: root)
+            await emitProgressUpdate(tabID: tabID, session: session)
 
         case "btn-ind-retry":
             indicatorsRetryCount += 1
@@ -603,8 +764,7 @@ public final class ShowcaseController {
                 elementID: "ind-retry-status",
                 text: "Attempted \(indicatorsRetryCount) \(plural) - still offline",
                 tabID: tabID,
-                session: session,
-                root: root
+                session: session
             )
 
         // MARK: Screen 7 — Lists, Disclosures & Table
@@ -621,30 +781,48 @@ public final class ShowcaseController {
             let rowID = String(id.dropFirst("btn-tv-col-select-".count))
             guard !rowID.isEmpty else { break }
             collectionsSelectedRow = rowID
-            await updateText(
+            var ops: [RenderOp] = []
+            for itemID in ShowcaseFixtures.collectionItemIDs(forFilter: "all") {
+                guard let cardNode = elementNode(
+                    withElementID: "col-card-\(itemID)",
+                    tabID: tabID,
+                    session: session
+                ) else {
+                    continue
+                }
+                let targetStyle = ShowcaseFixtures.tvCollectionCardStyle(isSelected: itemID == rowID)
+                if cardNode.attributes["style"] != targetStyle {
+                    ops.append(.setAttribute(nodeID: cardNode.id, name: "style", value: targetStyle))
+                }
+            }
+            if let textOp = textUpdateOp(
                 elementID: "col-table-selection",
                 text: "Selected: \(rowID)",
                 tabID: tabID,
-                session: session,
-                root: root
-            )
+                session: session
+            ) {
+                ops.append(textOp)
+            }
+            if !ops.isEmpty {
+                _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+            }
 
         // MARK: Screen 8 — Shapes, Colors & Effects
         case "btn-tv-trim-minus":
             gfxTrimPercent = max(0, gfxTrimPercent - 15)
-            await emitTrimUpdate(tabID: tabID, session: session, root: root)
+            await emitTrimUpdate(tabID: tabID, session: session)
 
         case "btn-tv-trim-plus":
             gfxTrimPercent = min(100, gfxTrimPercent + 15)
-            await emitTrimUpdate(tabID: tabID, session: session, root: root)
+            await emitTrimUpdate(tabID: tabID, session: session)
 
         case "btn-tv-rot-minus":
             gfxRotationDegrees = max(-180, gfxRotationDegrees - 30)
-            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session)
 
         case "btn-tv-rot-plus":
             gfxRotationDegrees = min(180, gfxRotationDegrees + 30)
-            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session)
 
         case "btn-tv-opacity-cycle":
             if gfxOpacityPercent >= 95 {
@@ -654,7 +832,7 @@ public final class ShowcaseController {
             } else {
                 gfxOpacityPercent = 100
             }
-            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session)
 
         case "btn-tv-blur-cycle":
             if gfxBlurRadius < 1 {
@@ -664,7 +842,7 @@ public final class ShowcaseController {
             } else {
                 gfxBlurRadius = 0
             }
-            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session)
 
         case "btn-gfx-reset":
             gfxTrimPercent = 72
@@ -682,24 +860,38 @@ public final class ShowcaseController {
         // MARK: Screen 9 — Images & SF Symbols
         case "btn-tv-var-minus":
             mediaVarPercent = max(0, mediaVarPercent - 20)
-            await emitMediaVariableUpdate(tabID: tabID, session: session, root: root)
+            await emitMediaVariableUpdate(tabID: tabID, session: session)
 
         case "btn-tv-var-plus":
             mediaVarPercent = min(100, mediaVarPercent + 20)
-            await emitMediaVariableUpdate(tabID: tabID, session: session, root: root)
+            await emitMediaVariableUpdate(tabID: tabID, session: session)
 
         case "btn-media-load-async":
             asyncImageLoaded.toggle()
             let nextURL = asyncImageLoaded
                 ? "https://picsum.photos/seed/fyre-swiftui/320/200"
                 : ""
-            if let op = ShowcaseFixtures.attributeUpdateOp(
+            let nextLabel = asyncImageLoaded ? "Clear Image" : "Load Image"
+            var ops: [RenderOp] = []
+            if let urlOp = attributeUpdateOp(
                 elementID: "media-async-live",
                 name: "url",
                 value: nextURL,
-                in: root
+                tabID: tabID,
+                session: session
             ) {
-                _ = await emitAndMeasureOps([op], tabID: tabID, session: session, signpostBenchmark: false)
+                ops.append(urlOp)
+            }
+            if let labelOp = textUpdateOp(
+                elementID: "btn-media-load-async-label",
+                text: nextLabel,
+                tabID: tabID,
+                session: session
+            ) {
+                ops.append(labelOp)
+            }
+            if !ops.isEmpty {
+                _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
             }
 
         // MARK: Screen 10 — Navigation & Sheets
@@ -745,7 +937,7 @@ public final class ShowcaseController {
         case "btn-dialog-alert":
             let requestID = allocateDialogID()
             pendingDialogTabs[requestID] = (tabID: tabID, kindLabel: "alert()")
-            await updateText(elementID: "nav-dialog-status", text: "alert() #\(requestID) pending", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "nav-dialog-status", text: "alert() #\(requestID) pending", tabID: tabID, session: session)
             host.emitDialog(
                 FyreDialogRequest(
                     id: requestID,
@@ -757,7 +949,7 @@ public final class ShowcaseController {
         case "btn-dialog-confirm":
             let requestID = allocateDialogID()
             pendingDialogTabs[requestID] = (tabID: tabID, kindLabel: "confirm()")
-            await updateText(elementID: "nav-dialog-status", text: "confirm() #\(requestID) pending", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "nav-dialog-status", text: "confirm() #\(requestID) pending", tabID: tabID, session: session)
             host.emitDialog(
                 FyreDialogRequest(
                     id: requestID,
@@ -769,7 +961,7 @@ public final class ShowcaseController {
         case "btn-dialog-prompt":
             let requestID = allocateDialogID()
             pendingDialogTabs[requestID] = (tabID: tabID, kindLabel: "prompt()")
-            await updateText(elementID: "nav-dialog-status", text: "prompt() #\(requestID) pending", tabID: tabID, session: session, root: root)
+            await updateText(elementID: "nav-dialog-status", text: "prompt() #\(requestID) pending", tabID: tabID, session: session)
             host.emitDialog(
                 FyreDialogRequest(
                     id: requestID,
@@ -823,8 +1015,7 @@ public final class ShowcaseController {
         elementID: String,
         controlState: FyreControlState,
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         var ops: [RenderOp] = []
 
@@ -832,18 +1023,20 @@ public final class ShowcaseController {
         // MARK: Screen 3 — Buttons disabled toggle
         case ("toggle-buttons-disabled", .checked(let isDisabled)):
             let style = "buttonStyle(.borderedProminent).disabled(\(isDisabled ? "true" : "false"))"
-            if let op = ShowcaseFixtures.attributeUpdateOp(
+            if let op = attributeUpdateOp(
                 elementID: "btn-disabled-target",
                 name: "style",
                 value: style,
-                in: root
+                tabID: tabID,
+                session: session
             ) {
                 ops.append(op)
             }
-            if let statusOp = ShowcaseFixtures.textUpdateOp(
+            if let statusOp = textUpdateOp(
                 elementID: "buttons-last-action",
                 text: isDisabled ? "Target button disabled" : "Target button enabled",
-                in: root
+                tabID: tabID,
+                session: session
             ) {
                 ops.append(statusOp)
             }
@@ -851,65 +1044,66 @@ public final class ShowcaseController {
         // MARK: Screen 4 — Form Controls
         case ("form-textfield", .text(let value, _, _)):
             let display = value.isEmpty ? "(empty)" : value
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-textfield", text: display, in: root) {
+            if let op = textUpdateOp(elementID: "sync-textfield", text: display, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-securefield", .text(let value, _, _)):
             let display = "\(value.count) chars"
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-securefield", text: display, in: root) {
+            if let op = textUpdateOp(elementID: "sync-securefield", text: display, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-texteditor", .text(let value, _, _)):
             let display = "\(value.count) chars"
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-texteditor", text: display, in: root) {
+            if let op = textUpdateOp(elementID: "sync-texteditor", text: display, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-toggle", .checked(let isOn)):
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-toggle", text: isOn ? "true" : "false", in: root) {
+            if let op = textUpdateOp(elementID: "sync-toggle", text: isOn ? "true" : "false", tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-slider", .numeric(let value, _, _, _)):
             let formatted = String(format: "%.0f", value)
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-slider", text: formatted, in: root) {
+            if let op = textUpdateOp(elementID: "sync-slider", text: formatted, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-stepper", .numeric(let value, _, _, _)):
             let intValue = Int(value.rounded())
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-stepper", text: "\(intValue)", in: root) {
+            if let op = textUpdateOp(elementID: "sync-stepper", text: "\(intValue)", tabID: tabID, session: session) {
                 ops.append(op)
             }
-            if let labelOp = ShowcaseFixtures.textUpdateOp(
+            if let labelOp = textUpdateOp(
                 elementID: "form-stepper-label",
                 text: "Batch Size: \(intValue)",
-                in: root
+                tabID: tabID,
+                session: session
             ) {
                 ops.append(labelOp)
             }
 
         case ("form-picker", .selection(let values)):
             let display = values.first ?? "(none)"
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-picker", text: display, in: root) {
+            if let op = textUpdateOp(elementID: "sync-picker", text: display, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-picker-segmented", .selection(let values)):
             let display = values.first ?? "(none)"
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-picker-segmented", text: display, in: root) {
+            if let op = textUpdateOp(elementID: "sync-picker-segmented", text: display, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-datepicker", .date(let iso8601)):
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-datepicker", text: iso8601, in: root) {
+            if let op = textUpdateOp(elementID: "sync-datepicker", text: iso8601, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("form-colorpicker", .color(let cssValue)):
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "sync-colorpicker", text: cssValue, in: root) {
+            if let op = textUpdateOp(elementID: "sync-colorpicker", text: cssValue, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
@@ -919,12 +1113,12 @@ public final class ShowcaseController {
             let intText = "\(Int(clamped.rounded()))"
             let rawValue = String(format: "%.0f", clamped)
             for gaugeID in ["ind-gauge-linear", "ind-gauge-circular", "ind-gauge-capacity"] {
-                if let op = ShowcaseFixtures.attributeUpdateOp(elementID: gaugeID, name: "value", value: rawValue, in: root) {
+                if let op = attributeUpdateOp(elementID: gaugeID, name: "value", value: rawValue, tabID: tabID, session: session) {
                     ops.append(op)
                 }
             }
             for labelID in ["ind-gauge-val-1", "ind-gauge-val-2", "ind-gauge-val-3"] {
-                if let op = ShowcaseFixtures.textUpdateOp(elementID: labelID, text: intText, in: root) {
+                if let op = textUpdateOp(elementID: labelID, text: intText, tabID: tabID, session: session) {
                     ops.append(op)
                 }
             }
@@ -933,47 +1127,47 @@ public final class ShowcaseController {
         case ("col-table", .selection(let values)):
             collectionsSelectedRow = values.first
             let label = values.first.map { "Selected: \($0)" } ?? "Selected: None"
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "col-table-selection", text: label, in: root) {
+            if let op = textUpdateOp(elementID: "col-table-selection", text: label, tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         // MARK: Screen 8 — Graphics & Effects Sliders
         case ("gfx-trim-slider", .numeric(let value, _, _, _)):
             gfxTrimPercent = min(max(value, 0), 100)
-            await emitTrimUpdate(tabID: tabID, session: session, root: root)
+            await emitTrimUpdate(tabID: tabID, session: session)
             return
 
         case ("gfx-rotation-slider", .numeric(let value, _, _, _)):
             gfxRotationDegrees = min(max(value, -180), 180)
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-rotation-val", text: "\(Int(gfxRotationDegrees.rounded()))°", in: root) {
+            if let op = textUpdateOp(elementID: "gfx-rotation-val", text: "\(Int(gfxRotationDegrees.rounded()))°", tabID: tabID, session: session) {
                 ops.append(op)
             }
-            if let op = buildGraphicsEffectCardStyleOp(in: root) {
+            if let op = buildGraphicsEffectCardStyleOp(tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("gfx-opacity-slider", .numeric(let value, _, _, _)):
             gfxOpacityPercent = min(max(value, 10), 100)
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-opacity-val", text: "\(Int(gfxOpacityPercent.rounded()))%", in: root) {
+            if let op = textUpdateOp(elementID: "gfx-opacity-val", text: "\(Int(gfxOpacityPercent.rounded()))%", tabID: tabID, session: session) {
                 ops.append(op)
             }
-            if let op = buildGraphicsEffectCardStyleOp(in: root) {
+            if let op = buildGraphicsEffectCardStyleOp(tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         case ("gfx-blur-slider", .numeric(let value, _, _, _)):
             gfxBlurRadius = min(max(value, 0), 12)
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-blur-val", text: String(format: "%.1f pt", gfxBlurRadius), in: root) {
+            if let op = textUpdateOp(elementID: "gfx-blur-val", text: String(format: "%.1f pt", gfxBlurRadius), tabID: tabID, session: session) {
                 ops.append(op)
             }
-            if let op = buildGraphicsEffectCardStyleOp(in: root) {
+            if let op = buildGraphicsEffectCardStyleOp(tabID: tabID, session: session) {
                 ops.append(op)
             }
 
         // MARK: Screen 9 — Images Variable Value Slider
         case ("media-var-slider", .numeric(let value, _, _, _)):
             mediaVarPercent = min(max(value, 0), 100)
-            await emitMediaVariableUpdate(tabID: tabID, session: session, root: root)
+            await emitMediaVariableUpdate(tabID: tabID, session: session)
             return
 
         default:
@@ -995,14 +1189,14 @@ public final class ShowcaseController {
 
     private func emitCounterUpdate(
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         var ops: [RenderOp] = []
-        if let valueOp = ShowcaseFixtures.textUpdateOp(
+        if let valueOp = textUpdateOp(
             elementID: "counter-value",
             text: "\(counterValue)",
-            in: root
+            tabID: tabID,
+            session: session
         ) {
             ops.append(valueOp)
         }
@@ -1010,17 +1204,19 @@ public final class ShowcaseController {
         let statusText = counterInteractionCount == 0
             ? "Ready - 0 interactions"
             : "Synced via RenderCommit - \(counterInteractionCount) \(interactionWord)"
-        if let statusOp = ShowcaseFixtures.textUpdateOp(
+        if let statusOp = textUpdateOp(
             elementID: "counter-status",
             text: statusText,
-            in: root
+            tabID: tabID,
+            session: session
         ) {
             ops.append(statusOp)
         }
-        if let historyOp = ShowcaseFixtures.textUpdateOp(
+        if let historyOp = textUpdateOp(
             elementID: "counter-history",
             text: counterHistoryEntries.joined(separator: "  ·  "),
-            in: root
+            tabID: tabID,
+            session: session
         ) {
             ops.append(historyOp)
         }
@@ -1031,8 +1227,7 @@ public final class ShowcaseController {
     private func toggleFormattingControl(
         _ name: String,
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         if activeFormattingControls.contains(name) {
             activeFormattingControls.remove(name)
@@ -1042,10 +1237,10 @@ public final class ShowcaseController {
         let ordered = ["Bold", "Italic", "Underline"].filter { activeFormattingControls.contains($0) }
         let status = ordered.isEmpty ? "None" : ordered.joined(separator: ", ")
         var ops: [RenderOp] = []
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "buttons-cg-status", text: status, in: root) {
+        if let op = textUpdateOp(elementID: "buttons-cg-status", text: status, tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "buttons-last-action", text: "ControlGroup: \(status)", in: root) {
+        if let op = textUpdateOp(elementID: "buttons-last-action", text: "ControlGroup: \(status)", tabID: tabID, session: session) {
             ops.append(op)
         }
         guard !ops.isEmpty else { return }
@@ -1055,14 +1250,13 @@ public final class ShowcaseController {
     private func updateMenuAction(
         _ text: String,
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         var ops: [RenderOp] = []
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "buttons-menu-status", text: text, in: root) {
+        if let op = textUpdateOp(elementID: "buttons-menu-status", text: text, tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "buttons-last-action", text: "Menu: \(text)", in: root) {
+        if let op = textUpdateOp(elementID: "buttons-last-action", text: "Menu: \(text)", tabID: tabID, session: session) {
             ops.append(op)
         }
         guard !ops.isEmpty else { return }
@@ -1071,23 +1265,24 @@ public final class ShowcaseController {
 
     private func emitProgressUpdate(
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         let percent = Int((progressValue * 100.0).rounded())
         var ops: [RenderOp] = []
-        if let op = ShowcaseFixtures.attributeUpdateOp(
+        if let op = attributeUpdateOp(
             elementID: "ind-progress",
             name: "value",
             value: String(format: "%.2f", progressValue),
-            in: root
+            tabID: tabID,
+            session: session
         ) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(
+        if let op = textUpdateOp(
             elementID: "ind-progress-label",
             text: "\(percent)%",
-            in: root
+            tabID: tabID,
+            session: session
         ) {
             ops.append(op)
         }
@@ -1120,8 +1315,7 @@ public final class ShowcaseController {
 
     private func emitTrimUpdate(
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         let fraction = String(format: "%.2f", gfxTrimPercent / 100.0)
         #if os(watchOS)
@@ -1132,10 +1326,10 @@ public final class ShowcaseController {
         let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 10).rotationEffect(.degrees(-90)).frame(width: 110, height: 110)"
         #endif
         var ops: [RenderOp] = []
-        if let op = ShowcaseFixtures.attributeUpdateOp(elementID: "gfx-trim-ring", name: "style", value: ringStyle, in: root) {
+        if let op = attributeUpdateOp(elementID: "gfx-trim-ring", name: "style", value: ringStyle, tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-trim-label", text: "\(Int(gfxTrimPercent.rounded()))%", in: root) {
+        if let op = textUpdateOp(elementID: "gfx-trim-label", text: "\(Int(gfxTrimPercent.rounded()))%", tabID: tabID, session: session) {
             ops.append(op)
         }
         guard !ops.isEmpty else { return }
@@ -1144,20 +1338,19 @@ public final class ShowcaseController {
 
     private func emitGraphicsEffectsUpdate(
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         var ops: [RenderOp] = []
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-rotation-val", text: "\(Int(gfxRotationDegrees.rounded()))°", in: root) {
+        if let op = textUpdateOp(elementID: "gfx-rotation-val", text: "\(Int(gfxRotationDegrees.rounded()))°", tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-opacity-val", text: "\(Int(gfxOpacityPercent.rounded()))%", in: root) {
+        if let op = textUpdateOp(elementID: "gfx-opacity-val", text: "\(Int(gfxOpacityPercent.rounded()))%", tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-blur-val", text: String(format: "%.1f pt", gfxBlurRadius), in: root) {
+        if let op = textUpdateOp(elementID: "gfx-blur-val", text: String(format: "%.1f pt", gfxBlurRadius), tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = buildGraphicsEffectCardStyleOp(in: root) {
+        if let op = buildGraphicsEffectCardStyleOp(tabID: tabID, session: session) {
             ops.append(op)
         }
         guard !ops.isEmpty else { return }
@@ -1166,16 +1359,15 @@ public final class ShowcaseController {
 
     private func emitMediaVariableUpdate(
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         let fraction = String(format: "%.2f", mediaVarPercent / 100.0)
         var ops: [RenderOp] = []
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "media-var-label", text: "\(Int(mediaVarPercent.rounded()))%", in: root) {
+        if let op = textUpdateOp(elementID: "media-var-label", text: "\(Int(mediaVarPercent.rounded()))%", tabID: tabID, session: session) {
             ops.append(op)
         }
         for symID in ["media-sym-wifi", "media-sym-speaker", "media-sym-chart", "media-sym-cellular"] {
-            if let op = ShowcaseFixtures.attributeUpdateOp(elementID: symID, name: "variableValue", value: fraction, in: root) {
+            if let op = attributeUpdateOp(elementID: symID, name: "variableValue", value: fraction, tabID: tabID, session: session) {
                 ops.append(op)
             }
         }
@@ -1183,7 +1375,7 @@ public final class ShowcaseController {
         _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
     }
 
-    private func buildGraphicsEffectCardStyleOp(in root: FyreSubtreeNode) -> RenderOp? {
+    private func buildGraphicsEffectCardStyleOp(tabID: FyreTabID, session: FyreTabSession) -> RenderOp? {
         let opacity = String(format: "%.2f", gfxOpacityPercent / 100.0)
         let degrees = String(format: "%.0f", gfxRotationDegrees)
         let blur = String(format: "%.1f", gfxBlurRadius)
@@ -1194,11 +1386,12 @@ public final class ShowcaseController {
         #else
         let style = "padding(18).frame(maxWidth: 240).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 18)).foregroundStyle(.white).shadow(radius: 8, y: 4).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
         #endif
-        return ShowcaseFixtures.attributeUpdateOp(
+        return attributeUpdateOp(
             elementID: "gfx-fx-card",
             name: "style",
             value: style,
-            in: root
+            tabID: tabID,
+            session: session
         )
     }
 
@@ -1227,7 +1420,7 @@ public final class ShowcaseController {
     private func handleDialogResponse(requestID: UInt64, response: FyreDialogResponse) async {
         let pending = pendingDialogTabs.removeValue(forKey: requestID)
         let session = pending.flatMap { engine.session(for: $0.tabID) } ?? sessionsByRoute[.navigation]
-        guard let session, let root = host.currentRoot(for: session.id) else {
+        guard let session, session.store.root != nil else {
             return
         }
 
@@ -1254,8 +1447,7 @@ public final class ShowcaseController {
             elementID: "nav-dialog-status",
             text: statusText,
             tabID: session.id,
-            session: session,
-            root: root
+            session: session
         )
     }
 
@@ -1263,10 +1455,9 @@ public final class ShowcaseController {
         elementID: String,
         text: String,
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
-        guard let op = ShowcaseFixtures.textUpdateOp(elementID: elementID, text: text, in: root) else {
+        guard let op = textUpdateOp(elementID: elementID, text: text, tabID: tabID, session: session) else {
             return
         }
         _ = await emitAndMeasureOps([op], tabID: tabID, session: session, signpostBenchmark: false)
@@ -1339,13 +1530,13 @@ public final class ShowcaseController {
             guard !Task.isCancelled,
                   benchmarkGeneration == generation,
                   engine.session(for: tabID) === session,
-                  let root = host.currentRoot(for: tabID)
+                  session.store.root != nil
             else {
                 break
             }
 
             let nextBurstIndex = benchmarkBurstCount + 1
-            let ops = ShowcaseFixtures.buildBenchmarkBurstOps(burstIndex: nextBurstIndex, in: root)
+            let ops = buildBenchmarkBurstOps(burstIndex: nextBurstIndex, tabID: tabID, session: session)
             guard !ops.isEmpty else { break }
 
             guard let latencyMs = await emitAndMeasureOps(
@@ -1369,11 +1560,36 @@ public final class ShowcaseController {
         guard !Task.isCancelled,
               benchmarkGeneration == generation,
               engine.session(for: tabID) === session,
-              let updatedRoot = host.currentRoot(for: tabID)
+              session.store.root != nil
         else {
             return
         }
-        await syncBenchmarkHUDNodes(tabID: tabID, session: session, root: updatedRoot)
+        await syncBenchmarkHUDNodes(tabID: tabID, session: session)
+    }
+
+    private func buildBenchmarkBurstOps(
+        burstIndex: Int,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) -> [RenderOp] {
+        var ops: [RenderOp] = []
+        ops.reserveCapacity(ShowcaseFixtures.benchmarkOpsPerBurst)
+
+        for row in 0..<ShowcaseFixtures.benchmarkRowCount {
+            guard let element = elementNode(
+                withElementID: "bench-cell-\(row)",
+                tabID: tabID,
+                session: session
+            ) else {
+                continue
+            }
+            let token = (burstIndex &* 31 &+ row) % 1000
+            let formattedToken = String(format: "%03d", token)
+            ops.append(Self.textUpdateOp(for: element, text: "burst #\(burstIndex)   val \(formattedToken)"))
+            ops.append(.setAttribute(nodeID: element.id, name: "data-burst", value: "\(burstIndex)"))
+        }
+
+        return ops
     }
 
     private func recordBenchmarkSample(_ latencyMs: Double) {
@@ -1413,24 +1629,23 @@ public final class ShowcaseController {
 
     private func syncBenchmarkHUDNodes(
         tabID: FyreTabID,
-        session: FyreTabSession,
-        root: FyreSubtreeNode
+        session: FyreTabSession
     ) async {
         var ops: [RenderOp] = []
         let lastText = benchmarkSamplesMs.last.map { String(format: "%.2f ms", $0) } ?? "-- ms"
         let p50Text = benchmarkP50Ms.map { String(format: "%.2f ms", $0) } ?? "-- ms"
         let p95Text = benchmarkP95Ms.map { String(format: "%.2f ms", $0) } ?? "-- ms"
 
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "bench-hud-last", text: lastText, in: root) {
+        if let op = textUpdateOp(elementID: "bench-hud-last", text: lastText, tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "bench-hud-p50", text: p50Text, in: root) {
+        if let op = textUpdateOp(elementID: "bench-hud-p50", text: p50Text, tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "bench-hud-p95", text: p95Text, in: root) {
+        if let op = textUpdateOp(elementID: "bench-hud-p95", text: p95Text, tabID: tabID, session: session) {
             ops.append(op)
         }
-        if let op = ShowcaseFixtures.textUpdateOp(elementID: "bench-hud-runs", text: "\(benchmarkBurstCount)", in: root) {
+        if let op = textUpdateOp(elementID: "bench-hud-runs", text: "\(benchmarkBurstCount)", tabID: tabID, session: session) {
             ops.append(op)
         }
 
@@ -1491,14 +1706,20 @@ public final class ShowcaseController {
         ) else {
             return nil
         }
-        let loadedRootID = host.currentRoot(for: tabID)?.id
+        let loadedRootID: FyreNodeID?
+        if case let .resetDocument(root) = commit.ops.first {
+            loadedRootID = root.id
+        } else {
+            loadedRootID = nil
+        }
+        elementIndexByTab.removeValue(forKey: tabID)
 
         let applied = await waitUntilApplied(sequence: commit.sequence, in: session, tabID: tabID)
         if applied {
             let endNanos = DispatchTime.now().uptimeNanoseconds
             latestCommitLatencyMs = Double(endNanos &- startNanos) / 1_000_000.0
         }
-        return loadedRootID
+        return loadedRootID ?? session.store.root?.id
     }
 
     private func waitUntilApplied(
@@ -1506,14 +1727,53 @@ public final class ShowcaseController {
         in session: FyreTabSession,
         tabID: FyreTabID
     ) async -> Bool {
-        var yields = 0
+        guard targetSequence > 0 else { return false }
+        let deadline = ContinuousClock.now.advanced(by: Self.commitWaitTimeout)
+
         while session.store.lastSequence < targetSequence {
-            if Task.isCancelled || engine.session(for: tabID) !== session || yields >= Self.maxCommitWaitYields {
+            if Task.isCancelled || engine.session(for: tabID) !== session {
                 return false
             }
-            yields += 1
-            await Task.yield()
+            let remaining = deadline - ContinuousClock.now
+            if remaining <= .zero {
+                return false
+            }
+            await waitForSequenceChange(
+                in: session,
+                targetSequence: targetSequence,
+                timeout: min(remaining, Self.commitWaitSliceTimeout)
+            )
         }
         return true
+    }
+
+    private func waitForSequenceChange(
+        in session: FyreTabSession,
+        targetSequence: UInt64,
+        timeout: Duration
+    ) async {
+        let signal = SignalContinuation()
+        let observed = withObservationTracking {
+            session.store.lastSequence
+        } onChange: {
+            signal.resume()
+        }
+        if observed >= targetSequence {
+            return
+        }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: timeout)
+            signal.resume()
+        }
+        defer { timeoutTask.cancel() }
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                signal.install(continuation)
+            }
+        } onCancel: {
+            signal.resume()
+        }
     }
 }

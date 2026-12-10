@@ -1092,4 +1092,561 @@ struct LocalVMLMockHostTests {
         }
         #expect(wrappedRoot.id == 1)
     }
+
+    @Test("XML Processing Instruction DTD bypass and ATTLIST/ENTITY/ELEMENT/NOTATION declarations are rejected (P0-3)")
+    func xmlProcessingInstructionDTDBypassRejected() throws {
+        let disallowedPayloads = [
+            #"<?pi <!-- ?><!DOCTYPE root [<!ATTLIST VStack evil CDATA "injected">]><VStack/>"#,
+            #"<?pi <![CDATA[ ?><!DOCTYPE root [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><VStack><Text>&xxe;</Text></VStack>"#,
+            #"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE root [<!ATTLIST VStack evil CDATA "x">]><VStack/>"#,
+            #"<?xml version="1.0"?><!DOCTYPE root [<!ELEMENT VStack ANY>]><VStack/>"#,
+            #"<?pi data ?><!DOCTYPE root [<!NOTATION gif SYSTEM "image/gif">]><VStack/>"#,
+            #"<?pi unterminated <VStack/>"#,
+        ]
+
+        for payload in disallowedPayloads {
+            var cursorID: FyreNodeID = 77
+            do {
+                _ = try LocalVMLParser.parse(payload, startingNodeID: &cursorID)
+                Issue.record("Expected DTD/PI bypass payload to be rejected: \(payload)")
+            } catch let error as LocalVMLParseError {
+                if case .xmlParseError = error {
+                    // Expected
+                } else {
+                    Issue.record("Expected .xmlParseError for payload '\(payload)', got \(error)")
+                }
+            }
+            #expect(cursorID == 77)
+        }
+
+        // Valid XML declaration/PI, comments containing `<!DOCTYPE>`, and CDATA containing `<!DOCTYPE>` remain allowed.
+        var validID: FyreNodeID = 1
+        let cleanDoc = try LocalVMLParser.parse(
+            #"<?xml version="1.0" encoding="UTF-8"?><!-- <!DOCTYPE fake> --><VStack><Text><![CDATA[<!DOCTYPE literal>]]></Text></VStack>"#,
+            startingNodeID: &validID
+        )
+        let textEl = try #require(findElement(named: "Text", in: cleanDoc))
+        #expect(textEl.children.first?.textValue == "<!DOCTYPE literal>")
+    }
+
+    @Test("Duplicate intra-subtree node IDs (32-level DAG and self/2-node cycles) are rejected without Mutex deadlock or expansion (P0-4)")
+    func duplicateIntraSubtreeIDsAndDAGRejectedWithoutDeadlock() async throws {
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        _ = host.loadVML("<VStack><Text>Baseline</Text></VStack>", into: tabID)
+        let baselineRoot = try #require(host.currentRoot(for: tabID))
+        let baselineVStack = try #require(findElement(named: "VStack", in: baselineRoot))
+
+        // 1. Build a 32-level DAG (2 duplicate-ID children per level -> naive materialization would expand to ~8.5B nodes).
+        var dagNode = FyreSubtreeNode(id: 5032, kind: .text, textValue: "Leaf")
+        for level in stride(from: 31, through: 0, by: -1) {
+            dagNode = FyreSubtreeNode(
+                id: FyreNodeID(5000 + level),
+                kind: level == 0 ? .document : .element,
+                tagName: level == 0 ? "" : "VStack",
+                children: [dagNode, dagNode]
+            )
+        }
+
+        host.emitOps(tabID: tabID, ops: [.resetDocument(root: dagNode)])
+        // Baseline tree must remain intact and materialize/resync instantly.
+        let afterDAGReset = try #require(host.currentRoot(for: tabID))
+        #expect(afterDAGReset.id == baselineRoot.id)
+        await host.requestResync(tabID: tabID)
+        #expect(delegate.commits.last != nil)
+
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: baselineVStack.id, previousSiblingID: nil, node: dagNode)
+        ])
+        let afterDAGInsert = try #require(host.currentRoot(for: tabID))
+        #expect(afterDAGInsert == baselineRoot)
+
+        // 2. Self-child cycle (Node 10 -> Node 10) and 2-node cycle (900 -> 901 -> 900).
+        let selfCycle = FyreSubtreeNode(
+            id: 10,
+            kind: .element,
+            tagName: "VStack",
+            children: [FyreSubtreeNode(id: 10, kind: .element, tagName: "Text")]
+        )
+        let twoNodeCycle = FyreSubtreeNode(
+            id: 900,
+            kind: .element,
+            tagName: "VStack",
+            children: [
+                FyreSubtreeNode(
+                    id: 901,
+                    kind: .element,
+                    tagName: "HStack",
+                    children: [FyreSubtreeNode(id: 900, kind: .element, tagName: "Text")]
+                )
+            ]
+        )
+
+        host.emitOps(tabID: tabID, ops: [.resetDocument(root: selfCycle)])
+        host.emitOps(tabID: tabID, ops: [.insertSubtree(parentID: baselineVStack.id, previousSiblingID: nil, node: selfCycle)])
+        host.emitOps(tabID: tabID, ops: [.insertSubtree(parentID: baselineVStack.id, previousSiblingID: nil, node: twoNodeCycle)])
+
+        // Follow-up conflicting insert targeting node 10 / 900 must complete without Mutex deadlock.
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: baselineVStack.id, previousSiblingID: nil, node: FyreSubtreeNode(id: 10, kind: .element, tagName: "Clean"))
+        ])
+        let finalRoot = try #require(host.currentRoot(for: tabID))
+        #expect(findElement(named: "Clean", in: finalRoot)?.id == 10)
+        #expect(findElement(named: "Text", in: finalRoot)?.children.first?.textValue == "Baseline")
+    }
+
+    @Test("Re-entrant capability getter, capability deinit, and route deinit do not deadlock LocalVMLMockHost Mutex (P0-5)")
+    func reentrantCapabilityAndRouteDeinitNeverDeadlock() async throws {
+        final class AtomicCounterBox: Sendable {
+            private let storage = Mutex<Int>(0)
+            var value: Int { storage.withLock { $0 } }
+            func increment() { storage.withLock { $0 += 1 } }
+        }
+
+        final class ReentrantLocalCapability: FyreCapabilityProvider, Sendable {
+            private let id: String
+            private let host: LocalVMLMockHost
+            private let getterCount: AtomicCounterBox
+            private let deinitCount: AtomicCounterBox
+
+            init(id: String, host: LocalVMLMockHost, getterCount: AtomicCounterBox, deinitCount: AtomicCounterBox) {
+                self.id = id
+                self.host = host
+                self.getterCount = getterCount
+                self.deinitCount = deinitCount
+            }
+
+            var capabilityID: String {
+                _ = host.isStarted
+                host.emitConsole(level: .debug, message: "local-getter-\(id)")
+                getterCount.increment()
+                return id
+            }
+
+            deinit {
+                _ = host.isShutdown
+                host.emitConsole(level: .debug, message: "local-deinit-\(id)")
+                deinitCount.increment()
+            }
+        }
+
+        final class ReentrantRouteToken: Sendable {
+            private let host: LocalVMLMockHost
+            private let deinitCount: AtomicCounterBox
+
+            init(host: LocalVMLMockHost, deinitCount: AtomicCounterBox) {
+                self.host = host
+                self.deinitCount = deinitCount
+            }
+
+            deinit {
+                _ = host.isStarted
+                deinitCount.increment()
+            }
+        }
+
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        try await host.start()
+
+        let getterCount = AtomicCounterBox()
+        let capDeinitCount = AtomicCounterBox()
+        let routeDeinitCount = AtomicCounterBox()
+
+        do {
+            let cap1 = ReentrantLocalCapability(id: "cap", host: host, getterCount: getterCount, deinitCount: capDeinitCount)
+            await host.registerCapability(cap1)
+            let cap2 = ReentrantLocalCapability(id: "cap", host: host, getterCount: getterCount, deinitCount: capDeinitCount)
+            await host.registerCapability(cap2)
+        }
+        #expect(capDeinitCount.value == 1)
+
+        await host.unregisterCapability(id: "cap")
+        #expect(capDeinitCount.value == 2)
+
+        do {
+            let token = ReentrantRouteToken(host: host, deinitCount: routeDeinitCount)
+            host.registerDynamicRoute("/reentrant-route") { _ in
+                _ = token
+                return "<VStack><Text>Dynamic</Text></VStack>"
+            }
+        }
+        // Replacing dynamic route with static route must destroy closure token outside lock.
+        host.registerRoute("/reentrant-route", vml: "<VStack><Text>Static</Text></VStack>")
+        #expect(routeDeinitCount.value == 1)
+
+        do {
+            let cap3 = ReentrantLocalCapability(id: "cap-shutdown", host: host, getterCount: getterCount, deinitCount: capDeinitCount)
+            await host.registerCapability(cap3)
+        }
+        await host.shutdown()
+        #expect(getterCount.value == 3)
+        #expect(capDeinitCount.value == 3)
+    }
+
+    @Test("navigate historyGeneration guard prevents stale slow routes (success or failure) from clobbering newer navigation (P1-17)")
+    func navigateHistoryGenerationGuardPreventsStaleOverwrite() async throws {
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+
+        let homeURL = try #require(URL(string: "https://fyre.local/home"))
+        let fastURL = try #require(URL(string: "https://fyre.local/fast"))
+        let slowOKURL = try #require(URL(string: "https://fyre.local/slow-ok"))
+        let slowBadURL = try #require(URL(string: "https://fyre.local/slow-bad"))
+
+        host.registerRoute("/home", vml: #"<VStack navigationTitle="Home"><Text>Home</Text></VStack>"#)
+        host.registerRoute("/fast", vml: #"<VStack navigationTitle="Fast"><Text>Fast</Text></VStack>"#)
+
+        // 1. Slow valid route superseded by fast navigation must NOT overwrite /fast.
+        let (enteredOKStream, enteredOKCont) = AsyncStream<Void>.makeStream()
+        let releaseOK = DispatchSemaphore(value: 0)
+        host.registerDynamicRoute("/slow-ok") { _ in
+            enteredOKCont.yield()
+            releaseOK.wait()
+            return #"<VStack navigationTitle="Slow"><Text>Stale Slow</Text></VStack>"#
+        }
+
+        let tabID = try await host.createTab(initialURL: homeURL, geometry: GeometrySnapshot())
+        let slowOKTask = Task.detached {
+            await host.navigate(tabID: tabID, url: slowOKURL)
+        }
+        var okIter = enteredOKStream.makeAsyncIterator()
+        _ = await okIter.next()
+        enteredOKCont.finish()
+
+        await host.navigate(tabID: tabID, url: fastURL)
+        #expect(host.currentURL(for: tabID) == fastURL)
+
+        releaseOK.signal()
+        await slowOKTask.value
+
+        #expect(host.currentURL(for: tabID) == fastURL)
+        #expect(delegate.navigations.last?.url == fastURL)
+        let rootAfterOK = try #require(host.currentRoot(for: tabID))
+        #expect(findElement(named: "Text", in: rootAfterOK)?.children.first?.textValue == "Fast")
+
+        // 2. Slow malformed route superseded by /home must NOT emit stale navigation failure or console error.
+        let failuresBefore = delegate.failures.count
+        let consoleBefore = delegate.consoleEntries.count
+        let (enteredBadStream, enteredBadCont) = AsyncStream<Void>.makeStream()
+        let releaseBad = DispatchSemaphore(value: 0)
+        host.registerDynamicRoute("/slow-bad") { _ in
+            enteredBadCont.yield()
+            releaseBad.wait()
+            return "<VStack><Broken"
+        }
+
+        let slowBadTask = Task.detached {
+            await host.navigate(tabID: tabID, url: slowBadURL)
+        }
+        var badIter = enteredBadStream.makeAsyncIterator()
+        _ = await badIter.next()
+        enteredBadCont.finish()
+
+        await host.navigate(tabID: tabID, url: homeURL)
+        releaseBad.signal()
+        await slowBadTask.value
+
+        #expect(host.currentURL(for: tabID) == homeURL)
+        #expect(delegate.failures.count == failuresBefore)
+        #expect(delegate.consoleEntries.count == consoleBefore)
+    }
+
+    @Test("MutableTree preserves insertion anchor when previousSiblingID is evicted as a conflict (P1-18)")
+    func mutableTreePreservesEvictedAnchorOrder() async throws {
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        _ = host.loadVML(
+            #"<VStack><Text id="a">A</Text><Text id="b">B</Text><Text id="c">C</Text></VStack>"#,
+            into: tabID
+        )
+        let initialRoot = try #require(host.currentRoot(for: tabID))
+        let vstack = try #require(findElement(named: "VStack", in: initialRoot))
+        #expect(vstack.children.count == 3)
+        let idA = vstack.children[0].id
+        let idB = vstack.children[1].id
+        let idC = vstack.children[2].id
+
+        // Replace middle node B using previousSiblingID == idB (which itself is evicted).
+        // Anchor must fall back to surviving predecessor A -> [idA, idB, idC].
+        let replacedB = FyreSubtreeNode(id: idB, kind: .element, tagName: "Text", attributes: ["id": "b-replaced"])
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: vstack.id, previousSiblingID: idB, node: replacedB)
+        ])
+
+        await host.requestResync(tabID: tabID)
+        guard case let .resetDocument(resyncedMid) = delegate.commits.last?.ops.first else {
+            Issue.record("Expected resetDocument on resync")
+            return
+        }
+        let vstackMid = try #require(findElement(named: "VStack", in: resyncedMid))
+        #expect(vstackMid.children.map(\.id) == [idA, idB, idC])
+        #expect(vstackMid.children[1].attributes["id"] == "b-replaced")
+
+        // Replace first node A using previousSiblingID == idA (no earlier surviving predecessor -> prepend at index 0).
+        let replacedA = FyreSubtreeNode(id: idA, kind: .element, tagName: "Text", attributes: ["id": "a-replaced"])
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: vstack.id, previousSiblingID: idA, node: replacedA)
+        ])
+        let rootAfterFirst = try #require(host.currentRoot(for: tabID))
+        let vstackFirst = try #require(findElement(named: "VStack", in: rootAfterFirst))
+        #expect(vstackFirst.children.map(\.id) == [idA, idB, idC])
+        #expect(vstackFirst.children[0].attributes["id"] == "a-replaced")
+    }
+
+    @Test("closeTab purges pendingDeliveries for closed tab; dispatchInput/respondToDialog stop mid-loop after close/shutdown; emitDialog/registerCapability guarded (P1-19, P1-20)")
+    func closeTabQueuePurgeMidLoopStopAndShutdownGuards() async throws {
+        // 1. closeTab purges queued pendingDeliveries for tabA while delivering tabB.
+        final class LocalQueuePurgeDelegate: FyreHostDelegate, Sendable {
+            private struct State: Sendable {
+                var delivered: [(FyreTabID, UInt64)] = []
+                var triggered: Bool = false
+            }
+            let host: LocalVMLMockHost
+            let tabA: FyreTabID
+            let tabB: FyreTabID
+            private let state = Mutex(State())
+
+            init(host: LocalVMLMockHost, tabA: FyreTabID, tabB: FyreTabID) {
+                self.host = host
+                self.tabA = tabA
+                self.tabB = tabB
+            }
+
+            var delivered: [(FyreTabID, UInt64)] { state.withLock { $0.delivered } }
+
+            func hostDidEmitCommit(_ commit: RenderCommit) {
+                let shouldTrigger = state.withLock { s -> Bool in
+                    s.delivered.append((commit.tabID, commit.sequence))
+                    if !s.triggered && commit.tabID == tabA && commit.sequence == 1 {
+                        s.triggered = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldTrigger {
+                    host.emitOps(tabID: tabA, ops: [.setFocus(nodeID: 2)])
+                    host.emitOps(tabID: tabB, ops: [.setFocus(nodeID: 3)])
+                    let closed = DispatchSemaphore(value: 0)
+                    let hostRef = host
+                    let tabToClose = tabA
+                    Task.detached {
+                        await hostRef.closeTab(tabToClose)
+                        closed.signal()
+                    }
+                    closed.wait()
+                }
+            }
+
+            func hostDidEmitNavigation(_ event: FyreNavigationEvent) {}
+            func hostDidRequestDialog(_ request: FyreDialogRequest) {}
+            func hostDidEmitConsole(level: FyreConsoleLevel, message: String) {}
+            func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String) {}
+        }
+
+        let purgeHost = LocalVMLMockHost()
+        let tabA = try await purgeHost.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let tabB = try await purgeHost.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let purgeDelegate = LocalQueuePurgeDelegate(host: purgeHost, tabA: tabA, tabB: tabB)
+        purgeHost.delegate = purgeDelegate
+
+        purgeHost.emitOps(tabID: tabA, ops: [.setFocus(nodeID: 1)])
+        let delivered = purgeDelegate.delivered
+        #expect(delivered.count == 2)
+        #expect(delivered[0].0 == tabA && delivered[0].1 == 1)
+        #expect(delivered[1].0 == tabB && delivered[1].1 == 1)
+
+        // 2. Mid-loop closeTab stops remaining onInput handlers; mid-loop shutdown stops remaining onDialogResponse handlers.
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        let secondInputCalled = Mutex(false)
+        host.onInput { localHost, tab, _ in
+            let closed = DispatchSemaphore(value: 0)
+            Task.detached {
+                await localHost.closeTab(tab)
+                closed.signal()
+            }
+            closed.wait()
+        }
+        host.onInput { _, _, _ in
+            secondInputCalled.withLock { $0 = true }
+        }
+        await host.dispatchInput(tabID: tabID, event: .activate(nodeID: 1))
+        #expect(secondInputCalled.withLock { $0 } == false)
+
+        // emitDialog on closed tab is ignored.
+        host.emitDialog(FyreDialogRequest(id: 90, tabID: tabID, kind: .alert(message: "Closed tab")))
+        #expect(delegate.dialogs.isEmpty)
+
+        let secondDialogCalled = Mutex(false)
+        host.onDialogResponse { localHost, _, _ in
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                await localHost.shutdown()
+                done.signal()
+            }
+            done.wait()
+        }
+        host.onDialogResponse { _, _, _ in
+            secondDialogCalled.withLock { $0 = true }
+        }
+        await host.respondToDialog(requestID: 91, response: .accepted(text: nil))
+        #expect(secondDialogCalled.withLock { $0 } == false)
+        #expect(host.isShutdown == true)
+
+        // Post-shutdown emitDialog & registerCapability are ignored cleanly.
+        struct IgnoredCap: FyreCapabilityProvider { let capabilityID = "ignored" }
+        await host.registerCapability(IgnoredCap())
+        host.emitDialog(FyreDialogRequest(id: 92, tabID: tabID, kind: .alert(message: "Shutdown")))
+        #expect(delegate.dialogs.isEmpty)
+    }
+
+    @Test("DisclosureGroup inference, unified boolAttribute rules, MutableTree attribute sync, modal hint replace preservation, and reload filtering (P1-21)")
+    func disclosureGroupBoolSemanticsMutableTreeSyncAndModalHintFixes() async throws {
+        var nextID: FyreNodeID = 1
+        let parsed = try LocalVMLParser.parse(
+            """
+            <VStack>
+              <DisclosureGroup id="dg-open" isExpanded="true"><Text>Open</Text></DisclosureGroup>
+              <DisclosureGroup id="dg-closed" isExpanded="false"><Text>Closed</Text></DisclosureGroup>
+              <Toggle id="tog-upper" isOn="FALSE" />
+              <Button id="btn-empty-disabled" disabled="">Disabled</Button>
+            </VStack>
+            """,
+            startingNodeID: &nextID
+        )
+        let vstack = try #require(parsed.children.first)
+        let dgOpen = vstack.children[0]
+        let dgClosed = vstack.children[1]
+        let togUpper = vstack.children[2]
+        let btnEmptyDisabled = vstack.children[3]
+
+        #expect(dgOpen.controlState == .checked(true))
+        #expect(dgOpen.interactionStates.contains(.checked))
+        #expect(dgClosed.controlState == .checked(false))
+        #expect(!dgClosed.interactionStates.contains(.checked))
+        // Strict case-sensitive HTML boolean semantics: only exact "false" is false.
+        #expect(togUpper.controlState == .checked(true))
+        #expect(togUpper.interactionStates.contains(.checked))
+        // Empty disabled="" evaluates to true.
+        #expect(btnEmptyDisabled.interactionStates.contains(.disabled))
+
+        // MutableTree attribute mutations keep controlState & interactionStates synchronized across requestResync.
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        _ = host.loadVML(
+            """
+            <VStack>
+              <DisclosureGroup id="dg" isExpanded="false" />
+              <Toggle id="tog" isOn="true" />
+              <Button id="btn" disabled="">Btn</Button>
+            </VStack>
+            """,
+            into: tabID
+        )
+        let initialRoot = try #require(host.currentRoot(for: tabID))
+        let dg = try #require(findElement(named: "DisclosureGroup", in: initialRoot))
+        let tog = try #require(findElement(named: "Toggle", in: initialRoot))
+        let btn = try #require(findElement(named: "Button", in: initialRoot))
+
+        host.emitOps(tabID: tabID, ops: [
+            .setAttribute(nodeID: dg.id, name: "isExpanded", value: "true"),
+            .setAttribute(nodeID: tog.id, name: "isOn", value: "false"),
+            .setAttribute(nodeID: btn.id, name: "disabled", value: "false"),
+        ])
+        await host.requestResync(tabID: tabID)
+        guard case let .resetDocument(resynced) = delegate.commits.last?.ops.first else {
+            Issue.record("Expected resetDocument on resync")
+            return
+        }
+        let syncedDG = try #require(findElement(named: "DisclosureGroup", in: resynced))
+        let syncedTog = try #require(findElement(named: "Toggle", in: resynced))
+        let syncedBtn = try #require(findElement(named: "Button", in: resynced))
+        #expect(syncedDG.controlState == .checked(true))
+        #expect(syncedDG.interactionStates.contains(.checked))
+        #expect(syncedTog.controlState == .checked(false))
+        #expect(!syncedTog.interactionStates.contains(.checked))
+        #expect(!syncedBtn.interactionStates.contains(.disabled))
+
+        // Modal hint preserved across .replace on history traversal, and .popToRoot filtered on reload.
+        let urlRoot = try #require(URL(string: "https://fyre.local/root"))
+        let urlSheet = try #require(URL(string: "https://fyre.local/sheet"))
+        let urlSheet2 = try #require(URL(string: "https://fyre.local/sheet2"))
+
+        _ = host.loadVML("<VStack><Text>Root</Text></VStack>", into: tabID, url: urlRoot, presentationHint: .popToRoot)
+        await host.reload(tabID: tabID)
+        #expect(delegate.navigations.last?.presentationHint == nil)
+
+        _ = host.loadVML("<VStack><Text>Sheet 1</Text></VStack>", into: tabID, url: urlSheet, presentationHint: .sheet)
+        _ = host.loadVML("<VStack><Text>Sheet 2</Text></VStack>", into: tabID, url: urlSheet2, presentationHint: .replace)
+        await host.goBack(tabID: tabID)
+        await host.goForward(tabID: tabID)
+        #expect(delegate.navigations.last?.url == urlSheet2)
+        #expect(delegate.navigations.last?.presentationHint == .sheet)
+    }
+
+    @Test("Numeric newline entities (&#10;, &#x0A;), UInt64.max startingNodeID wraparound, and mixed-batch advanceNextNodeID (P3-9)")
+    func newlineEntityPreservationAndNodeIDWraparound() async throws {
+        // 1. Intentional newline character references inside <Text> are preserved while structural indentation is stripped.
+        var nextID: FyreNodeID = 1
+        let entityDoc = try LocalVMLParser.parse(
+            """
+            <VStack>
+              <Text id="lf">&#10;</Text>
+              <Text id="hex">&#x0A;</Text>
+            </VStack>
+            """,
+            startingNodeID: &nextID
+        )
+        let vstack = try #require(entityDoc.children.first)
+        #expect(vstack.children.count == 2)
+        #expect(vstack.children[0].children.first?.textValue == "\n")
+        #expect(vstack.children[1].children.first?.textValue == "\n")
+
+        // 2. startingNodeID at UInt64.max wraps cleanly to 1 without ever allocating 0.
+        var maxCursor: FyreNodeID = UInt64.max
+        let wrappedDoc = try LocalVMLParser.parse("<VStack><Text>Hi</Text></VStack>", startingNodeID: &maxCursor)
+        var stack = [wrappedDoc]
+        var seenIDs: [FyreNodeID] = []
+        while let current = stack.popLast() {
+            #expect(current.id != 0)
+            seenIDs.append(current.id)
+            stack.append(contentsOf: current.children)
+        }
+        #expect(Set(seenIDs).count == seenIDs.count)
+        #expect(wrappedDoc.id == UInt64.max)
+        #expect(maxCursor >= 1 && maxCursor != 0)
+
+        // 3. Batch containing both UInt64.max and finite ID 500 advances nextNodeID past 500.
+        let host = LocalVMLMockHost()
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        _ = host.loadVML("<VStack><Text>Init</Text></VStack>", into: tabID)
+        let initRoot = try #require(host.currentRoot(for: tabID))
+        let initVStack = try #require(findElement(named: "VStack", in: initRoot))
+
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: initVStack.id, previousSiblingID: nil, node: FyreSubtreeNode(id: UInt64.max, kind: .element, tagName: "Max")),
+            .insertSubtree(parentID: initVStack.id, previousSiblingID: nil, node: FyreSubtreeNode(id: 500, kind: .element, tagName: "Finite")),
+        ])
+        let nextCommit = try #require(host.loadVML("<VStack><Text>AfterMixed</Text></VStack>", into: tabID))
+        guard case let .resetDocument(afterMixedRoot) = nextCommit.ops.first else {
+            Issue.record("Expected resetDocument")
+            return
+        }
+        #expect(afterMixedRoot.id > 500)
+    }
 }

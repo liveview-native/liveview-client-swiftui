@@ -12,7 +12,17 @@ extension ToolbarItemHiddenModifier: RuntimeViewModifier {
     public static var baseName: String { "toolbarItemHidden" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: Swift.Bool = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(
+            allowedLabels: [],
+            maxUnlabeled: 1,
+            modifier: "ToolbarItemHiddenModifier"
+        )
+        let value0: Swift.Bool = try syntax.parseDefaultUnlabeledArgument(
+            at: 0,
+            name: "hidden",
+            default: true,
+            modifier: "ToolbarItemHiddenModifier"
+        )
         self = .toolbarItemHidden(value0)
     }
 

@@ -13,48 +13,35 @@ extension AccessibilityScrollStatusModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityScrollStatus" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityScrollStatusModifier", argument: "status")
-            }
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityScrollStatusModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityScrollStatusModifier", argument: "status")
+        }
+        let isEnabled: Swift.Bool = try syntax.parseDefaultArgument(
+            named: "isEnabled",
+            default: true,
+            modifier: "AccessibilityScrollStatusModifier"
+        )
+
+        let expr = arg0.expression
+        if let value0 = SwiftUICore.Text(syntax: expr) {
             self = .accessibilityScrollStatusWithSwiftUICoreTextSwiftBool(value0, isEnabled: isEnabled)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.LocalizedStringKey(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityScrollStatusModifier", argument: "statusKey")
-            }
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        if let value0 = SwiftUICore.LocalizedStringKey(syntax: expr) {
             self = .accessibilityScrollStatusWithSwiftUICoreLocalizedStringKeySwiftBool(value0, isEnabled: isEnabled)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityScrollStatusModifier", argument: "status")
-            }
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        if let value0 = String(syntax: expr) {
             self = .accessibilityScrollStatusWithStringSwiftBool(value0, isEnabled: isEnabled)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Foundation.LocalizedStringResource(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityScrollStatusModifier", argument: "status")
-            }
-            let isEnabled: Swift.Bool = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        if let value0 = Foundation.LocalizedStringResource(syntax: expr) {
             self = .accessibilityScrollStatusWithFoundationLocalizedStringResourceSwiftBool(value0, isEnabled: isEnabled)
             return
-        } catch {
-            errors.append(error)
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityScrollStatusModifier", errors: errors)
+
+        throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityScrollStatusModifier", argument: "status", reason: "expected Text, LocalizedStringKey, String, or LocalizedStringResource")
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

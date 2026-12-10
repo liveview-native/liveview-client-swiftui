@@ -4,16 +4,18 @@ import SwiftUI
 @available(iOS 17.0, watchOS 10.0, visionOS 1.0, *)
 extension ListSectionSpacing: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        // Handle function calls like .custom(10)
+        // Handle function calls like .custom(10) or ListSectionSpacing.custom(10)
         if case .call(let call) = syntax,
-           case .member(_, "custom") = call.callee,
-           let spacing = call.arguments.first.flatMap({ CGFloat(syntax: $0.expression) }) {
+           call.callee.memberName(allowingBase: "ListSectionSpacing") == "custom",
+           call.arguments.count == 1,
+           let firstArg = call.unlabeledArgument(at: 0),
+           let spacing = CGFloat(nonNegativeFiniteSyntax: firstArg.expression) {
             self = .custom(spacing)
             return
         }
 
         // Handle static properties like .default, .compact
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ListSectionSpacing") else {
             return nil
         }
 

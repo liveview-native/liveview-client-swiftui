@@ -12,6 +12,7 @@ extension DisabledModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DisabledModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "DisabledModifier", argument: "disabled")
             }

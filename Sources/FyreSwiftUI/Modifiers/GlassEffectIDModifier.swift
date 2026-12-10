@@ -31,20 +31,23 @@ extension GlassEffectIDModifier: RuntimeViewModifier {
         var errors: [Error] = []
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: ["in"], maxUnlabeled: 1, modifier: "GlassEffectIDModifier")
+
                 // Parse id - can be nil, string, int, etc.
                 let id: AnyHashableSendable?
-                if let firstArg = syntax.arguments.first {
+                if let firstArg = syntax.unlabeledArgument(at: 0) {
                     if firstArg.expression.isNil {
                         id = nil
                     } else if let parsedId = AnyHashableSendable(syntax: firstArg.expression) {
                         id = parsedId
+                    } else if let identifierName = firstArg.expression.identifierName {
+                        id = AnyHashableSendable(identifierName)
                     } else {
-                        // Try parsing as identifier reference
-                        if let identifierName = firstArg.expression.identifierName {
-                            id = AnyHashableSendable(identifierName)
-                        } else {
-                            throw ModifierParseError.missingRequiredArgument(modifier: "GlassEffectIDModifier", argument: "id")
-                        }
+                        throw ModifierParseError.invalidArgumentValue(
+                            modifier: "GlassEffectIDModifier",
+                            argument: "id",
+                            reason: "expected string, number, identifier, or nil"
+                        )
                     }
                 } else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "GlassEffectIDModifier", argument: "id")

@@ -44,165 +44,114 @@ public enum AccessibilityModifier: @unchecked Sendable {
 extension AccessibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibility" }
 
+    private static func parseUnitPoint(_ expr: ModifierExpr) -> SwiftUICore.UnitPoint? {
+        guard let point = SwiftUICore.UnitPoint(syntax: expr),
+              point.x.isFinite, point.y.isFinite else {
+            return nil
+        }
+        return point
+    }
+
+    private static func parseCGPoint(_ expr: ModifierExpr) -> CoreFoundation.CGPoint? {
+        let isExplicitOrImplicitCGPoint: Bool
+        if let call = expr.callValue {
+            isExplicitOrImplicitCGPoint = call.isInitializerCall(for: "CGPoint", allowImplicitInit: true)
+        } else {
+            isExplicitOrImplicitCGPoint = expr.memberName(allowingBase: "CGPoint") != nil
+        }
+        guard isExplicitOrImplicitCGPoint,
+              let point = CoreFoundation.CGPoint(syntax: expr),
+              point.x.isFinite, point.y.isFinite else {
+            return nil
+        }
+        return point
+    }
+
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let value = syntax.argument(named: "value").flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "value")
-                }
-                self = .accessibilityWithSwiftUICoreText(value: value)
-                return
-            } catch {
-                errors.append(error)
-            }
+        guard syntax.arguments.count == 1,
+              let onlyArg = syntax.arguments.first,
+              let label = onlyArg.label else {
+            throw ModifierParseError.unexpectedArgumentCount(
+                modifier: "AccessibilityModifier",
+                expected: [1],
+                found: syntax.arguments.count
+            )
         }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let hidden = syntax.argument(named: "hidden").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "hidden")
-                }
-                self = .accessibilityWithSwiftBool(hidden: hidden)
-                return
-            } catch {
-                errors.append(error)
+
+        let expr = onlyArg.expression
+        switch label {
+        case "value":
+            guard let value = SwiftUICore.Text(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "value", reason: "expected Text")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let label = syntax.argument(named: "label").flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "label")
-                }
-                self = .accessibilityWithSwiftUICoreText1(label: label)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftUICoreText(value: value)
+        case "hidden":
+            guard let hidden = Swift.Bool(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "hidden", reason: "expected Bool")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let hint = syntax.argument(named: "hint").flatMap({ SwiftUICore.Text(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "hint")
-                }
-                self = .accessibilityWithSwiftUICoreText2(hint: hint)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftBool(hidden: hidden)
+        case "label":
+            guard let labelValue = SwiftUICore.Text(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "label", reason: "expected Text")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let inputLabels = syntax.argument(named: "inputLabels").flatMap({ [SwiftUICore.Text](syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "inputLabels")
-                }
-                self = .accessibilityWithArraySwiftUICoreText(inputLabels: inputLabels)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftUICoreText1(label: labelValue)
+        case "hint":
+            guard let hint = SwiftUICore.Text(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "hint", reason: "expected Text")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let identifier = syntax.argument(named: "identifier").flatMap({ Swift.String(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "identifier")
-                }
-                self = .accessibilityWithSwiftString(identifier: identifier)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftUICoreText2(hint: hint)
+        case "inputLabels":
+            guard let inputLabels = [SwiftUICore.Text](syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "inputLabels", reason: "expected [Text]")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let selectionIdentifier = syntax.argument(named: "selectionIdentifier").flatMap({ Swift.AnyHashable(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "selectionIdentifier")
-                }
-                self = .accessibilityWithSwiftAnyHashable(selectionIdentifier: selectionIdentifier)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithArraySwiftUICoreText(inputLabels: inputLabels)
+        case "identifier":
+            guard let identifier = Swift.String(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "identifier", reason: "expected String")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let sortPriority = syntax.argument(named: "sortPriority").flatMap({ Swift.Double(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "sortPriority")
-                }
-                self = .accessibilityWithSwiftDouble(sortPriority: sortPriority)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftString(identifier: identifier)
+        case "selectionIdentifier":
+            guard let selectionIdentifier = Swift.AnyHashable(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "selectionIdentifier", reason: "expected AnyHashable")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let activationPoint = syntax.argument(named: "activationPoint").flatMap({ CoreFoundation.CGPoint(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "activationPoint")
-                }
-                self = .accessibilityWithCoreFoundationCGPoint(activationPoint: activationPoint)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftAnyHashable(selectionIdentifier: selectionIdentifier)
+        case "sortPriority":
+            guard let sortPriority = Swift.Double(finiteSyntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "sortPriority", reason: "sortPriority must be a finite number")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let activationPoint = syntax.argument(named: "activationPoint").flatMap({ SwiftUICore.UnitPoint(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "activationPoint")
+            self = .accessibilityWithSwiftDouble(sortPriority: sortPriority)
+        case "activationPoint":
+            if let call = expr.callValue, call.isInitializerCall(for: "UnitPoint", allowImplicitInit: false) {
+                guard let unitPoint = Self.parseUnitPoint(expr) else {
+                    throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "activationPoint", reason: "UnitPoint coordinates must be finite")
                 }
-                self = .accessibilityWithSwiftUICoreUnitPoint(activationPoint: activationPoint)
-                return
-            } catch {
-                errors.append(error)
+                self = .accessibilityWithSwiftUICoreUnitPoint(activationPoint: unitPoint)
+            } else if expr.callValue == nil, let unitPoint = Self.parseUnitPoint(expr) {
+                self = .accessibilityWithSwiftUICoreUnitPoint(activationPoint: unitPoint)
+            } else if let point = Self.parseCGPoint(expr) {
+                self = .accessibilityWithCoreFoundationCGPoint(activationPoint: point)
+            } else if let unitPoint = Self.parseUnitPoint(expr) {
+                self = .accessibilityWithSwiftUICoreUnitPoint(activationPoint: unitPoint)
+            } else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "activationPoint", reason: "expected a finite CGPoint or UnitPoint")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let addTraits = syntax.argument(named: "addTraits").flatMap({ SwiftUICore.AccessibilityTraits(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "traits")
-                }
-                self = .accessibilityWithSwiftUICoreAccessibilityTraits(addTraits: addTraits)
-                return
-            } catch {
-                errors.append(error)
+        case "addTraits":
+            guard let addTraits = SwiftUICore.AccessibilityTraits(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "addTraits", reason: "expected AccessibilityTraits")
             }
-        }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-            do {
-                guard let removeTraits = syntax.argument(named: "removeTraits").flatMap({ SwiftUICore.AccessibilityTraits(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityModifier", argument: "traits")
-                }
-                self = .accessibilityWithSwiftUICoreAccessibilityTraits1(removeTraits: removeTraits)
-                return
-            } catch {
-                errors.append(error)
+            self = .accessibilityWithSwiftUICoreAccessibilityTraits(addTraits: addTraits)
+        case "removeTraits":
+            guard let removeTraits = SwiftUICore.AccessibilityTraits(syntax: expr) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "removeTraits", reason: "expected AccessibilityTraits")
             }
+            self = .accessibilityWithSwiftUICoreAccessibilityTraits1(removeTraits: removeTraits)
+        default:
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "AccessibilityModifier",
+                argument: label,
+                reason: "unknown argument label '\(label)'"
+            )
         }
-        #endif
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityModifier", errors: errors)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
@@ -294,7 +243,7 @@ extension AccessibilityModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .accessibilityWithSwiftDouble(sortPriority: let sortPriorityAny):
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-                if let sortPriority = sortPriorityAny as? Swift.Double {
+                if let sortPriority = sortPriorityAny as? Swift.Double, sortPriority.isFinite {
         _content.accessibility(sortPriority: sortPriority)
     } else {
         _content
@@ -306,7 +255,8 @@ extension AccessibilityModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .accessibilityWithCoreFoundationCGPoint(activationPoint: let activationPointAny):
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-                if let activationPoint = activationPointAny as? CoreFoundation.CGPoint {
+                if let activationPoint = activationPointAny as? CoreFoundation.CGPoint,
+                   activationPoint.x.isFinite, activationPoint.y.isFinite {
         _content.accessibility(activationPoint: activationPoint)
     } else {
         _content
@@ -318,7 +268,8 @@ extension AccessibilityModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .accessibilityWithSwiftUICoreUnitPoint(activationPoint: let activationPointAny):
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-                if let activationPoint = activationPointAny as? SwiftUICore.UnitPoint {
+                if let activationPoint = activationPointAny as? SwiftUICore.UnitPoint,
+                   activationPoint.x.isFinite, activationPoint.y.isFinite {
         _content.accessibility(activationPoint: activationPoint)
     } else {
         _content

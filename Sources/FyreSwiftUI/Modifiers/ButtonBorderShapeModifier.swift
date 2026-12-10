@@ -16,7 +16,8 @@ extension ButtonBorderShapeModifier: RuntimeViewModifier {
     public static var baseName: String { "buttonBorderShape" }
 
     public init(syntax: ModifierCall) throws {
-        guard let shape = syntax.arguments.first.flatMap({ ButtonBorderShape(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ButtonBorderShapeModifier")
+        guard let shape = syntax.unlabeledArgument(at: 0).flatMap({ ButtonBorderShape(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ButtonBorderShapeModifier", argument: "shape")
         }
         self = .buttonBorderShape(shape)

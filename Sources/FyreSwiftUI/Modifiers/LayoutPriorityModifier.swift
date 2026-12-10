@@ -10,23 +10,28 @@ extension LayoutPriorityModifier: RuntimeViewModifier {
     public static var baseName: String { "layoutPriority" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Double(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "LayoutPriorityModifier", argument: "value")
-            }
-            self = .layoutPriority(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "LayoutPriorityModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "LayoutPriorityModifier", argument: "value")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "LayoutPriorityModifier", errors: errors)
+        guard let value0 = Swift.Double(finiteSyntax: arg0.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "LayoutPriorityModifier",
+                argument: "value",
+                reason: "value must be a finite number"
+            )
+        }
+        self = .layoutPriority(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .layoutPriority(let value0):
-            _content.layoutPriority(value0)
+            if value0.isFinite {
+                _content.layoutPriority(value0)
+            } else {
+                _content
+            }
         }
     }
 }

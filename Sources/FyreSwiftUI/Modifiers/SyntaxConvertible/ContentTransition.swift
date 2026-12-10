@@ -2,7 +2,7 @@ import SwiftUI
 
 extension ContentTransition: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "ContentTransition") else {
             return nil
         }
 

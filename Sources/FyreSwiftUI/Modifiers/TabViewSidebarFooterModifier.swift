@@ -10,11 +10,23 @@ extension TabViewSidebarFooterModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if !os(watchOS)
+        try syntax.validateArguments(
+            allowedLabels: ["content"],
+            maxUnlabeled: 0,
+            modifier: "TabViewSidebarFooterModifier"
+        )
         var errors: [Error] = []
         if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
             do {
-                guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+                guard let contentArg = syntax.argument(named: "content") else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "TabViewSidebarFooterModifier", argument: "content")
+                }
+                guard let content = ViewReference(syntax: contentArg.expression) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "TabViewSidebarFooterModifier",
+                        argument: "content",
+                        reason: "expected a template slot identifier"
+                    )
                 }
                 self = .tabViewSidebarFooter(content: content)
                 return
@@ -33,7 +45,7 @@ extension TabViewSidebarFooterModifier: RuntimeViewModifier {
         switch self {
         case .tabViewSidebarFooter(content: let content):
             if #available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *) {
-                _content.tabViewSidebarFooter(content: { content })
+                TabViewSidebarFooterHost(footerContent: content, content: _content)
             } else {
                 _content
             }
@@ -43,3 +55,26 @@ extension TabViewSidebarFooterModifier: RuntimeViewModifier {
         #endif
     }
 }
+
+#if !os(watchOS)
+@available(iOS 18.0, macOS 15.0, tvOS 27.0, visionOS 2.0, *)
+private struct TabViewSidebarFooterHost<Content: View>: View {
+    let footerContent: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.tabViewSidebarFooter {
+            footerContent
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+}
+#endif

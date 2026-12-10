@@ -19,7 +19,13 @@ extension DefaultScrollAnchorModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultScrollAnchor" }
 
     public init(syntax: ModifierCall) throws {
-        let anchor = syntax.arguments.first.flatMap({ UnitPoint(syntax: $0.expression) })
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DefaultScrollAnchorModifier")
+        let anchor: UnitPoint? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "anchor", modifier: "DefaultScrollAnchorModifier")
+        if let anchor {
+            guard anchor.x.isFinite, anchor.y.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "DefaultScrollAnchorModifier", argument: "anchor", reason: "anchor coordinates must be finite")
+            }
+        }
         self = .defaultScrollAnchor(anchor)
     }
 

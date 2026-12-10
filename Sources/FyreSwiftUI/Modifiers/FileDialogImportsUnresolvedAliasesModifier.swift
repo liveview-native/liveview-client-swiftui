@@ -13,6 +13,7 @@ extension FileDialogImportsUnresolvedAliasesModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
         do {
+            try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "FileDialogImportsUnresolvedAliasesModifier")
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "FileDialogImportsUnresolvedAliasesModifier", argument: "imports")
             }

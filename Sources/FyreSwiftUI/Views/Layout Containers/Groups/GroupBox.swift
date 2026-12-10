@@ -10,7 +10,10 @@ struct GroupBox: View {
     let node: FyreNode
 
     private var title: String? {
-        node.attributeValue(for: "title")
+        guard let raw = node.attributeValue(for: "title"), !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     var body: some View {

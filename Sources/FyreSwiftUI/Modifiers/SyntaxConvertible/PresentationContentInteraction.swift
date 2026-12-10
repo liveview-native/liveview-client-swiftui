@@ -3,7 +3,7 @@ import SwiftUI
 @available(iOS 16.4, macOS 13.3, tvOS 16.4, watchOS 9.4, *)
 extension PresentationContentInteraction: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "PresentationContentInteraction") else {
             return nil
         }
 

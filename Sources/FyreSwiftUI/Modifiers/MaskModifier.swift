@@ -13,38 +13,121 @@ extension MaskModifier: RuntimeViewModifier {
     public static var baseName: String { "mask" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            let alignment: SwiftUICore.Alignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.Alignment(syntax: $0.expression) }) ?? .center
-            guard let value1 = syntax.unlabeledArgument(at: 1).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MaskModifier", argument: "mask")
+        // mask(myMask)
+        if syntax.arguments.count == 1, let arg0 = syntax.unlabeledArgument(at: 0) {
+            guard let maskView = ViewReference(syntax: arg0.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "MaskModifier",
+                    argument: "mask",
+                    reason: "expected template reference identifier"
+                )
             }
-            self = .maskWithSwiftUICoreAlignmentView(alignment: alignment, value1)
+            self = .maskWithView(maskView)
             return
-        } catch {
-            errors.append(error)
         }
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "MaskModifier", argument: "mask")
+
+        // mask(mask: myMask)
+        if syntax.arguments.count == 1, syntax.argument(named: "mask") != nil {
+            try syntax.validateArguments(allowedLabels: ["mask"], maxUnlabeled: 0, modifier: "MaskModifier")
+            guard let maskView = syntax.argument(named: "mask").flatMap({ ViewReference(syntax: $0.expression) }) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "MaskModifier",
+                    argument: "mask",
+                    reason: "expected template reference identifier"
+                )
             }
-            self = .maskWithView(value0)
+            self = .maskWithSwiftUICoreAlignmentView(alignment: .center, maskView)
             return
-        } catch {
-            errors.append(error)
         }
-        #endif
-        throw ModifierParseError.noMatchingVariant(modifier: "MaskModifier", errors: errors)
+
+        // mask(alignment: .center, myMask) or mask(alignment: .center, mask: myMask)
+        if syntax.arguments.count == 2,
+           syntax.arguments[0].label == "alignment",
+           (syntax.arguments[1].label == nil || syntax.arguments[1].label == "mask") {
+            guard let alignment = SwiftUICore.Alignment(syntax: syntax.arguments[0].expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "MaskModifier",
+                    argument: "alignment",
+                    reason: "could not parse '\(syntax.arguments[0].expression.boundedDescription())' as Alignment"
+                )
+            }
+            guard let maskView = ViewReference(syntax: syntax.arguments[1].expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "MaskModifier",
+                    argument: "mask",
+                    reason: "expected template reference identifier"
+                )
+            }
+            self = .maskWithSwiftUICoreAlignmentView(alignment: alignment, maskView)
+            return
+        }
+
+        throw ModifierParseError.noMatchingVariant(modifier: "MaskModifier", errors: [])
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
+        MaskModifierBody(modifier: self, content: _content)
+    }
+}
+
+private struct MaskModifierBody<Content: View>: View {
+    let modifier: MaskModifier
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var activeNamespace: Namespace.ID? { fyreNamespace ?? fyreContext.namespace }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
+
+    @ViewBuilder
+    private func propagated(_ viewRef: ViewReference) -> some View {
+        if let activeNode, let activeSession {
+            let resolvedContext = fyreContext.isAttached
+                ? fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen)
+                : FyreRenderContext(session: activeSession, node: activeNode, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen)
+            viewRef
+                .environment(activeNode)
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, resolvedContext)
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeNode {
+            viewRef
+                .environment(activeNode)
+                .environment(\.fyreContext, fyreContext.withNode(activeNode).withFrozenSnapshot(effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else if let activeSession {
+            viewRef
+                .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
+                .environment(\.fyreContext, FyreRenderContext(session: activeSession, namespace: activeNamespace, isFrozenSnapshot: effectiveFrozen))
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        } else {
+            viewRef
+                .environment(\.fyreIsFrozenSnapshot, effectiveFrozen)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+
+    var body: some View {
+        switch modifier {
         case .maskWithSwiftUICoreAlignmentView(alignment: let alignment, let value1):
-            _content.mask(alignment: alignment, { value1 })
+            content.mask(alignment: alignment) {
+                propagated(value1)
+            }
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .maskWithView(let value0):
-            _content.mask(value0)
+            content.mask {
+                propagated(value0)
+            }
         #endif
         }
     }

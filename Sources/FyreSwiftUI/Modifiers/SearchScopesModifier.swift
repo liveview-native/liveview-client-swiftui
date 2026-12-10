@@ -43,27 +43,49 @@ extension SearchScopesModifier: RuntimeViewModifier {
     public static var baseName: String { "searchScopes" }
 
     public init(syntax: ModifierCall) throws {
-        // Parse selection binding (required, first argument)
-        guard let selectionArg = syntax.arguments.first,
-              let selection = NodeBinding<String>(syntax: selectionArg.expression) else {
+        try syntax.validateArguments(
+            allowedLabels: ["activation", "scopes"],
+            maxUnlabeled: 1,
+            modifier: "SearchScopesModifier"
+        )
+
+        // Parse selection binding (required, unlabeled positional argument 0)
+        guard let selectionArg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SearchScopesModifier", argument: "selection")
         }
-
-        // Try to parse variant with activation: searchScopes($selection, activation: .onTextEntry, scopes: template)
-        if #available(iOS 16.4, macOS 13.3, tvOS 16.4, *) {
-            if let activationArg = syntax.argument(named: "activation"),
-               let activation = SearchScopeActivation(syntax: activationArg.expression),
-               let scopesArg = syntax.argument(named: "scopes"),
-               let scopes = ViewReference(syntax: scopesArg.expression) {
-                self = .searchScopesWithActivation(selection: selection, activation: activation, scopes: scopes)
-                return
-            }
+        guard let selection = NodeBinding<String>(syntax: selectionArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SearchScopesModifier",
+                argument: "selection",
+                reason: "expected a $binding reference"
+            )
         }
 
-        // Parse basic variant: searchScopes($selection, scopes: template)
-        guard let scopesArg = syntax.argument(named: "scopes"),
-              let scopes = ViewReference(syntax: scopesArg.expression) else {
+        guard let scopesArg = syntax.argument(named: "scopes") else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SearchScopesModifier", argument: "scopes")
+        }
+        guard let scopes = ViewReference(syntax: scopesArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SearchScopesModifier",
+                argument: "scopes",
+                reason: "expected a template slot identifier"
+            )
+        }
+
+        if let activationArg = syntax.argument(named: "activation") {
+            if #available(iOS 16.4, macOS 13.3, tvOS 16.4, *) {
+                guard let activation = SearchScopeActivation(syntax: activationArg.expression) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "SearchScopesModifier",
+                        argument: "activation",
+                        reason: "could not parse '\(activationArg.expression.boundedDescription())' as SearchScopeActivation"
+                    )
+                }
+                self = .searchScopesWithActivation(selection: selection, activation: activation, scopes: scopes)
+                return
+            } else {
+                throw ModifierParseError.noMatchingVariant(modifier: "SearchScopesModifier", errors: [])
+            }
         }
 
         self = .searchScopes(selection: selection, scopes: scopes)
@@ -82,22 +104,50 @@ private struct SearchScopesModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let activeNamespace = fyreNamespace ?? fyreContext.namespace
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let boundContext = FyreRenderContext(
+                session: activeSession,
+                node: activeNode,
+                namespace: activeNamespace,
+                isFrozenSnapshot: frozen
+            )
             switch modifier {
             case .searchScopes(let selection, let scopes):
                 if #available(iOS 16.0, macOS 13.0, tvOS 16.4, *) {
-                    content.searchScopes(selection.binding(node: node, session: session)) {
+                    let binding: Binding<String> = frozen
+                        ? Binding(get: { activeNode.attributeValue(for: selection.attributeName) ?? "" }, set: { _ in })
+                        : selection.binding(node: activeNode, session: activeSession)
+                    content.searchScopes(binding) {
                         scopes
+                            .environment(\.fyreStackAxis, nil)
+                            .environment(\.fyreContext, boundContext)
+                            .environment(activeNode)
+                            .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
                     }
                 } else {
                     content
                 }
             case .searchScopesWithActivation(let selection, let activation, let scopes):
                 if #available(iOS 16.4, macOS 13.3, tvOS 16.4, *) {
-                    content.searchScopes(selection.binding(node: node, session: session), activation: activation) {
+                    let binding: Binding<String> = frozen
+                        ? Binding(get: { activeNode.attributeValue(for: selection.attributeName) ?? "" }, set: { _ in })
+                        : selection.binding(node: activeNode, session: activeSession)
+                    content.searchScopes(binding, activation: activation) {
                         scopes
+                            .environment(\.fyreStackAxis, nil)
+                            .environment(\.fyreContext, boundContext)
+                            .environment(activeNode)
+                            .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
                     }
                 } else {
                     content
@@ -114,8 +164,7 @@ private struct SearchScopesModifierBody: View {
 @available(iOS 16.4, macOS 13.3, tvOS 16.4, *)
 extension SearchScopeActivation: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else {
+        guard let name = syntax.memberName(allowingBase: "SearchScopeActivation") else {
             return nil
         }
 

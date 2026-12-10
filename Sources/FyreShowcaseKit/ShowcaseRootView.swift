@@ -8,34 +8,48 @@ import UIKit
 import FyreBridge
 import FyreSwiftUI
 
+/// Fires its cleanup closure strictly when SwiftUI permanently destroys `ShowcaseRootView`'s
+/// `@State` storage (window/scene teardown), rather than on transient `.onDisappear` events.
+private final class ShowcaseTeardownToken: Sendable {
+    private let onDeinit: @Sendable () -> Void
+
+    init(onDeinit: @escaping @Sendable () -> Void) {
+        self.onDeinit = onDeinit
+    }
+
+    deinit {
+        onDeinit()
+    }
+}
+
 /// Adaptive multiplatform root view for the Fyre SwiftUI Showcase across
 /// **iPhone, iPad, Mac, Apple Vision Pro, Apple TV, and Apple Watch**.
 ///
-/// - **macOS, iPadOS & visionOS (regular width):** Categorized `NavigationSplitView` sidebar,
-///   toolbar controls, live status bar, and an `.inspector` attached *outside* the split view
-///   (preserving `NavigationStack` pop-to-root behavior on macOS).
-/// - **iPhone (compact width):** Full-bleed `FyreView` with no outer `NavigationStack`
-///   (preventing nested stack conflicts on `/navigation`), paired with a top demo-switcher bar,
-///   searchable catalog sheet, and VML source sheet.
-/// - **tvOS (Apple TV):** Focus-friendly `NavigationSplitView` + VML source sheet.
-/// - **watchOS (Apple Watch):** Wrist-first full-bleed `FyreView` with compact demo picker sheet
-///   and Digital Crown scrolling (zero nested `NavigationStack`).
-#if os(iOS)
-private enum CompactSheet: String, Identifiable {
-    case catalog
-    case inspector
-
-    var id: String { rawValue }
-}
-#endif
-
+/// - **macOS:** Categorized `NavigationSplitView` sidebar, toolbar controls, live status bar,
+///   and an `.inspector` attached *outside* the split view (preserving `NavigationStack`
+///   pop-to-root behavior on macOS).
+/// - **iOS / iPadOS:** Unified adaptive container keeping `FyreView` in a stable structural slot
+///   across `.compact` ↔ `.regular` size-class transitions (preventing `FyreView` teardown on
+///   iPad Split View/rotation) with a single synchronized `.inspector` presentation.
+/// - **visionOS:** Categorized `NavigationSplitView` paired with a non-conflicting trailing
+///   VML inspector side panel (never colliding with VML `.sheet` presentations).
+/// - **tvOS (Apple TV):** Overscan-safe focus-friendly sidebar rail, stage, and trailing
+///   focusable VML inspector side panel (zero `.sheet` collision).
+/// - **watchOS (Apple Watch):** Wrist-first list-to-detail catalog with lazy tab opening,
+///   synchronized route navigation, and non-overlapping navigation modal controls.
 @MainActor
 public struct ShowcaseRootView: View {
     @State private var controller: ShowcaseController
+    @State private var teardownToken: ShowcaseTeardownToken?
+    #if !os(watchOS)
     @State private var showVMLInspector: Bool = false
+    #endif
+    #if os(macOS) || os(iOS) || os(visionOS)
     @State private var searchText: String = ""
+    #endif
     #if os(iOS)
-    @State private var activeCompactSheet: CompactSheet?
+    @State private var showIPadSidebar: Bool = true
+    @State private var showCompactCatalog: Bool = false
     #endif
     #if os(tvOS)
     @FocusState private var focusedTVRoute: ShowcaseRoute?
@@ -93,11 +107,7 @@ public struct ShowcaseRootView: View {
             #elseif os(tvOS)
             tvShell
             #elseif os(iOS)
-            if horizontalSizeClass == .compact {
-                compactPhoneShell
-            } else {
-                regularSplitShell
-            }
+            iosShell
             #else
             regularSplitShell
             #endif
@@ -106,7 +116,23 @@ public struct ShowcaseRootView: View {
         .environment(controller.engine.modifierParser)
         .environment(\.fyreContext, FyreRenderContext(session: nil, engine: controller.engine))
         .task {
-            await controller.ensureStartedAndOpenAll()
+            if teardownToken == nil {
+                let activeController = controller
+                teardownToken = ShowcaseTeardownToken {
+                    Task { @MainActor in
+                        await activeController.shutdown()
+                    }
+                }
+            }
+            #if os(watchOS)
+            if !watchPath.isEmpty || showWatchNavigationDemo {
+                await controller.ensureStartedAndOpenActive()
+            } else {
+                await controller.ensureStarted()
+            }
+            #else
+            await controller.ensureStartedAndOpenActive()
+            #endif
         }
         .onChange(of: controller.selectedRoute) { _, newRoute in
             if controller.sessionsByRoute[newRoute] == nil {
@@ -115,18 +141,28 @@ public struct ShowcaseRootView: View {
                 }
             }
         }
-        #if os(macOS) || os(iOS) || os(visionOS)
-        .onDisappear {
-            Task { @MainActor in
-                await controller.shutdown()
-            }
-        }
-        #endif
     }
 
-    // MARK: - Regular Width Shell (macOS, iPadOS, visionOS)
+    // MARK: - Shared Sidebar Filtering
 
     #if os(macOS) || os(iOS) || os(visionOS)
+    private var filteredSections: [(section: ShowcaseSection, routes: [ShowcaseRoute])] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ShowcaseSection.allCases.compactMap { section in
+            let matches = section.routes.filter { route in
+                guard !query.isEmpty else { return true }
+                return route.title.lowercased().contains(query)
+                    || route.subtitle.lowercased().contains(query)
+                    || route.rawValue.lowercased().contains(query)
+            }
+            return matches.isEmpty ? nil : (section, matches)
+        }
+    }
+    #endif
+
+    // MARK: - macOS & visionOS Split Shell
+
+    #if os(macOS) || os(visionOS)
     private var regularSplitShell: some View {
         let splitView = NavigationSplitView {
             sidebarContent
@@ -139,7 +175,7 @@ public struct ShowcaseRootView: View {
             )
         }
 
-        #if os(macOS) || os(iOS)
+        #if os(macOS)
         // IMPORTANT: Attach .inspector OUTSIDE NavigationSplitView so macOS
         // NavigationStack path.removeAll() (Pop to Root) is never swallowed.
         return splitView
@@ -152,15 +188,23 @@ public struct ShowcaseRootView: View {
                 .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
             }
         #else
-        return splitView
-            .sheet(isPresented: $showVMLInspector) {
+        // visionOS: Use a trailing side panel instead of an outer .sheet so VML
+        // .sheet presentations inside FyreView never collide with the inspector.
+        return HStack(spacing: 0) {
+            splitView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if showVMLInspector {
+                Divider()
                 VMLSourceInspectorView(
                     route: controller.selectedRoute,
                     controller: controller,
                     onDismiss: { showVMLInspector = false }
                 )
-                .frame(minWidth: 460, minHeight: 540)
+                .frame(width: 420)
+                .background(.regularMaterial)
             }
+        }
         #endif
     }
 
@@ -173,19 +217,6 @@ public struct ShowcaseRootView: View {
                 }
             }
         )
-    }
-
-    private var filteredSections: [(section: ShowcaseSection, routes: [ShowcaseRoute])] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ShowcaseSection.allCases.compactMap { section in
-            let matches = section.routes.filter { route in
-                guard !query.isEmpty else { return true }
-                return route.title.lowercased().contains(query)
-                    || route.subtitle.lowercased().contains(query)
-                    || route.rawValue.lowercased().contains(query)
-            }
-            return matches.isEmpty ? nil : (section, matches)
-        }
     }
 
     private var sidebarContent: some View {
@@ -205,28 +236,7 @@ public struct ShowcaseRootView: View {
                 }
             }
 
-            Section("Runtime") {
-                LabeledContent("Host") {
-                    Text("LocalVMLMock")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Views") {
-                    Text("\(controller.engine.registry.registeredViewCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Modifiers") {
-                    Text("\(controller.engine.registry.registeredViewModifierNamesCount)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                LabeledContent("Screens") {
-                    Text("\(ShowcaseRoute.allCases.count)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
+            runtimeMetadataSection
         }
         .listStyle(.sidebar)
         .searchable(text: $searchText, placement: .sidebar, prompt: "Filter demos")
@@ -235,52 +245,229 @@ public struct ShowcaseRootView: View {
     }
     #endif
 
-    // MARK: - Compact Width Shell (iPhone)
+    #if os(macOS) || os(iOS) || os(visionOS)
+    private var runtimeMetadataSection: some View {
+        Section("Runtime") {
+            LabeledContent("Host") {
+                Text("LocalVMLMock")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("Views") {
+                Text("\(controller.engine.registry.registeredViewCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("Modifiers") {
+                Text("\(controller.engine.registry.registeredViewModifierNamesCount)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("Screens") {
+                Text("\(ShowcaseRoute.allCases.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+    #endif
+
+    // MARK: - Unified iOS & iPadOS Adaptive Shell
 
     #if os(iOS)
-    private var compactPhoneShell: some View {
+    /// Keeps `ShowcaseRouteDetailView` (and its inner `FyreView`) in a single permanent
+    /// structural slot across `.compact` ↔ `.regular` transitions while syncing a single
+    /// adaptive `.inspector(isPresented: $showVMLInspector)` across both size classes.
+    private var iosShell: some View {
         let route = controller.selectedRoute
         let session = controller.sessionsByRoute[route]
-        let compactInspectorBinding = Binding<Bool>(
-            get: { activeCompactSheet == .inspector },
-            set: { isPresented in
-                if isPresented {
-                    activeCompactSheet = .inspector
-                } else if activeCompactSheet == .inspector {
-                    activeCompactSheet = nil
+        let isCompact = horizontalSizeClass == .compact
+
+        return HStack(spacing: 0) {
+            if !isCompact && showIPadSidebar {
+                NavigationStack {
+                    iosSidebarContent
                 }
+                .frame(width: 270)
+
+                Divider()
             }
-        )
 
-        return VStack(spacing: 0) {
-            compactHeaderBar(route: route, session: session)
-            Divider()
+            VStack(spacing: 0) {
+                if isCompact {
+                    compactHeaderBar(route: route, session: session)
+                } else {
+                    regularIPadHeaderBar(route: route, session: session)
+                }
+                Divider()
 
-            ShowcaseRouteDetailView(
-                route: route,
+                ShowcaseRouteDetailView(
+                    route: route,
+                    controller: controller,
+                    showVMLInspector: $showVMLInspector,
+                    includeNavigationToolbar: false
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .inspector(isPresented: $showVMLInspector) {
+            VMLSourceInspectorView(
+                route: controller.selectedRoute,
                 controller: controller,
-                showVMLInspector: compactInspectorBinding,
-                includeNavigationToolbar: false
+                onDismiss: isCompact ? { showVMLInspector = false } : nil
+            )
+            .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showCompactCatalog) {
+            ShowcaseCatalogSheet(
+                selectedRoute: $controller.selectedRoute,
+                engine: controller.engine,
+                onDismiss: { showCompactCatalog = false }
             )
         }
-        .sheet(item: $activeCompactSheet) { sheet in
-            switch sheet {
-            case .catalog:
-                ShowcaseCatalogSheet(
-                    selectedRoute: $controller.selectedRoute,
-                    engine: controller.engine,
-                    onDismiss: { activeCompactSheet = nil }
-                )
-            case .inspector:
-                VMLSourceInspectorView(
-                    route: controller.selectedRoute,
-                    controller: controller,
-                    onDismiss: { activeCompactSheet = nil }
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .onChange(of: horizontalSizeClass) { _, newSizeClass in
+            if newSizeClass != .compact {
+                showCompactCatalog = false
             }
         }
+    }
+
+    private var iosSidebarContent: some View {
+        List {
+            ForEach(filteredSections, id: \.section) { group in
+                Section(group.section.rawValue) {
+                    ForEach(group.routes) { route in
+                        let isSelected = route == controller.selectedRoute
+                        Button {
+                            controller.selectedRoute = route
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: route.systemImage)
+                                    .foregroundStyle(route.tintColor)
+                                    .frame(width: 22)
+                                Text(route.title)
+                                    .foregroundStyle(.primary)
+                                    .fontWeight(isSelected ? .semibold : .regular)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tint)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(
+                            isSelected ? Color.accentColor.opacity(0.14) : Color.clear
+                        )
+                    }
+                }
+            }
+
+            runtimeMetadataSection
+        }
+        .listStyle(.sidebar)
+        .searchable(text: $searchText, prompt: "Filter demos")
+        .navigationTitle("Fyre Showcase")
+    }
+
+    @ViewBuilder
+    private func regularIPadHeaderBar(route: ShowcaseRoute, session: FyreTabSession?) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    showIPadSidebar.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 32, height: 32)
+                    .background(.quinary, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showIPadSidebar ? "Hide Sidebar" : "Show Sidebar")
+
+            if let session, session.navigation.path.count > 0 {
+                Button {
+                    session.goBack()
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                        .background(.quinary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Go Back")
+            }
+
+            Image(systemName: route.systemImage)
+                .foregroundStyle(route.tintColor)
+                .font(.subheadline.weight(.semibold))
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(route.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(session?.navigation.path.last?.url.path ?? route.rawValue)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if route == .benchmark, let session {
+                Button {
+                    Task {
+                        await controller.runBenchmarkBursts(
+                            count: 1,
+                            tabID: session.id,
+                            session: session
+                        )
+                    }
+                } label: {
+                    Label("Run Burst", systemImage: "bolt.fill")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(controller.isRunningBenchmark)
+            }
+
+            Button {
+                controller.reloadActiveRoute()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.subheadline)
+                    .frame(width: 32, height: 32)
+                    .background(.quinary, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(session == nil)
+            .accessibilityLabel("Reload Demo")
+
+            Button {
+                showVMLInspector.toggle()
+            } label: {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(showVMLInspector ? Color.accentColor : Color.primary)
+                    .frame(width: 32, height: 32)
+                    .background(
+                        showVMLInspector ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
+                        in: Circle()
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle VML Source Inspector")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.bar)
     }
 
     @ViewBuilder
@@ -300,7 +487,8 @@ public struct ShowcaseRootView: View {
             }
 
             Button {
-                activeCompactSheet = .catalog
+                showVMLInspector = false
+                showCompactCatalog = true
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: route.systemImage)
@@ -356,10 +544,12 @@ public struct ShowcaseRootView: View {
             .accessibilityLabel("Reload Demo")
 
             Button {
-                activeCompactSheet = .inspector
+                showCompactCatalog = false
+                showVMLInspector.toggle()
             } label: {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(showVMLInspector ? Color.accentColor : Color.primary)
                     .frame(width: 30, height: 30)
                     .background(.quinary, in: Circle())
             }
@@ -380,8 +570,8 @@ public struct ShowcaseRootView: View {
         let session = controller.sessionsByRoute[route]
 
         return HStack(spacing: 0) {
-            // Persistent frosted-glass sidebar rail so all 12 demos are always visible
-            // and Siri Remote Left/Right moves cleanly between sidebar & stage.
+            // Persistent frosted-glass sidebar rail kept inside tvOS overscan safe areas
+            // so Siri Remote Left/Right moves cleanly between sidebar, stage, and inspector.
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 14) {
                     Image(systemName: "flame.fill")
@@ -398,9 +588,9 @@ public struct ShowcaseRootView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                .padding(.horizontal, 28)
-                .padding(.top, 42)
-                .padding(.bottom, 20)
+                .padding(.horizontal, 24)
+                .padding(.top, 20)
+                .padding(.bottom, 16)
 
                 ScrollViewReader { proxy in
                     List {
@@ -451,10 +641,13 @@ public struct ShowcaseRootView: View {
                             .disabled(session == nil)
 
                             Button {
-                                showVMLInspector = true
+                                showVMLInspector.toggle()
                             } label: {
-                                Label("Inspect VML Source", systemImage: "chevron.left.forwardslash.chevron.right")
-                                    .padding(.vertical, 4)
+                                Label(
+                                    showVMLInspector ? "Hide VML Source" : "Inspect VML Source",
+                                    systemImage: "chevron.left.forwardslash.chevron.right"
+                                )
+                                .padding(.vertical, 4)
                             }
 
                             if route == .benchmark, let session {
@@ -488,8 +681,8 @@ public struct ShowcaseRootView: View {
                     }
                 }
             }
-            .frame(width: 480)
-            .background(.ultraThinMaterial)
+            .frame(width: 440)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
             .focusSection()
 
             Divider()
@@ -517,21 +710,29 @@ public struct ShowcaseRootView: View {
 
                 if let session {
                     TVTelemetryPill(route: route, session: session, controller: controller)
-                        .padding(.top, 34)
-                        .padding(.trailing, 56)
+                        .padding(.top, 16)
+                        .padding(.trailing, 24)
                         .allowsHitTesting(false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .focusSection()
-        }
-        .ignoresSafeArea()
-        .sheet(isPresented: $showVMLInspector) {
-            VMLSourceInspectorView(
-                route: controller.selectedRoute,
-                controller: controller,
-                onDismiss: { showVMLInspector = false }
-            )
+
+            // Side-panel VML inspector avoids outer .sheet collisions with VML .sheet presentations.
+            if showVMLInspector {
+                Divider()
+                VMLSourceInspectorView(
+                    route: controller.selectedRoute,
+                    controller: controller,
+                    onDismiss: { showVMLInspector = false }
+                )
+                .frame(width: 560)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .focusSection()
+                .onExitCommand {
+                    showVMLInspector = false
+                }
+            }
         }
     }
     #endif
@@ -564,6 +765,28 @@ public struct ShowcaseRootView: View {
             .navigationTitle("Fyre")
             .navigationDestination(for: ShowcaseRoute.self) { route in
                 WatchDemoDetailView(route: route, controller: controller)
+            }
+        }
+        .onChange(of: watchPath) { _, newPath in
+            if let topRoute = newPath.last, controller.selectedRoute != topRoute {
+                controller.selectedRoute = topRoute
+            }
+        }
+        .onChange(of: controller.selectedRoute) { _, newRoute in
+            if newRoute == .navigation {
+                if !watchPath.isEmpty {
+                    watchPath.removeAll()
+                }
+                if !showWatchNavigationDemo {
+                    showWatchNavigationDemo = true
+                }
+            } else {
+                if showWatchNavigationDemo {
+                    showWatchNavigationDemo = false
+                }
+                if watchPath.last != newRoute {
+                    watchPath = [newRoute]
+                }
             }
         }
         .fullScreenCover(isPresented: $showWatchNavigationDemo) {
@@ -717,9 +940,9 @@ private struct ShowcaseCatalogSheet: View {
 }
 #endif
 
-// MARK: - Detail Container, VML Inspector & Live Status Bar
+// MARK: - Detail Container & Live Status Bar
 
-#if !os(watchOS)
+#if os(macOS) || os(iOS) || os(visionOS)
 private struct ShowcaseRouteDetailView: View {
     let route: ShowcaseRoute
     let controller: ShowcaseController
@@ -826,7 +1049,6 @@ private struct ShowcaseRouteDetailView: View {
     }
 }
 
-#if os(macOS) || os(iOS) || os(visionOS)
 @MainActor
 private struct CopySourceButton: View {
     let sourceProvider: @MainActor () -> String
@@ -864,137 +1086,13 @@ private struct CopySourceButton: View {
         #endif
     }
 }
-#endif
-
-private struct VMLSourceInspectorView: View {
-    private static let linesPerChunk = 20
-
-    private struct SourceChunk: Identifiable {
-        let id: Int
-        let text: String
-    }
-
-    let route: ShowcaseRoute
-    let controller: ShowcaseController
-    let onDismiss: (() -> Void)?
-
-    private var activePath: String {
-        let session = controller.sessionsByRoute[route]
-        return session?.navigation.activeSheet?.url.path
-            ?? session?.navigation.path.last?.url.path
-            ?? session?.navigation.rootEntry?.url.path
-            ?? route.rawValue
-    }
-
-    private var sourceText: String {
-        controller.vmlSource(for: route)
-    }
-
-    private static func chunkSource(_ text: String) -> [SourceChunk] {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        guard !lines.isEmpty else { return [] }
-        var chunks: [SourceChunk] = []
-        chunks.reserveCapacity((lines.count + linesPerChunk - 1) / linesPerChunk)
-        var index = 0
-        while index < lines.count {
-            let end = min(index + linesPerChunk, lines.count)
-            chunks.append(SourceChunk(id: index, text: lines[index..<end].joined(separator: "\n")))
-            index = end
-        }
-        return chunks
-    }
-
-    var body: some View {
-        let currentSource = sourceText
-        let chunks = Self.chunkSource(currentSource)
-
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("VML Source")
-                        .font(.headline)
-                    Text(activePath)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer()
-
-                #if os(macOS) || os(iOS) || os(visionOS)
-                CopySourceButton(sourceProvider: { controller.vmlSource(for: route) })
-                #endif
-
-                if let onDismiss {
-                    Button("Done") {
-                        onDismiss()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    #if !os(tvOS)
-                    .controlSize(.small)
-                    #endif
-                }
-            }
-            .padding(.horizontal, tvHorizontalPadding)
-            .padding(.vertical, tvVerticalPadding)
-
-            Divider()
-
-            #if os(tvOS)
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(chunks) { chunk in
-                        Text(chunk.text)
-                            .font(.system(size: sourceFontSize, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
-                            .focusable(true)
-                    }
-                }
-                .padding(tvHorizontalPadding)
-            }
-            #else
-            ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(chunks) { chunk in
-                        Text(chunk.text)
-                            .font(.system(size: sourceFontSize, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(tvHorizontalPadding)
-            }
-            #endif
-        }
-    }
-
-    private var tvHorizontalPadding: CGFloat {
-        #if os(tvOS)
-        return 48
-        #else
-        return 14
-        #endif
-    }
-
-    private var tvVerticalPadding: CGFloat {
-        #if os(tvOS)
-        return 24
-        #else
-        return 10
-        #endif
-    }
-
-    private var sourceFontSize: CGFloat {
-        #if os(tvOS)
-        return 22
-        #else
-        return 11.5
-        #endif
-    }
-}
 
 private struct LiveStatusBar: View {
+    private struct GeometryRefreshKey: Equatable {
+        let sessionID: FyreTabID?
+        let isCompact: Bool
+    }
+
     let route: ShowcaseRoute
     let session: FyreTabSession?
     let controller: ShowcaseController
@@ -1064,16 +1162,29 @@ private struct LiveStatusBar: View {
         }
         .padding(.horizontal, isCompact ? 12 : 14)
         .padding(.vertical, 6)
-        #if os(tvOS)
-        .background(.ultraThinMaterial)
-        #else
         .background(.bar)
-        #endif
-        .task(id: "\(session?.id ?? 0)-\(lastSequence)-\(navPathCount)") {
+        .onChange(of: lastSequence) { _, _ in
             refreshGeometryCount()
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled else { return }
+        }
+        .onChange(of: navPathCount) { _, _ in
             refreshGeometryCount()
+        }
+        .onChange(of: hasActiveSheet) { _, _ in
+            refreshGeometryCount()
+        }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { _ in
+            refreshGeometryCount()
+        }
+        .task(id: GeometryRefreshKey(sessionID: session?.id, isCompact: isCompact)) {
+            refreshGeometryCount()
+            guard !isCompact, session != nil else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { break }
+                refreshGeometryCount()
+            }
         }
     }
 
@@ -1083,7 +1194,10 @@ private struct LiveStatusBar: View {
     }
 
     private func refreshGeometryCount() {
-        trackedGeometryCount = session?.geometry.trackedNodeCount ?? 0
+        let nextCount = session?.geometry.trackedNodeCount ?? 0
+        if nextCount != trackedGeometryCount {
+            trackedGeometryCount = nextCount
+        }
     }
 
     private func formatMilliseconds(_ ms: Double?) -> String {
@@ -1100,6 +1214,145 @@ private struct LiveStatusBar: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
+    }
+}
+#endif
+
+// MARK: - VML Source Inspector
+
+#if !os(watchOS)
+private struct VMLSourceInspectorView: View {
+    private static let linesPerChunk = 20
+
+    private struct SourceChunk: Identifiable, Equatable {
+        let id: Int
+        let text: String
+    }
+
+    let route: ShowcaseRoute
+    let controller: ShowcaseController
+    let onDismiss: (() -> Void)?
+
+    @State private var cachedSource: String = ""
+    @State private var cachedChunks: [SourceChunk] = []
+
+    private var activePath: String {
+        let session = controller.sessionsByRoute[route]
+        return session?.navigation.activeSheet?.url.path
+            ?? session?.navigation.path.last?.url.path
+            ?? session?.navigation.rootEntry?.url.path
+            ?? route.rawValue
+    }
+
+    private var sourceText: String {
+        controller.vmlSource(for: route)
+    }
+
+    private static func chunkSource(_ text: String) -> [SourceChunk] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard !lines.isEmpty else { return [] }
+        var chunks: [SourceChunk] = []
+        chunks.reserveCapacity((lines.count + linesPerChunk - 1) / linesPerChunk)
+        var index = 0
+        while index < lines.count {
+            let end = min(index + linesPerChunk, lines.count)
+            chunks.append(SourceChunk(id: index, text: lines[index..<end].joined(separator: "\n")))
+            index = end
+        }
+        return chunks
+    }
+
+    var body: some View {
+        let currentSource = sourceText
+
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("VML Source")
+                        .font(.headline)
+                    Text(activePath)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                #if os(macOS) || os(iOS) || os(visionOS)
+                CopySourceButton(sourceProvider: { controller.vmlSource(for: route) })
+                #endif
+
+                if let onDismiss {
+                    Button("Done") {
+                        onDismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    #if !os(tvOS)
+                    .controlSize(.small)
+                    #endif
+                }
+            }
+            .padding(.horizontal, tvHorizontalPadding)
+            .padding(.vertical, tvVerticalPadding)
+
+            Divider()
+
+            #if os(tvOS)
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(cachedChunks) { chunk in
+                        Text(chunk.text)
+                            .font(.system(size: sourceFontSize, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                            .focusable(true)
+                    }
+                }
+                .padding(tvHorizontalPadding)
+            }
+            #else
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(cachedChunks) { chunk in
+                        Text(chunk.text)
+                            .font(.system(size: sourceFontSize, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(tvHorizontalPadding)
+            }
+            #endif
+        }
+        .onChange(of: currentSource, initial: true) { _, newSource in
+            guard newSource != cachedSource else { return }
+            cachedSource = newSource
+            cachedChunks = Self.chunkSource(newSource)
+        }
+    }
+
+    private var tvHorizontalPadding: CGFloat {
+        #if os(tvOS)
+        return 32
+        #else
+        return 14
+        #endif
+    }
+
+    private var tvVerticalPadding: CGFloat {
+        #if os(tvOS)
+        return 20
+        #else
+        return 10
+        #endif
+    }
+
+    private var sourceFontSize: CGFloat {
+        #if os(tvOS)
+        return 22
+        #else
+        return 11.5
+        #endif
     }
 }
 #endif
@@ -1142,19 +1395,20 @@ private struct WatchDemoDetailView: View {
                 .disabled(session == nil)
             }
         }
-        .onAppear {
-            controller.selectedRoute = route
+        .task(id: route) {
+            if controller.selectedRoute != route {
+                controller.selectedRoute = route
+            }
             if controller.sessionsByRoute[route] == nil {
-                Task {
-                    await controller.ensureStartedAndOpen(route)
-                }
+                await controller.ensureStartedAndOpen(route)
             }
         }
     }
 }
 
 /// Hosts `/navigation` (which owns its own VML `<NavigationStack>`) inside a
-/// full-screen cover so watchOS never nests a `NavigationStack` inside another.
+/// full-screen cover so watchOS never nests a `NavigationStack` inside another,
+/// with a dedicated top bar so the close button never overlaps bottom VML controls.
 @MainActor
 private struct WatchNavigationModalDemoView: View {
     let controller: ShowcaseController
@@ -1163,39 +1417,46 @@ private struct WatchNavigationModalDemoView: View {
     var body: some View {
         let session = controller.sessionsByRoute[.navigation]
 
-        Group {
-            if let session {
-                FyreView(session: session)
-                    .id(session.id)
-            } else if let error = controller.startupError {
-                ContentUnavailableView(
-                    "Error",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(error)
-                )
-            } else {
-                ProgressView()
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            Button {
-                onDismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
-            }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.circle)
-            .tint(.secondary)
-            .padding(6)
-            .accessibilityLabel("Close Navigation Demo")
-        }
-        .onAppear {
-            controller.selectedRoute = .navigation
-            if controller.sessionsByRoute[.navigation] == nil {
-                Task {
-                    await controller.ensureStartedAndOpen(.navigation)
+        VStack(spacing: 0) {
+            HStack {
+                Button {
+                    onDismiss()
+                } label: {
+                    Label("Close", systemImage: "xmark.circle.fill")
+                        .font(.caption2.weight(.semibold))
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Close Navigation Demo")
+
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 2)
+            .padding(.bottom, 4)
+
+            Group {
+                if let session {
+                    FyreView(session: session)
+                        .id(session.id)
+                } else if let error = controller.startupError {
+                    ContentUnavailableView(
+                        "Error",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(error)
+                    )
+                } else {
+                    ProgressView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task {
+            if controller.selectedRoute != .navigation {
+                controller.selectedRoute = .navigation
+            }
+            if controller.sessionsByRoute[.navigation] == nil {
+                await controller.ensureStartedAndOpen(.navigation)
             }
         }
     }

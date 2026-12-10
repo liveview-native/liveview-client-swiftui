@@ -14,17 +14,26 @@ enum RotationShapeModifier: RuntimeShapeModifier {
     static let baseName: String = "rotation"
     
     init(syntax: ModifierCall) throws {
-        let args = syntax.arguments
-        
-        guard let first = args.first,
-              first.label == nil,
-              let angle = Angle(syntax: first.expression) else {
-            throw ModifierParseError.missingRequiredArgument(modifier: "rotation", argument: "angle")
+        try syntax.validateArguments(
+            allowedLabels: ["anchor"],
+            maxUnlabeled: 1,
+            modifier: "RotationShapeModifier"
+        )
+        guard let first = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "RotationShapeModifier", argument: "angle")
         }
-        
-        let anchor: UnitPoint = args.first { $0.label == "anchor" }
-            .flatMap { UnitPoint(syntax: $0.expression) } ?? .center
-        
+        guard let angle = Angle(syntax: first.expression), angle.degrees.isFinite else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "RotationShapeModifier",
+                argument: "angle",
+                reason: "angle must be a finite Angle"
+            )
+        }
+        let anchor: UnitPoint = try syntax.parseDefaultArgument(
+            named: "anchor",
+            default: .center,
+            modifier: "RotationShapeModifier"
+        )
         self = .rotation(angle: angle, anchor: anchor)
     }
     

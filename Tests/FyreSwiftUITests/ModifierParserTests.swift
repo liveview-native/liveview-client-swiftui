@@ -4,16 +4,14 @@ import Testing
 @testable import FyreBridge
 @testable import FyreSwiftUI
 
-// MARK: - Isolated Per-Test Spy Modifiers
+// MARK: - Isolated Per-Test Spy Modifiers (Zero Shared Mutable Probe Counters)
 
 @MainActor
 private struct CacheHitProbeModifier: RuntimeViewModifier {
     static var baseName: String { "cacheHitProbe" }
-    static var initCount: Int = 0
+    let instanceID = UUID()
 
-    init(syntax: ModifierCall) throws {
-        Self.initCount += 1
-    }
+    init(syntax: ModifierCall) throws {}
 
     func body(content: Content) -> some View {
         content
@@ -23,11 +21,11 @@ private struct CacheHitProbeModifier: RuntimeViewModifier {
 @MainActor
 private struct LRUEvictionProbeModifier: RuntimeViewModifier {
     static var baseName: String { "lruProbe" }
-    static var parsedValues: [Int] = []
+    let instanceID = UUID()
+    let value: Int
 
     init(syntax: ModifierCall) throws {
-        let value = syntax.arguments.first.flatMap { Int(syntax: $0.expression) } ?? -1
-        Self.parsedValues.append(value)
+        self.value = syntax.arguments.first.flatMap { Int(syntax: $0.expression) } ?? -1
     }
 
     func body(content: Content) -> some View {
@@ -38,11 +36,9 @@ private struct LRUEvictionProbeModifier: RuntimeViewModifier {
 @MainActor
 private struct ClearCacheProbeModifier: RuntimeViewModifier {
     static var baseName: String { "clearProbe" }
-    static var initCount: Int = 0
+    let instanceID = UUID()
 
-    init(syntax: ModifierCall) throws {
-        Self.initCount += 1
-    }
+    init(syntax: ModifierCall) throws {}
 
     func body(content: Content) -> some View {
         content
@@ -54,12 +50,9 @@ private final class LeakProbeToken: Sendable {}
 @MainActor
 private struct LeakProbeModifier: RuntimeViewModifier {
     static var baseName: String { "leakProbe" }
-    static var lastCreatedToken: (() -> LeakProbeToken)?
-    let token: LeakProbeToken
+    let token = LeakProbeToken()
 
-    init(syntax: ModifierCall) throws {
-        self.token = Self.lastCreatedToken?() ?? LeakProbeToken()
-    }
+    init(syntax: ModifierCall) throws {}
 
     func body(content: Content) -> some View {
         content
@@ -67,18 +60,39 @@ private struct LeakProbeModifier: RuntimeViewModifier {
 }
 
 @MainActor
-private enum ShapeSpyLog {
-    static var events: [String] = []
+private final class ShapeSpyRecorder {
+    var events: [String] = []
+}
+
+@MainActor
+private enum ShapeSpySession {
+    private static var activeRecorders: [String: ShapeSpyRecorder] = [:]
+
+    static func withRecorder(_ body: (String, ShapeSpyRecorder) -> Void) {
+        let token = UUID().uuidString
+        let recorder = ShapeSpyRecorder()
+        activeRecorders[token] = recorder
+        defer { activeRecorders.removeValue(forKey: token) }
+        body(token, recorder)
+    }
+
+    static func record(_ event: String, token: String?) {
+        guard let token, let recorder = activeRecorders[token] else { return }
+        recorder.events.append(event)
+    }
 }
 
 @MainActor
 private struct ShapeSpyChainModifier: RuntimeShapeModifier {
     static var baseName: String { "spyTrim" }
+    let token: String?
 
-    init(syntax: ModifierCall) throws {}
+    init(syntax: ModifierCall) throws {
+        self.token = syntax.unlabeledArgument(at: 0).flatMap { String(syntax: $0.expression) }
+    }
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
-        ShapeSpyLog.events.append("chain")
+        ShapeSpySession.record("chain", token: token)
         return .shape(content.trim(from: 0, to: 0.5))
     }
 }
@@ -86,11 +100,14 @@ private struct ShapeSpyChainModifier: RuntimeShapeModifier {
 @MainActor
 private struct ShapeSpyTerminalModifier: RuntimeShapeModifier {
     static var baseName: String { "spyFill" }
+    let token: String?
 
-    init(syntax: ModifierCall) throws {}
+    init(syntax: ModifierCall) throws {
+        self.token = syntax.unlabeledArgument(at: 0).flatMap { String(syntax: $0.expression) }
+    }
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
-        ShapeSpyLog.events.append("terminal")
+        ShapeSpySession.record("terminal", token: token)
         return .view(SwiftUI.AnyView(content.fill(SwiftUI.Color.red)))
     }
 }
@@ -98,11 +115,14 @@ private struct ShapeSpyTerminalModifier: RuntimeShapeModifier {
 @MainActor
 private struct ShapeSpyPostTerminalModifier: RuntimeShapeModifier {
     static var baseName: String { "spyAfterTerminal" }
+    let token: String?
 
-    init(syntax: ModifierCall) throws {}
+    init(syntax: ModifierCall) throws {
+        self.token = syntax.unlabeledArgument(at: 0).flatMap { String(syntax: $0.expression) }
+    }
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
-        ShapeSpyLog.events.append("afterTerminal")
+        ShapeSpySession.record("afterTerminal", token: token)
         return .shape(content)
     }
 }
@@ -249,32 +269,30 @@ struct ModifierParserTests {
 
     @Test("applyToShape enforces terminal view barrier and skips subsequent shape-only modifiers")
     func applyToShapeEnforcesTerminalBarrierWithSpyModifiers() {
-        ShapeSpyLog.events = []
+        ShapeSpySession.withRecorder { token, recorder in
+            let registry = FyreElementRegistry()
+            registry.registerShapeModifier(ShapeSpyChainModifier.self)
+            registry.registerShapeModifier(ShapeSpyTerminalModifier.self)
+            registry.registerShapeModifier(ShapeSpyPostTerminalModifier.self)
+            registry.registerViewModifier(ShapeSpyViewModifier.self)
 
-        let registry = FyreElementRegistry()
-        registry.registerShapeModifier(ShapeSpyChainModifier.self)
-        registry.registerShapeModifier(ShapeSpyTerminalModifier.self)
-        registry.registerShapeModifier(ShapeSpyPostTerminalModifier.self)
-        registry.registerViewModifier(ShapeSpyViewModifier.self)
+            let parser = ModifierParser(registry: registry)
+            let parsed = parser.parse(#"spyTrim("\#(token)").spyFill("\#(token)").spyAfterTerminal("\#(token)").spyView()"#)
+            #expect(parsed.modifiers.map(\.name) == ["spyTrim", "spyFill", "spyAfterTerminal", "spyView"])
+            #expect(parsed.modifiers[3].viewModifier != nil)
 
-        let parser = ModifierParser(registry: registry)
-        let parsed = parser.parse("spyTrim().spyFill().spyAfterTerminal().spyView()")
-        #expect(parsed.modifiers.map(\.name) == ["spyTrim", "spyFill", "spyAfterTerminal", "spyView"])
-        #expect(parsed.modifiers[3].viewModifier != nil)
+            _ = parsed.applyToShape(SwiftUI.Circle())
 
-        _ = parsed.applyToShape(SwiftUI.Circle())
-
-        // Chainable shape modifier and terminal view-returning shape modifier execute in order;
-        // shape-only modifier after terminal view conversion must not execute.
-        #expect(ShapeSpyLog.events == ["chain", "terminal"])
+            // Chainable shape modifier and terminal view-returning shape modifier execute in order;
+            // shape-only modifier after terminal view conversion must not execute.
+            #expect(recorder.events == ["chain", "terminal"])
+        }
     }
 
     // MARK: - Bounded LRU Cache
 
     @Test("Cache hit returns cached parse collection without re-invoking modifier factories")
-    func boundedLRUCacheReturnsCachedResultWithoutReparsing() {
-        CacheHitProbeModifier.initCount = 0
-
+    func boundedLRUCacheReturnsCachedResultWithoutReparsing() throws {
         let registry = FyreElementRegistry()
         registry.registerViewModifier(CacheHitProbeModifier.self)
         let parser = ModifierParser(registry: registry, maxCacheEntries: 8)
@@ -283,65 +301,70 @@ struct ModifierParserTests {
         let first = parser.parse("cacheHitProbe()")
         #expect(first.modifiers.count == 1)
         #expect(parser.cacheCount == 1)
-        #expect(CacheHitProbeModifier.initCount == 1)
+        let firstProbe = try #require(first.modifiers.first?.viewModifier?.modifier as? CacheHitProbeModifier)
 
         let second = parser.parse("cacheHitProbe()")
         #expect(second.modifiers.count == 1)
         #expect(parser.cacheCount == 1)
-        #expect(CacheHitProbeModifier.initCount == 1)
+        let secondProbe = try #require(second.modifiers.first?.viewModifier?.modifier as? CacheHitProbeModifier)
+        #expect(firstProbe.instanceID == secondProbe.instanceID)
     }
 
     @Test("Bounded LRU cache evicts least recently used entry and honors recency promotion")
-    func boundedLRUCacheEvictsLeastRecentlyUsedAndRespectsCapacity() {
-        LRUEvictionProbeModifier.parsedValues = []
-
+    func boundedLRUCacheEvictsLeastRecentlyUsedAndRespectsCapacity() throws {
         let registry = FyreElementRegistry()
         registry.registerViewModifier(LRUEvictionProbeModifier.self)
         let parser = ModifierParser(registry: registry, maxCacheEntries: 3)
 
-        _ = parser.parse("lruProbe(1)")
-        _ = parser.parse("lruProbe(2)")
-        _ = parser.parse("lruProbe(3)")
+        func parseProbe(_ n: Int) throws -> LRUEvictionProbeModifier {
+            let parsed = parser.parse("lruProbe(\(n))")
+            return try #require(parsed.modifiers.first?.viewModifier?.modifier as? LRUEvictionProbeModifier)
+        }
+
+        let probe1 = try parseProbe(1)
+        let probe2 = try parseProbe(2)
+        let probe3 = try parseProbe(3)
         #expect(parser.cacheCount == 3)
-        #expect(LRUEvictionProbeModifier.parsedValues == [1, 2, 3])
+        let parsedValues: [Int] = [probe1.value, probe2.value, probe3.value]
+        #expect(parsedValues == [1, 2, 3])
 
         // Access entry 1 to promote it to MRU (making entry 2 the LRU).
-        _ = parser.parse("lruProbe(1)")
-        #expect(LRUEvictionProbeModifier.parsedValues == [1, 2, 3])
+        let promoted1 = try parseProbe(1)
+        #expect(promoted1.instanceID == probe1.instanceID)
 
         // Insert entry 4 -> must evict entry 2 while retaining 1, 3, 4.
-        _ = parser.parse("lruProbe(4)")
+        let probe4 = try parseProbe(4)
+        #expect(probe4.value == 4)
         #expect(parser.cacheCount == 3)
-        #expect(LRUEvictionProbeModifier.parsedValues == [1, 2, 3, 4])
 
-        // Entry 1 is still cached (no new parse).
-        _ = parser.parse("lruProbe(1)")
-        #expect(LRUEvictionProbeModifier.parsedValues == [1, 2, 3, 4])
+        // Entry 1 is still cached (same instance, no re-parse).
+        let cached1 = try parseProbe(1)
+        #expect(cached1.instanceID == probe1.instanceID)
 
-        // Entry 2 was evicted -> re-parsing invokes factory again.
-        _ = parser.parse("lruProbe(2)")
-        #expect(LRUEvictionProbeModifier.parsedValues == [1, 2, 3, 4, 2])
+        // Entry 2 was evicted -> re-parsing creates a new instance.
+        let reparsed2 = try parseProbe(2)
+        #expect(reparsed2.value == 2)
+        #expect(reparsed2.instanceID != probe2.instanceID)
         #expect(parser.cacheCount == 3)
     }
 
     @Test("clearCache() empties cache and causes subsequent parses to re-run factories")
-    func clearCacheEmptiesCacheAndForcesReparse() {
-        ClearCacheProbeModifier.initCount = 0
-
+    func clearCacheEmptiesCacheAndForcesReparse() throws {
         let registry = FyreElementRegistry()
         registry.registerViewModifier(ClearCacheProbeModifier.self)
         let parser = ModifierParser(registry: registry)
 
-        _ = parser.parse("clearProbe()")
+        let first = parser.parse("clearProbe()")
         #expect(parser.cacheCount == 1)
-        #expect(ClearCacheProbeModifier.initCount == 1)
+        let firstProbe = try #require(first.modifiers.first?.viewModifier?.modifier as? ClearCacheProbeModifier)
 
         parser.clearCache()
         #expect(parser.cacheCount == 0)
 
-        _ = parser.parse("clearProbe()")
+        let second = parser.parse("clearProbe()")
         #expect(parser.cacheCount == 1)
-        #expect(ClearCacheProbeModifier.initCount == 2)
+        let secondProbe = try #require(second.modifiers.first?.viewModifier?.modifier as? ClearCacheProbeModifier)
+        #expect(secondProbe.instanceID != firstProbe.instanceID)
     }
 
     @Test("parseStatic parses modifiers without mutating an instance parser cache")
@@ -697,16 +720,11 @@ struct ModifierParserTests {
 
         var parser: ModifierParser? = ModifierParser(registry: registry, maxCacheEntries: 8)
         do {
-            let t1 = LeakProbeToken()
-            weakToken1 = t1
-            LeakProbeModifier.lastCreatedToken = { t1 }
-            _ = parser?.parse("leakProbe(1)")
+            let parsed1 = parser?.parse("leakProbe(1)")
+            weakToken1 = (parsed1?.modifiers.first?.viewModifier?.modifier as? LeakProbeModifier)?.token
 
-            let t2 = LeakProbeToken()
-            weakToken2 = t2
-            LeakProbeModifier.lastCreatedToken = { t2 }
-            _ = parser?.parse("leakProbe(2)")
-            LeakProbeModifier.lastCreatedToken = nil
+            let parsed2 = parser?.parse("leakProbe(2)")
+            weakToken2 = (parsed2?.modifiers.first?.viewModifier?.modifier as? LeakProbeModifier)?.token
         }
 
         #expect(weakToken1 != nil)
@@ -719,11 +737,8 @@ struct ModifierParserTests {
 
         // Verify deinit also breaks all Entry links without leaking
         do {
-            let t3 = LeakProbeToken()
-            weakToken3 = t3
-            LeakProbeModifier.lastCreatedToken = { t3 }
-            _ = parser?.parse("leakProbe(3)")
-            LeakProbeModifier.lastCreatedToken = nil
+            let parsed3 = parser?.parse("leakProbe(3)")
+            weakToken3 = (parsed3?.modifiers.first?.viewModifier?.modifier as? LeakProbeModifier)?.token
         }
         #expect(weakToken3 != nil)
         parser = nil

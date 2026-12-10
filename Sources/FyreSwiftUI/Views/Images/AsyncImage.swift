@@ -37,7 +37,7 @@ struct AsyncImage: View {
     }
 
     private var activeModifierParser: ModifierParser? {
-        modifierParser ?? fyreContext.modifierParser
+        modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var activeSession: FyreTabSession? {
@@ -48,10 +48,11 @@ struct AsyncImage: View {
         guard URL(string: trimmed, encodingInvalidCharacters: false) != nil else {
             return nil
         }
-        if let baseURL, let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
-            return resolved
-        }
-        return URL(string: trimmed, encodingInvalidCharacters: false)
+        return FyreNode.sanitizedURL(
+            from: trimmed,
+            relativeTo: baseURL,
+            allowedSchemes: FyreNode.remoteImageAllowedURLSchemes
+        )
     }
 
     @MainActor
@@ -116,10 +117,10 @@ struct AsyncImage: View {
     }
 
     private func parseStyleOnce() -> ParsedModifierCollection? {
-        guard let style = node.style, !style.isEmpty, let parser = activeModifierParser else {
+        guard let style = node.style, !style.isEmpty else {
             return nil
         }
-        let parsed = parser.parse(style)
+        let parsed = activeModifierParser?.parse(style) ?? ModifierParser.parseStatic(style)
         FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
         return parsed
     }
@@ -180,8 +181,8 @@ struct AsyncImage: View {
         var empty: [FyreNode] = []
         var success: [FyreNode] = []
         var failure: [FyreNode] = []
-        for child in node.children {
-            switch child.attributes["template"] {
+        for child in node.children where child.isRenderableInContainer {
+            switch child.templateName {
             case "phase.empty":
                 empty.append(child)
             case "phase.success":
@@ -200,22 +201,14 @@ struct AsyncImage: View {
 
         if isImagePlaceholder {
             if case let .success(image) = phase {
-                if let parsedStyle {
-                    let (modifiedImage, viewModifiers) = parsedStyle.applyToImage(image)
-                    modifiedImage.modifier(viewModifiers)
-                } else {
-                    image
-                }
+                let (modifiedImage, viewModifiers) = parsedStyle?.applyToImage(image) ?? (image, .empty)
+                modifiedImage.modifier(viewModifiers)
             }
         } else if isErrorPlaceholder {
             if case let .failure(error) = phase {
                 let errorText = SwiftUI.Text(verbatim: error.localizedDescription)
-                if let parsedStyle {
-                    let (modifiedText, viewModifiers) = parsedStyle.applyToText(errorText)
-                    modifiedText.modifier(viewModifiers)
-                } else {
-                    errorText
-                }
+                let (modifiedText, viewModifiers) = parsedStyle?.applyToText(errorText) ?? (errorText, .empty)
+                modifiedText.modifier(viewModifiers)
             }
         } else {
             let split = splitImageAndViewModifiers(from: parsedStyle)
@@ -223,22 +216,13 @@ struct AsyncImage: View {
             let baseURL = FyreControlHelpers.activeURL(for: activeSession)
             let resolvedURL = Self.resolveURL(for: node, baseURL: baseURL)
 
-            if split.viewModifiers.modifiers.isEmpty {
-                asyncImageContent(
-                    resolvedURL: resolvedURL,
-                    scale: resolveScale(),
-                    imageModifiers: split.imageModifiers,
-                    templates: templates
-                )
-            } else {
-                asyncImageContent(
-                    resolvedURL: resolvedURL,
-                    scale: resolveScale(),
-                    imageModifiers: split.imageModifiers,
-                    templates: templates
-                )
-                .modifier(split.viewModifiers)
-            }
+            asyncImageContent(
+                resolvedURL: resolvedURL,
+                scale: resolveScale(),
+                imageModifiers: split.imageModifiers,
+                templates: templates
+            )
+            .modifier(split.viewModifiers)
         }
     }
 
@@ -255,8 +239,8 @@ struct AsyncImage: View {
                 severity: .warning,
                 category: .attribute,
                 code: "FYRE-ATTR-001",
-                message: "Invalid image URL \"\(raw)\" on <AsyncImage> — rendering failure fallback.",
-                hint: "Provide a properly encoded absolute or relative URL in 'url' or 'src'.",
+                message: "Invalid or disallowed image URL \"\(raw)\" on <AsyncImage> (allowed schemes: http, https) — rendering failure fallback.",
+                hint: "Provide a valid http or https URL in 'url' or 'src'.",
                 node: node,
                 session: activeSession,
                 dedupeKey: "asyncimage-url:\(node.id):\(raw)",
@@ -265,9 +249,10 @@ struct AsyncImage: View {
             let error = URLError(.badURL)
             SwiftUI.Group {
                 if !templates.failure.isEmpty {
-                    ForEach(templates.failure, id: \.stableRenderID) { child in
-                        NodeView(node: child)
+                    ForEach(FyreNode.disambiguatedChildren(templates.failure)) { item in
+                        NodeView(node: item.node)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 } else {
                     SwiftUI.Text(verbatim: error.localizedDescription)
                 }
@@ -291,17 +276,19 @@ struct AsyncImage: View {
                     switch phase {
                     case .empty:
                         if !templates.empty.isEmpty {
-                            ForEach(templates.empty, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(FyreNode.disambiguatedChildren(templates.empty)) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         } else {
                             SwiftUI.ProgressView().progressViewStyle(.circular)
                         }
                     case let .success(image):
                         if !templates.success.isEmpty {
-                            ForEach(templates.success, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(FyreNode.disambiguatedChildren(templates.success)) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         } else {
                             imageModifiers.reduce(image) { current, mod in
                                 mod.imageBody(content: current)
@@ -309,9 +296,10 @@ struct AsyncImage: View {
                         }
                     case let .failure(error):
                         if !templates.failure.isEmpty {
-                            ForEach(templates.failure, id: \.stableRenderID) { child in
-                                NodeView(node: child)
+                            ForEach(FyreNode.disambiguatedChildren(templates.failure)) { item in
+                                NodeView(node: item.node)
                             }
+                            .environment(\.fyreStackAxis, nil)
                         } else {
                             SwiftUI.Text(verbatim: error.localizedDescription)
                         }

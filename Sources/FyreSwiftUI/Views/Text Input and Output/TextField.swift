@@ -16,10 +16,16 @@ import FyreBridge
 /// * `currencyCode`
 /// * `nameStyle` (`short`, `medium`, `long`, `abbreviated`)
 struct TextField: View {
+    private struct ControlSyncSnapshot: Equatable {
+        let revision: UInt64
+        let text: String
+    }
+
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
     @FocusState private var isFocused: Bool
     @State private var draftState = FyreTextDraftState()
 
@@ -60,25 +66,43 @@ struct TextField: View {
         return raw
     }
 
-    private var nameStyle: PersonNameComponents.FormatStyle.Style? {
-        node.attributeValue(for: "nameStyle", strategy: PersonNameComponentsFormatStyleStyleParseStrategy())
+    private var nameStyle: PersonNameComponents.FormatStyle.Style {
+        node.attributeValue(for: "nameStyle", strategy: PersonNameComponentsFormatStyleStyleParseStrategy()) ?? .medium
     }
 
     var body: some View {
         field
-            .disabled(isDisabled)
             .focused($isFocused)
             .onAppear {
                 if !draftState.hasLocalDraft || !isFocused {
-                    draftState.syncFromAuthoritative(currentText)
+                    draftState.syncFromAuthoritative(
+                        currentText,
+                        serverSyncRevision: node.serverControlSyncRevision
+                    )
                 }
                 let shouldFocus = !isDisabled && activeSession?.store.focusedNodeID == node.id
                 if isFocused != shouldFocus {
                     isFocused = shouldFocus
                 }
             }
-            .onChange(of: currentText) { _, updatedText in
-                draftState.handleAuthoritativeChange(updatedText, isFocused: isFocused)
+            .onChange(of: node.id) { _, _ in
+                draftState.syncFromAuthoritative(
+                    currentText,
+                    serverSyncRevision: node.serverControlSyncRevision
+                )
+            }
+            .onChange(of: node.instanceID) { _, _ in
+                draftState.syncFromAuthoritative(
+                    currentText,
+                    serverSyncRevision: node.serverControlSyncRevision
+                )
+            }
+            .onChange(of: ControlSyncSnapshot(revision: node.serverControlSyncRevision, text: currentText)) { _, snapshot in
+                draftState.handleAuthoritativeChange(
+                    snapshot.text,
+                    isFocused: isFocused,
+                    serverSyncRevision: snapshot.revision
+                )
             }
             .onChange(of: isDisabled) { _, disabled in
                 if disabled && isFocused {
@@ -87,21 +111,25 @@ struct TextField: View {
             }
             .onChange(of: isFocused) { _, focused in
                 if !focused {
-                    draftState.handleBlur()
+                    draftState.handleBlur(
+                        authoritative: currentText,
+                        serverSyncRevision: node.serverControlSyncRevision
+                    )
                 }
+                guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot else { return }
                 guard let activeSession else { return }
                 if focused {
                     guard !isDisabled else {
                         isFocused = false
                         return
                     }
-                    if activeSession.store.focusedNodeID != node.id {
+                    if activeSession.pendingFocusNodeID != node.id {
                         activeSession.setFocus(node.id)
                     }
                 } else {
                     let targetNodeID = node.id
                     Task { @MainActor in
-                        if !isFocused && activeSession.store.focusedNodeID == targetNodeID {
+                        if !isFocused && activeSession.pendingFocusNodeID == targetNodeID {
                             activeSession.setFocus(nil)
                         }
                     }
@@ -178,17 +206,13 @@ struct TextField: View {
                     plainField
                 }
             case "name":
-                if let nameStyle {
-                    let style: PersonNameComponents.FormatStyle = .name(style: nameStyle)
-                    SwiftUI.TextField(
-                        value: valueBinding(format: style),
-                        format: style,
-                        prompt: prompt.map(SwiftUI.Text.init)
-                    ) {
-                        label
-                    }
-                } else {
-                    plainField
+                let style: PersonNameComponents.FormatStyle = .name(style: nameStyle)
+                SwiftUI.TextField(
+                    value: valueBinding(format: style),
+                    format: style,
+                    prompt: prompt.map(SwiftUI.Text.init)
+                ) {
+                    label
                 }
             default:
                 plainField
@@ -210,6 +234,7 @@ struct TextField: View {
 
     private var label: some View {
         node.childrenViews()
+            .environment(\.fyreStackAxis, nil)
     }
 
     // MARK: - Binding Helpers
@@ -230,7 +255,8 @@ struct TextField: View {
             set: { newValue in
                 guard !isDisabled else { return }
                 let formatted = newValue.map(format.format) ?? ""
-                guard formatted != currentText || formatted != draftState.displayedText(authoritative: currentText) else {
+                let displayed = draftState.displayedText(authoritative: currentText)
+                guard formatted != currentText || formatted != displayed else {
                     return
                 }
                 let shouldDispatch = draftState.applyLocalEdit(
@@ -239,8 +265,14 @@ struct TextField: View {
                     isDisabled: isDisabled,
                     hasSession: activeSession != nil
                 )
-                if shouldDispatch {
-                    activeSession?.editControl(node.id, state: .text(value: formatted))
+                if shouldDispatch || activeSession == nil {
+                    FyreControlHelpers.editControl(
+                        node,
+                        state: .text(value: formatted),
+                        session: session,
+                        fyreContext: fyreContext,
+                        isFrozenSnapshot: isFrozenSnapshot
+                    )
                 }
             }
         )
@@ -253,14 +285,24 @@ struct TextField: View {
             },
             set: { newValue in
                 guard !isDisabled else { return }
+                let displayed = draftState.displayedText(authoritative: currentText)
+                guard newValue != displayed || newValue != currentText else {
+                    return
+                }
                 let shouldDispatch = draftState.applyLocalEdit(
                     newValue,
                     authoritative: currentText,
                     isDisabled: isDisabled,
                     hasSession: activeSession != nil
                 )
-                if shouldDispatch {
-                    activeSession?.editControl(node.id, state: .text(value: newValue))
+                if shouldDispatch || activeSession == nil {
+                    FyreControlHelpers.editControl(
+                        node,
+                        state: .text(value: newValue),
+                        session: session,
+                        fyreContext: fyreContext,
+                        isFrozenSnapshot: isFrozenSnapshot
+                    )
                 }
             }
         )

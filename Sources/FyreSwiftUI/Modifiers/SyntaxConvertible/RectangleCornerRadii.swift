@@ -2,38 +2,40 @@ import SwiftUI
 
 extension RectangleCornerRadii: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .call(let functionCall) = syntax else {
+        guard case .call(let functionCall) = syntax,
+              functionCall.isInitializerCall(for: "RectangleCornerRadii") else {
             return nil
         }
 
-        let isValidCall: Bool
-        switch functionCall.callee {
-        case .member(let base, "init"):
-            isValidCall = base == nil
-        case .identifier("RectangleCornerRadii"):
-            isValidCall = true
-        default:
-            isValidCall = false
-        }
+        var topLeading: CGFloat?
+        var bottomLeading: CGFloat?
+        var bottomTrailing: CGFloat?
+        var topTrailing: CGFloat?
 
-        guard isValidCall else {
-            return nil
+        for arg in functionCall.arguments {
+            switch arg.label {
+            case "topLeading":
+                guard topLeading == nil, let v = CGFloat(nonNegativeFiniteSyntax: arg.expression) else { return nil }
+                topLeading = v
+            case "bottomLeading":
+                guard bottomLeading == nil, let v = CGFloat(nonNegativeFiniteSyntax: arg.expression) else { return nil }
+                bottomLeading = v
+            case "bottomTrailing":
+                guard bottomTrailing == nil, let v = CGFloat(nonNegativeFiniteSyntax: arg.expression) else { return nil }
+                bottomTrailing = v
+            case "topTrailing":
+                guard topTrailing == nil, let v = CGFloat(nonNegativeFiniteSyntax: arg.expression) else { return nil }
+                topTrailing = v
+            default:
+                return nil
+            }
         }
-
-        let topLeading = Self.sanitizeCornerRadius(functionCall.argument(named: "topLeading", default: 0))
-        let bottomLeading = Self.sanitizeCornerRadius(functionCall.argument(named: "bottomLeading", default: 0))
-        let bottomTrailing = Self.sanitizeCornerRadius(functionCall.argument(named: "bottomTrailing", default: 0))
-        let topTrailing = Self.sanitizeCornerRadius(functionCall.argument(named: "topTrailing", default: 0))
 
         self.init(
-            topLeading: topLeading,
-            bottomLeading: bottomLeading,
-            bottomTrailing: bottomTrailing,
-            topTrailing: topTrailing
+            topLeading: topLeading ?? 0,
+            bottomLeading: bottomLeading ?? 0,
+            bottomTrailing: bottomTrailing ?? 0,
+            topTrailing: topTrailing ?? 0
         )
-    }
-
-    private static func sanitizeCornerRadius(_ value: CGFloat) -> CGFloat {
-        value.isFinite ? max(0, value) : 0
     }
 }

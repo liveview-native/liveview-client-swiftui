@@ -33,14 +33,12 @@ extension DigitalCrownRotationModifier: RuntimeViewModifier {
     public static var baseName: String { "digitalCrownRotation" }
 
     public init(syntax: ModifierCall) throws {
-        // Try to parse: digitalCrownRotation($binding)
-        if let firstArg = syntax.arguments.first,
-           let binding = NodeBinding<Double>(syntax: firstArg.expression) {
-            self = .binding(binding)
-            return
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DigitalCrownRotationModifier")
+        guard let firstArg = syntax.unlabeledArgument(at: 0),
+              let binding = NodeBinding<Double>(syntax: firstArg.expression) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DigitalCrownRotationModifier", argument: "detent")
         }
-
-        throw ModifierParseError.noMatchingVariant(modifier: "DigitalCrownRotationModifier", errors: [])
+        self = .binding(binding)
     }
 
     @ViewBuilder
@@ -56,12 +54,18 @@ private struct DigitalCrownRotationModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             switch modifier {
             case .binding(let nodeBinding):
-                content.digitalCrownRotation(nodeBinding.binding(node: node, session: session))
+                content.digitalCrownRotation(nodeBinding.binding(node: activeNode, session: activeSession))
             }
         } else {
             content

@@ -13,13 +13,36 @@ extension OnKeyPressModifier: RuntimeViewModifier {
     public static var baseName: String { "onKeyPress" }
 
     public init(syntax: ModifierCall) throws {
-        guard let firstArg = syntax.arguments.first,
-              let key = KeyEquivalent(syntax: firstArg.expression) else {
+        try syntax.validateArguments(
+            allowedLabels: ["action"],
+            maxUnlabeled: 1,
+            modifier: "OnKeyPressModifier"
+        )
+        guard let firstArg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnKeyPressModifier", argument: "key")
         }
+        guard let key = KeyEquivalent(syntax: firstArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OnKeyPressModifier",
+                argument: "key",
+                reason: "could not parse '\(firstArg.expression.boundedDescription())' as KeyEquivalent"
+            )
+        }
 
-        let action = syntax.argument(named: "action")
-            .flatMap({ $0.expression.identifierName }) ?? "keyPress"
+        let action: String
+        if let arg = syntax.argument(named: "action") {
+            guard let name = arg.expression.identifierName ?? String(syntax: arg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnKeyPressModifier",
+                    argument: "action",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            action = name
+        } else {
+            action = "keyPress"
+        }
 
         self = .onKeyPress(key: key, action: action)
     }
@@ -41,12 +64,18 @@ private struct OnKeyPressModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
         content.onKeyPress(key) {
-            guard let node, let session else { return .ignored }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !frozen, let activeNode, let activeSession else { return .ignored }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: ["key": keyDescription]
             )

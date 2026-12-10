@@ -56,6 +56,10 @@ extension SearchableModifier: RuntimeViewModifier {
             return
         }
 
+        if syntax.argument(named: "token") != nil || syntax.argument(named: "suggestedTokens") != nil {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SearchableModifier", argument: "tokens")
+        }
+
         self = .searchable(text: text, placement: placement, prompt: prompt)
     }
 
@@ -72,6 +76,48 @@ extension SearchableModifier: RuntimeViewModifier {
     }
 }
 
+@MainActor
+private enum SearchableBindingSupport {
+    static let jsonEncoder = JSONEncoder()
+    static let jsonDecoder = JSONDecoder()
+
+    static func textBinding(
+        for binding: NodeBinding<String>,
+        node: FyreNode,
+        session: FyreTabSession,
+        frozen: Bool
+    ) -> Binding<String> {
+        let _ = node.attributes[binding.attributeName]
+        let attributeName = binding.attributeName
+        let eventName = binding.eventName
+
+        return Binding(
+            get: {
+                node.attributeValue(for: attributeName) ?? ""
+            },
+            set: { newValue in
+                guard !frozen else { return }
+                let current = node.attributeValue(for: attributeName) ?? ""
+                guard current != newValue else { return }
+                let detailJSON: String
+                if let encoded = try? jsonEncoder.encode(newValue),
+                   let json = String(data: encoded, encoding: .utf8) {
+                    detailJSON = #"{"value":\#(json)}"#
+                } else {
+                    detailJSON = "{}"
+                }
+                session.updateBinding(
+                    node.id,
+                    attributeName: attributeName,
+                    value: newValue,
+                    eventName: eventName,
+                    detailJSON: detailJSON
+                )
+            }
+        )
+    }
+}
+
 /// Helper view that resolves the `NodeBinding` to a real SwiftUI `Binding`.
 private struct SearchableModifierBody<Content: View>: View {
     let text: NodeBinding<String>
@@ -81,10 +127,21 @@ private struct SearchableModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
-            let textBinding = text.binding(node: node, session: session)
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let textBinding = SearchableBindingSupport.textBinding(
+                for: text,
+                node: activeNode,
+                session: activeSession,
+                frozen: frozen
+            )
             if let prompt {
                 content.searchable(text: textBinding, placement: placement, prompt: prompt)
             } else {
@@ -125,26 +182,33 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     private func parseTokensBinding(
         _ binding: NodeBinding<String>,
         node: FyreNode,
-        session: FyreTabSession
+        session: FyreTabSession,
+        frozen: Bool
     ) -> Binding<[SearchToken]> {
         let _ = node.attributes[binding.attributeName]
         return Binding(
             get: {
                 guard let jsonString = node.attributeValue(for: binding.attributeName),
                       let data = jsonString.data(using: .utf8),
-                      let decoded = try? JSONDecoder().decode([SearchToken].self, from: data) else {
+                      let decoded = try? SearchableBindingSupport.jsonDecoder.decode([SearchToken].self, from: data) else {
                     return []
                 }
                 return decoded
             },
             set: { newValue in
-                guard let data = try? JSONEncoder().encode(newValue),
+                guard !frozen else { return }
+                guard let data = try? SearchableBindingSupport.jsonEncoder.encode(newValue),
                       let jsonString = String(data: data, encoding: .utf8) else {
+                    return
+                }
+                guard node.attributeValue(for: binding.attributeName) != jsonString else {
                     return
                 }
                 session.updateBinding(
@@ -159,25 +223,48 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
     }
 
     @ViewBuilder
-    private func renderToken(_ token: SearchToken, node: FyreNode, session: FyreTabSession) -> some View {
+    private func renderToken(
+        _ token: SearchToken,
+        node: FyreNode,
+        session: FyreTabSession,
+        namespace: Namespace.ID?
+    ) -> some View {
+        let boundContext = FyreRenderContext(
+            session: session,
+            node: node,
+            namespace: namespace,
+            isFrozenSnapshot: isFrozenSnapshot || fyreContext.isFrozenSnapshot
+        )
         if let templateName = tokenTemplate.reference, node.hasTemplate(templateName) {
             tokenTemplate
-                .environment(node)
-                .fyreSessionEnvironment(session, namespace: fyreNamespace)
                 .environment(\.searchToken, token)
+                .environment(\.fyreStackAxis, nil)
+                .environment(\.fyreContext, boundContext)
+                .environment(node)
+                .fyreSessionEnvironment(session, namespace: namespace)
         } else {
             SwiftUI.Text(token.label)
         }
     }
 
     var body: some View {
-        if let node, let session {
-            let textBinding = text.binding(node: node, session: session)
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let activeNamespace = fyreNamespace ?? fyreContext.namespace
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let textBinding = SearchableBindingSupport.textBinding(
+                for: text,
+                node: activeNode,
+                session: activeSession,
+                frozen: frozen
+            )
             #if !os(tvOS) && !os(watchOS)
-            let tokensBinding = parseTokensBinding(tokens, node: node, session: session)
+            let tokensBinding = parseTokensBinding(tokens, node: activeNode, session: activeSession, frozen: frozen)
 
             if let suggestedTokens {
-                let suggestedBinding = parseTokensBinding(suggestedTokens, node: node, session: session)
+                let suggestedBinding = parseTokensBinding(suggestedTokens, node: activeNode, session: activeSession, frozen: frozen)
 
                 if let prompt {
                     content.searchable(
@@ -187,7 +274,7 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
                         placement: placement,
                         prompt: prompt
                     ) { token in
-                        renderToken(token, node: node, session: session)
+                        renderToken(token, node: activeNode, session: activeSession, namespace: activeNamespace)
                     }
                 } else {
                     content.searchable(
@@ -196,7 +283,7 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
                         suggestedTokens: suggestedBinding,
                         placement: placement
                     ) { token in
-                        renderToken(token, node: node, session: session)
+                        renderToken(token, node: activeNode, session: activeSession, namespace: activeNamespace)
                     }
                 }
             } else {
@@ -207,7 +294,7 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
                         placement: placement,
                         prompt: prompt
                     ) { token in
-                        renderToken(token, node: node, session: session)
+                        renderToken(token, node: activeNode, session: activeSession, namespace: activeNamespace)
                     }
                 } else {
                     content.searchable(
@@ -215,7 +302,7 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
                         tokens: tokensBinding,
                         placement: placement
                     ) { token in
-                        renderToken(token, node: node, session: session)
+                        renderToken(token, node: activeNode, session: activeSession, namespace: activeNamespace)
                     }
                 }
             }
@@ -234,8 +321,7 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
 
 extension SearchFieldPlacement: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        if case .member(let base, let name) = syntax,
-           base == nil {
+        if let name = syntax.memberName(allowingBase: "SearchFieldPlacement") {
             switch name {
             case "automatic":
                 self = .automatic
@@ -257,10 +343,10 @@ extension SearchFieldPlacement: SyntaxConvertible {
 
         #if os(iOS)
         if case .call(let functionCall) = syntax,
-           case .member(let base, "navigationBarDrawer") = functionCall.callee,
-           base == nil {
-            if let displayModeArg = functionCall.arguments.first(where: { $0.label == "displayMode" }) {
-                guard let displayMode = SearchFieldPlacement.NavigationBarDrawerDisplayMode(syntax: displayModeArg.expression) else {
+           functionCall.callee.memberName(allowingBase: "SearchFieldPlacement") == "navigationBarDrawer" {
+            if let displayModeArg = functionCall.argument(named: "displayMode") {
+                guard functionCall.arguments.count == 1,
+                      let displayMode = SearchFieldPlacement.NavigationBarDrawerDisplayMode(syntax: displayModeArg.expression) else {
                     return nil
                 }
                 self = .navigationBarDrawer(displayMode: displayMode)
@@ -280,8 +366,10 @@ extension SearchFieldPlacement: SyntaxConvertible {
 #if os(iOS)
 extension SearchFieldPlacement.NavigationBarDrawerDisplayMode: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax,
-              base == nil else {
+        guard let name = syntax.memberName(allowingBases: [
+            "SearchFieldPlacement.NavigationBarDrawerDisplayMode",
+            "NavigationBarDrawerDisplayMode"
+        ]) else {
             return nil
         }
 

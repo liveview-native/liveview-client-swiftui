@@ -11,30 +11,51 @@ extension AspectRatioModifier: RuntimeViewModifier {
     public static var baseName: String { "aspectRatio" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGSize(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AspectRatioModifier", argument: "aspectRatio")
-            }
-            guard let contentMode = syntax.argument(named: "contentMode").flatMap({ SwiftUICore.ContentMode(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AspectRatioModifier", argument: "contentMode")
-            }
-            self = .aspectRatioWithCoreFoundationCGSizeSwiftUICoreContentMode(value0, contentMode: contentMode)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: ["contentMode"], maxUnlabeled: 1, modifier: "AspectRatioModifier")
+
+        guard let contentModeArg = syntax.argument(named: "contentMode") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AspectRatioModifier", argument: "contentMode")
         }
-        do {
-            let value0: CoreFoundation.CGFloat? = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
-            guard let contentMode = syntax.argument(named: "contentMode").flatMap({ SwiftUICore.ContentMode(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AspectRatioModifier", argument: "contentMode")
-            }
-            self = .aspectRatioWithCoreFoundationCGFloatOptionalSwiftUICoreContentMode(value0, contentMode: contentMode)
-            return
-        } catch {
-            errors.append(error)
+        guard let contentMode = SwiftUICore.ContentMode(syntax: contentModeArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "AspectRatioModifier",
+                argument: "contentMode",
+                reason: "could not parse '\(contentModeArg.expression.boundedDescription())' as ContentMode"
+            )
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "AspectRatioModifier", errors: errors)
+
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            self = .aspectRatioWithCoreFoundationCGFloatOptionalSwiftUICoreContentMode(nil, contentMode: contentMode)
+            return
+        }
+
+        if arg0.expression.isNil {
+            self = .aspectRatioWithCoreFoundationCGFloatOptionalSwiftUICoreContentMode(nil, contentMode: contentMode)
+            return
+        }
+
+        if let size = CoreFoundation.CGSize(syntax: arg0.expression) {
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AspectRatioModifier",
+                    argument: "aspectRatio",
+                    reason: "aspectRatio CGSize dimensions must be finite and > 0"
+                )
+            }
+            self = .aspectRatioWithCoreFoundationCGSizeSwiftUICoreContentMode(size, contentMode: contentMode)
+            return
+        }
+
+        if let ratio = CoreFoundation.CGFloat(positiveFiniteSyntax: arg0.expression) {
+            self = .aspectRatioWithCoreFoundationCGFloatOptionalSwiftUICoreContentMode(ratio, contentMode: contentMode)
+            return
+        }
+
+        throw ModifierParseError.invalidArgumentValue(
+            modifier: "AspectRatioModifier",
+            argument: "aspectRatio",
+            reason: "expected a finite positive CGFloat, positive CGSize, or nil"
+        )
     }
     private static func sanitizeRatio(_ value: CoreFoundation.CGFloat?) -> CoreFoundation.CGFloat? {
         guard let value, value.isFinite, value > 0 else { return nil }

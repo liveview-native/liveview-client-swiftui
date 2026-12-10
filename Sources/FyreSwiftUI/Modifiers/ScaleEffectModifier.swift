@@ -17,6 +17,9 @@ extension ScaleEffectModifier: RuntimeViewModifier {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGSize(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "ScaleEffectModifier", argument: "scale")
             }
+            guard value0.width.isFinite, value0.height.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "ScaleEffectModifier", argument: "scale", reason: "scale dimensions must be finite")
+            }
             let anchor: SwiftUICore.UnitPoint = try syntax.parseDefaultArgument(named: "anchor", default: .center, modifier: "ScaleEffectModifier")
             self = .scaleEffectWithCoreFoundationCGSizeSwiftUICoreUnitPoint(value0, anchor: anchor)
             return
@@ -25,7 +28,7 @@ extension ScaleEffectModifier: RuntimeViewModifier {
         }
         do {
             try syntax.validateArguments(allowedLabels: ["anchor"], maxUnlabeled: 1, modifier: "ScaleEffectModifier")
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
+            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(finiteSyntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "ScaleEffectModifier", argument: "s")
             }
             let anchor: SwiftUICore.UnitPoint = try syntax.parseDefaultArgument(named: "anchor", default: .center, modifier: "ScaleEffectModifier")
@@ -38,6 +41,12 @@ extension ScaleEffectModifier: RuntimeViewModifier {
             try syntax.validateArguments(allowedLabels: ["x", "y", "anchor"], maxUnlabeled: 0, modifier: "ScaleEffectModifier")
             let x: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "x", default: 1.0, modifier: "ScaleEffectModifier")
             let y: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "y", default: 1.0, modifier: "ScaleEffectModifier")
+            guard x.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "ScaleEffectModifier", argument: "x", reason: "x scale must be finite")
+            }
+            guard y.isFinite else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "ScaleEffectModifier", argument: "y", reason: "y scale must be finite")
+            }
             let anchor: SwiftUICore.UnitPoint = try syntax.parseDefaultArgument(named: "anchor", default: .center, modifier: "ScaleEffectModifier")
             self = .scaleEffectWithCoreFoundationCGFloatCoreFoundationCGFloatSwiftUICoreUnitPoint(x: x, y: y, anchor: anchor)
             return

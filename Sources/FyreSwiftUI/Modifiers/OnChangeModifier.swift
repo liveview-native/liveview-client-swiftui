@@ -11,12 +11,50 @@ extension OnChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onChange" }
 
     public init(syntax: ModifierCall) throws {
-        guard let attributeName = syntax.argument(named: "of").flatMap({ $0.expression.identifierName }) else {
+        try syntax.validateArguments(
+            allowedLabels: ["of", "initial", "perform"],
+            maxUnlabeled: 0,
+            modifier: "OnChangeModifier"
+        )
+        guard let ofArg = syntax.argument(named: "of") else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnChangeModifier", argument: "of")
         }
+        guard let rawAttributeName = ofArg.expression.identifierName else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OnChangeModifier",
+                argument: "of",
+                reason: "expected an attribute identifier"
+            )
+        }
+        let attributeName = rawAttributeName.hasPrefix("$") ? String(rawAttributeName.dropFirst()) : rawAttributeName
+        guard !attributeName.isEmpty else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "OnChangeModifier",
+                argument: "of",
+                reason: "attribute identifier must not be empty"
+            )
+        }
 
-        let initial = syntax.argument(named: "initial").flatMap({ Bool(syntax: $0.expression) }) ?? false
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "\(attributeName)Changed"
+        let initial: Bool = try syntax.parseDefaultArgument(
+            named: "initial",
+            default: false,
+            modifier: "OnChangeModifier"
+        )
+
+        let perform: String
+        if let performArg = syntax.argument(named: "perform") {
+            guard let name = performArg.expression.identifierName ?? String(syntax: performArg.expression),
+                  !name.isEmpty else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "OnChangeModifier",
+                    argument: "perform",
+                    reason: "expected an event name identifier or string literal"
+                )
+            }
+            perform = name
+        } else {
+            perform = "\(attributeName)Changed"
+        }
 
         self = .onChange(of: attributeName, initial: initial, perform: perform)
     }
@@ -38,16 +76,19 @@ private struct OnChangeModifierBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
-
-    private var observedValue: String? {
-        node?.attributeValue(for: attributeName)
-    }
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+        let observedValue = activeNode?.attributeValue(for: attributeName)
+
         content.onChange(of: observedValue, initial: initial) { oldValue, newValue in
-            guard let node, let session else { return }
-            session.dispatchCustomEvent(
-                node.id,
+            guard !frozen, let activeNode, let activeSession else { return }
+            activeSession.dispatchCustomEvent(
+                activeNode.id,
                 name: eventName,
                 detail: [
                     "oldValue": oldValue ?? NSNull(),

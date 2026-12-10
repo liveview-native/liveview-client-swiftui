@@ -11,6 +11,7 @@ extension DialogSeverityModifier: RuntimeViewModifier {
     public static var baseName: String { "dialogSeverity" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DialogSeverityModifier")
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.DialogSeverity(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DialogSeverityModifier", argument: "severity")
         }

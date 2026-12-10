@@ -12,32 +12,30 @@ extension DigitalCrownAccessoryModifier: RuntimeViewModifier {
     public static var baseName: String { "digitalCrownAccessory" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
+        if syntax.argument(named: "content") != nil {
+            try syntax.validateArguments(allowedLabels: ["content"], maxUnlabeled: 0, modifier: "DigitalCrownAccessoryModifier")
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DigitalCrownAccessoryModifier", argument: "content")
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "DigitalCrownAccessoryModifier",
+                    argument: "content",
+                    reason: "expected template reference identifier"
+                )
             }
             self = .digitalCrownAccessoryWithView(content: content)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "DigitalCrownAccessoryModifier", argument: "visibility")
-            }
-            self = .digitalCrownAccessoryWithSwiftUICoreVisibility(value0)
-            return
-        } catch {
-            errors.append(error)
+
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DigitalCrownAccessoryModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Visibility(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "DigitalCrownAccessoryModifier", argument: "visibility")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "DigitalCrownAccessoryModifier", errors: errors)
+        self = .digitalCrownAccessoryWithSwiftUICoreVisibility(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .digitalCrownAccessoryWithView(content: let content):
-            _content.digitalCrownAccessory(content: { content })
+            _content.digitalCrownAccessory(content: { content.environment(\.fyreStackAxis, nil) })
         case .digitalCrownAccessoryWithSwiftUICoreVisibility(let value0):
             _content.digitalCrownAccessory(value0)
         }

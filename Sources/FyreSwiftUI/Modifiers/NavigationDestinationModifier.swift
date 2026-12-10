@@ -119,17 +119,32 @@ private struct NavigationDestinationForValueBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let activeNamespace = fyreNamespace ?? fyreContext.namespace
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let boundContext = FyreRenderContext(
+                session: activeSession,
+                node: activeNode,
+                namespace: activeNamespace,
+                isFrozenSnapshot: frozen
+            )
             // Use String as the navigation value type
             content.navigationDestination(for: String.self) { value in
                 // Set the navigation value on the destination's environment
                 destination
-                    .environment(node)
-                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
                     .environment(\.navigationValue, value)
+                    .environment(\.fyreStackAxis, nil)
+                    .environment(\.fyreContext, boundContext)
+                    .environment(activeNode)
+                    .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
             }
         } else {
             content
@@ -145,14 +160,30 @@ private struct NavigationDestinationIsPresentedBody<Content: View>: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
-            content.navigationDestination(isPresented: isPresented.binding(node: node, session: session)) {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let activeNamespace = fyreNamespace ?? fyreContext.namespace
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
+            let boundContext = FyreRenderContext(
+                session: activeSession,
+                node: activeNode,
+                namespace: activeNamespace,
+                isFrozenSnapshot: frozen
+            )
+            let binding = frozen ? .constant(false) : isPresented.binding(node: activeNode, session: activeSession)
+            content.navigationDestination(isPresented: binding) {
                 destination
-                    .environment(node)
-                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                    .environment(\.fyreStackAxis, nil)
+                    .environment(\.fyreContext, boundContext)
+                    .environment(activeNode)
+                    .fyreSessionEnvironment(activeSession, namespace: activeNamespace)
             }
         } else {
             content

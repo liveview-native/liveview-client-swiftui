@@ -16,12 +16,30 @@ extension FileMoverModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
+        try syntax.validateArguments(
+            allowedLabels: ["isPresented", "file", "onCompletion"],
+            maxUnlabeled: 0,
+            modifier: "FileMoverModifier"
+        )
         guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FileMoverModifier", argument: "isPresented")
         }
 
-        let file: URL? = syntax.argument(named: "file").flatMap({ URL(syntax: $0.expression) })
-        let onCompletion = syntax.argument(named: "onCompletion")?.expression.identifierName ?? "fileMoveCompleted"
+        let file: URL? = try syntax.parseOptionalArgument(named: "file", modifier: "FileMoverModifier")
+
+        let onCompletion: String
+        if let onCompletionArg = syntax.argument(named: "onCompletion") {
+            guard let name = onCompletionArg.expression.identifierName else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "FileMoverModifier",
+                    argument: "onCompletion",
+                    reason: "expected event handler identifier"
+                )
+            }
+            onCompletion = name
+        } else {
+            onCompletion = "fileMoveCompleted"
+        }
 
         self = .fileMover(
             isPresented: isPresented,
@@ -50,16 +68,23 @@ private struct FileMoverModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+
+    private var activeNode: FyreNode? { node ?? fyreContext.node }
+    private var activeSession: FyreTabSession? { session ?? fyreContext.session }
+    private var effectiveFrozen: Bool { isFrozenSnapshot || fyreContext.isFrozenSnapshot }
 
     var body: some View {
-        if let node, let session {
+        if !effectiveFrozen, let activeNode, let activeSession {
             switch modifier {
             case .fileMover(let isPresented, let file, let onCompletion):
                 content.fileMover(
-                    isPresented: isPresented.binding(node: node, session: session),
+                    isPresented: isPresented.binding(node: activeNode, session: activeSession),
                     file: file
                 ) { result in
-                    dispatchCompletionEvent(result: result, eventName: onCompletion, node: node, session: session)
+                    guard !effectiveFrozen else { return }
+                    dispatchCompletionEvent(result: result, eventName: onCompletion, node: activeNode, session: activeSession)
                 }
             }
         } else {

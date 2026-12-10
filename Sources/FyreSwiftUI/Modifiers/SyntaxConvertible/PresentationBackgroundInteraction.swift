@@ -4,7 +4,7 @@ import SwiftUI
 extension PresentationBackgroundInteraction: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
         // Handle member access like .automatic, .enabled, .disabled
-        if case .member(_, let name) = syntax {
+        if let name = syntax.memberName(allowingBase: "PresentationBackgroundInteraction") {
             switch name {
             case "automatic": self = .automatic
             case "enabled": self = .enabled
@@ -16,18 +16,12 @@ extension PresentationBackgroundInteraction: SyntaxConvertible {
 
         // Handle function calls like .enabled(upThrough: .medium)
         if case .call(let functionCall) = syntax,
-           case .member(_, let name) = functionCall.callee {
-            switch name {
-            case "enabled":
-                // .enabled(upThrough: detent)
-                if let upThroughArg = functionCall.argument(named: "upThrough"),
-                   let detent = PresentationDetent(syntax: upThroughArg.expression) {
-                    self = .enabled(upThrough: detent)
-                    return
-                }
-            default:
-                break
-            }
+           functionCall.callee.memberName(allowingBase: "PresentationBackgroundInteraction") == "enabled",
+           functionCall.arguments.count == 1,
+           let upThroughArg = functionCall.argument(named: "upThrough"),
+           let detent = PresentationDetent(syntax: upThroughArg.expression) {
+            self = .enabled(upThrough: detent)
+            return
         }
 
         return nil

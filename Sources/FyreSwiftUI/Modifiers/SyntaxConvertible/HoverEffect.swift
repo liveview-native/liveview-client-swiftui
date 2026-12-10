@@ -4,7 +4,7 @@ import SwiftUI
 @available(iOS 13.4, tvOS 16.0, *)
 extension HoverEffect: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(_, let name) = syntax else {
+        guard let name = syntax.memberName(allowingBase: "HoverEffect") else {
             return nil
         }
 

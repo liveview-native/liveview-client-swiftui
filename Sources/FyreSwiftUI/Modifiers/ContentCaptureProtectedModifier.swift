@@ -25,7 +25,8 @@ extension ContentCaptureProtectedModifier: RuntimeViewModifier {
     public static var baseName: String { "contentCaptureProtected" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: Swift.Bool = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ContentCaptureProtectedModifier")
+        let value0: Swift.Bool = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "isProtected", default: true, modifier: "ContentCaptureProtectedModifier")
         self = .contentCaptureProtected(value0)
     }
 

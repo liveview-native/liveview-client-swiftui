@@ -14,6 +14,12 @@ extension SafeAreaBarModifier: RuntimeViewModifier {
     public static var baseName: String { "safeAreaBar" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(
+            allowedLabels: ["edge", "alignment", "spacing", "content"],
+            maxUnlabeled: 0,
+            modifier: "SafeAreaBarModifier"
+        )
+
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
@@ -21,10 +27,33 @@ extension SafeAreaBarModifier: RuntimeViewModifier {
                 guard let edge = syntax.argument(named: "edge").flatMap({ SwiftUICore.VerticalEdge(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaBarModifier", argument: "edge")
                 }
-                let alignment: SwiftUICore.HorizontalAlignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.HorizontalAlignment(syntax: $0.expression) }) ?? .center
-                let spacing: CoreFoundation.CGFloat? = syntax.argument(named: "spacing").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
-                guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+                let alignment: SwiftUICore.HorizontalAlignment = try syntax.parseDefaultArgument(
+                    named: "alignment",
+                    default: .center,
+                    modifier: "SafeAreaBarModifier"
+                )
+                let spacing: CoreFoundation.CGFloat? = try syntax.parseOptionalArgument(
+                    named: "spacing",
+                    modifier: "SafeAreaBarModifier"
+                )
+                if let spacing {
+                    guard spacing.isFinite else {
+                        throw ModifierParseError.invalidArgumentValue(
+                            modifier: "SafeAreaBarModifier",
+                            argument: "spacing",
+                            reason: "spacing must be finite"
+                        )
+                    }
+                }
+                guard let contentArg = syntax.argument(named: "content") else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaBarModifier", argument: "content")
+                }
+                guard let content = ViewReference(syntax: contentArg.expression) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "SafeAreaBarModifier",
+                        argument: "content",
+                        reason: "expected a template slot identifier"
+                    )
                 }
                 self = .safeAreaBarWithSwiftUICoreVerticalEdgeSwiftUICoreHorizontalAlignmentCoreFoundationCGFloatOptionalView(edge: edge, alignment: alignment, spacing: spacing as Any, content: content)
                 return
@@ -39,10 +68,33 @@ extension SafeAreaBarModifier: RuntimeViewModifier {
                 guard let edge = syntax.argument(named: "edge").flatMap({ SwiftUICore.HorizontalEdge(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaBarModifier", argument: "edge")
                 }
-                let alignment: SwiftUICore.VerticalAlignment = syntax.argument(named: "alignment").flatMap({ SwiftUICore.VerticalAlignment(syntax: $0.expression) }) ?? .center
-                let spacing: CoreFoundation.CGFloat? = syntax.argument(named: "spacing").flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) ?? nil
-                guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
+                let alignment: SwiftUICore.VerticalAlignment = try syntax.parseDefaultArgument(
+                    named: "alignment",
+                    default: .center,
+                    modifier: "SafeAreaBarModifier"
+                )
+                let spacing: CoreFoundation.CGFloat? = try syntax.parseOptionalArgument(
+                    named: "spacing",
+                    modifier: "SafeAreaBarModifier"
+                )
+                if let spacing {
+                    guard spacing.isFinite else {
+                        throw ModifierParseError.invalidArgumentValue(
+                            modifier: "SafeAreaBarModifier",
+                            argument: "spacing",
+                            reason: "spacing must be finite"
+                        )
+                    }
+                }
+                guard let contentArg = syntax.argument(named: "content") else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "SafeAreaBarModifier", argument: "content")
+                }
+                guard let content = ViewReference(syntax: contentArg.expression) else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "SafeAreaBarModifier",
+                        argument: "content",
+                        reason: "expected a template slot identifier"
+                    )
                 }
                 self = .safeAreaBarWithSwiftUICoreHorizontalEdgeSwiftUICoreVerticalAlignmentCoreFoundationCGFloatOptionalView(edge: edge, alignment: alignment, spacing: spacing as Any, content: content)
                 return
@@ -53,31 +105,63 @@ extension SafeAreaBarModifier: RuntimeViewModifier {
         #endif
         throw ModifierParseError.noMatchingVariant(modifier: "SafeAreaBarModifier", errors: errors)
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
-        switch self {
+        SafeAreaBarModifierBody(modifier: self, content: _content)
+    }
+}
+
+private struct SafeAreaBarModifierBody: View {
+    let modifier: SafeAreaBarModifier
+    let content: SafeAreaBarModifier.Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        switch modifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .safeAreaBarWithSwiftUICoreVerticalEdgeSwiftUICoreHorizontalAlignmentCoreFoundationCGFloatOptionalView(edge: let edgeAny, alignment: let alignmentAny, spacing: let spacingAny, content: let contentAny):
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
-                if let edge = edgeAny as? SwiftUICore.VerticalEdge, let alignment = alignmentAny as? SwiftUICore.HorizontalAlignment, let spacing = spacingAny as? CoreFoundation.CGFloat?, let content = contentAny as? ViewReference {
-        _content.safeAreaBar(edge: edge, alignment: alignment, spacing: spacing, content: { content })
-    } else {
-        _content
-    }
+                if let edge = edgeAny as? SwiftUICore.VerticalEdge,
+                   let alignment = alignmentAny as? SwiftUICore.HorizontalAlignment,
+                   let spacing = spacingAny as? CoreFoundation.CGFloat?,
+                   let barContent = contentAny as? ViewReference {
+                    content.safeAreaBar(edge: edge, alignment: alignment, spacing: spacing) {
+                        barContent
+                            .environment(activeNode)
+                            .environment(\.fyreContext, boundContext)
+                            .environment(\.fyreStackAxis, nil)
+                    }
+                } else {
+                    content
+                }
             } else {
-                _content
+                content
             }
         #endif
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         case .safeAreaBarWithSwiftUICoreHorizontalEdgeSwiftUICoreVerticalAlignmentCoreFoundationCGFloatOptionalView(edge: let edgeAny, alignment: let alignmentAny, spacing: let spacingAny, content: let contentAny):
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, visionOS 26.0, watchOS 26.0, *) {
-                if let edge = edgeAny as? SwiftUICore.HorizontalEdge, let alignment = alignmentAny as? SwiftUICore.VerticalAlignment, let spacing = spacingAny as? CoreFoundation.CGFloat?, let content = contentAny as? ViewReference {
-        _content.safeAreaBar(edge: edge, alignment: alignment, spacing: spacing, content: { content })
-    } else {
-        _content
-    }
+                if let edge = edgeAny as? SwiftUICore.HorizontalEdge,
+                   let alignment = alignmentAny as? SwiftUICore.VerticalAlignment,
+                   let spacing = spacingAny as? CoreFoundation.CGFloat?,
+                   let barContent = contentAny as? ViewReference {
+                    content.safeAreaBar(edge: edge, alignment: alignment, spacing: spacing) {
+                        barContent
+                            .environment(activeNode)
+                            .environment(\.fyreContext, boundContext)
+                            .environment(\.fyreStackAxis, nil)
+                    }
+                } else {
+                    content
+                }
             } else {
-                _content
+                content
             }
         #endif
         }

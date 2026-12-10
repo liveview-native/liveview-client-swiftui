@@ -14,13 +14,22 @@ extension AlignmentGuideModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
+        try syntax.validateArguments(allowedLabels: ["computeValue"], maxUnlabeled: 1, modifier: "AlignmentGuideModifier")
+
         // Try parsing as HorizontalAlignment
         do {
-            guard let alignment = (syntax.arguments.first).flatMap({ HorizontalAlignment(syntax: $0.expression) }) else {
+            guard let alignment = syntax.unlabeledArgument(at: 0).flatMap({ HorizontalAlignment(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AlignmentGuideModifier", argument: "alignment")
             }
-            guard let computeValue = syntax.argument(named: "computeValue").flatMap({ CGFloat(syntax: $0.expression) }) else {
+            guard let computeValueArg = syntax.argument(named: "computeValue") else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AlignmentGuideModifier", argument: "computeValue")
+            }
+            guard let computeValue = CGFloat(finiteSyntax: computeValueArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AlignmentGuideModifier",
+                    argument: "computeValue",
+                    reason: "computeValue must be a finite number"
+                )
             }
             self = .horizontal(alignment, computeValue: computeValue)
             return
@@ -30,11 +39,18 @@ extension AlignmentGuideModifier: RuntimeViewModifier {
 
         // Try parsing as VerticalAlignment
         do {
-            guard let alignment = (syntax.arguments.first).flatMap({ VerticalAlignment(syntax: $0.expression) }) else {
+            guard let alignment = syntax.unlabeledArgument(at: 0).flatMap({ VerticalAlignment(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AlignmentGuideModifier", argument: "alignment")
             }
-            guard let computeValue = syntax.argument(named: "computeValue").flatMap({ CGFloat(syntax: $0.expression) }) else {
+            guard let computeValueArg = syntax.argument(named: "computeValue") else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AlignmentGuideModifier", argument: "computeValue")
+            }
+            guard let computeValue = CGFloat(finiteSyntax: computeValueArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "AlignmentGuideModifier",
+                    argument: "computeValue",
+                    reason: "computeValue must be a finite number"
+                )
             }
             self = .vertical(alignment, computeValue: computeValue)
             return
@@ -49,9 +65,17 @@ extension AlignmentGuideModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .horizontal(let alignment, computeValue: let value):
-            _content.alignmentGuide(alignment) { _ in value }
+            if value.isFinite {
+                _content.alignmentGuide(alignment) { _ in value }
+            } else {
+                _content
+            }
         case .vertical(let alignment, computeValue: let value):
-            _content.alignmentGuide(alignment) { _ in value }
+            if value.isFinite {
+                _content.alignmentGuide(alignment) { _ in value }
+            } else {
+                _content
+            }
         }
     }
 }

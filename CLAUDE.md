@@ -1,465 +1,242 @@
-# AGENTS.md
+# CLAUDE.md
 
-## Build & Test Commands
+Engineering guide for **FyreSwiftUI** — a zero-dependency Swift 6 multiplatform SwiftUI rendering runtime for VML (View Markup Language) documents across **iOS 18+, macOS 15+, tvOS 18+, watchOS 11+, and visionOS 2+**.
+
+## Package Architecture
+
+`Package.swift` uses `swift-tools-version: 6.2` with **zero external package dependencies** (`dependencies: []`):
+
+| Target / Folder | Role |
+| --- | --- |
+| `Sources/FyreBridge` | Actor-agnostic protocol and value layer (`FyreEngineHost`, `FyreHostDelegate`, `RenderCommit`, `RenderOp`, `FyreSubtreeNode`, `FyreInputEvent`, `FyreControlState`, `GeometrySnapshot`, `LocalVMLMockHost`, `ProgrammaticMockHost`). Uses `Sendable` value types and `Synchronization.Mutex` with no `@MainActor` coupling. |
+| `Sources/FyreSwiftUI` | `@MainActor` + `@Observable` SwiftUI runtime: `FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreNode`, `NodeView`, `NavigationCoordinator`, `FyreElementRegistry`, `FyreDiagnostics`, zero-dependency `ModifierSyntaxParser` + LRU-cached `ModifierParser`, 142 `SyntaxConvertible` converters, 434 hand-maintained SwiftUI modifiers, and 58 SwiftUI view files. |
+| `Sources/FyreShowcaseKit` | Shared 12-screen interactive showcase (`ShowcaseController`, `ShowcaseRootView`, `ShowcaseRoute`, and platform-tailored VML fixtures for iOS/macOS/visionOS, tvOS, and watchOS). |
+| `Sources/FyrePreviewApp` | SwiftPM CLI/desktop showcase runner (`swift run FyrePreviewApp`). |
+| `Example/FyreShowcase` | Multiplatform Xcode app (iPhone, iPad, Mac, Apple Vision Pro, Apple TV, Apple Watch) generated from `project.yml` via XcodeGen. |
+| `Tests/FyreBridgeTests`, `Tests/FyreSwiftUITests` | Swift Testing (`Testing`) suites covering hosts, geometry, parser, modifiers, views, navigation, resiliency, and showcase fixtures. |
+
+## Build, Test & Showcase Commands
+
 ```bash
-swift build                              # Build all targets
-swift build --target LightpandaClient    # Build specific target
-swift test                               # Run all tests
-swift test --filter "testName"           # Run single test by name
+swift build                                      # Build all SwiftPM targets
+swift build --target FyreSwiftUI                 # Build a single target
+swift test                                       # Run all unit tests
+swift test --filter "ModifierParserTests"        # Run a filtered test suite/case
+
+# Run the 12-screen showcase via SwiftPM (macOS)
+swift run FyrePreviewApp
+swift run FyrePreviewApp --route /navigation
+swift run FyrePreviewApp --route=/benchmark
+
+# Build & launch the multiplatform Xcode app across Apple Simulators & macOS
+./scripts/run-showcase.sh list                   # List available simulators & min OS compatibility
+./scripts/run-showcase.sh macos                  # Native macOS .app bundle
+./scripts/run-showcase.sh iphone                 # iPhone Simulator (iOS 18.0+)
+./scripts/run-showcase.sh ipad                   # iPad Simulator (iOS 18.0+)
+./scripts/run-showcase.sh vision                 # Apple Vision Pro Simulator (visionOS 2.0+)
+./scripts/run-showcase.sh watch                  # Apple Watch Simulator (watchOS 11.0+)
+./scripts/run-showcase.sh tv                     # Apple TV Simulator (tvOS 18.0+)
+./scripts/run-showcase.sh multi                  # Side-by-side multi-simulator launch
+./scripts/run-showcase.sh all                    # Launch across all 5 Apple simulator families
+./scripts/run-showcase.sh xcode                  # Open Example/FyreShowcase/FyreShowcase.xcodeproj
 ```
 
-## Code Style Guidelines
+## Code Style & Concurrency Guidelines
 
 ### Imports
-Order: System frameworks → Package dependencies → Local modules
+Order: System frameworks (`Foundation`, `Observation`, `os`, `SwiftUI`, `Synchronization`, etc.) → Local modules (`FyreBridge`, `FyreSwiftUI`, `FyreShowcaseKit`).
 
-### Naming Conventions
-- **Types/Protocols**: PascalCase (`LightpandaRenderer`, `ElementLibrary`)
-- **Variables/Functions**: camelCase (`nodeRegistry`, `render()`)
-- **Enum Cases**: camelCase (`element`, `documentUpdated`)
+### Naming & Type Patterns
+- **Types / Protocols**: `PascalCase` (`FyreEngine`, `FyreTabSession`, `FyreNodeStore`, `RuntimeViewModifier`).
+- **Variables / Functions / Enum Cases**: `camelCase`.
+- **Swift 6 Strict Concurrency**:
+  - Mark UI/runtime classes `@MainActor` (`FyreEngine`, `FyreTabSession`, `FyreNodeStore`, `FyreNode`, `FyreElementRegistry`, `ModifierParser`, `ShowcaseController`).
+  - Keep `FyreBridge` types actor-agnostic `Sendable`, using `Synchronization.Mutex` for cross-thread shared state (`GeometrySnapshot`, mock hosts). Never invoke caller closures or release caller-owned objects while holding a `Mutex`.
+  - Use `@Observable` for reactive SwiftUI state and `final class` for non-inheritable reference types.
+  - Do not use `isolated deinit` unless gated to macOS 15.4+ / iOS 18.4+ (deployment targets are iOS 18.0 / macOS 15.0 / tvOS 18.0 / watchOS 11.0 / visionOS 2.0).
+  - Use iterative DFS / iterative teardown on DOM and snapshot trees (`FyreNode`, `FyreNodeSnapshot`, `FyreSubtreeNode`) to prevent stack overflow on deeply nested documents.
+- **SwiftUI Type Collisions**:
+  - `FyreSwiftUI` defines internal view structs sharing SwiftUI names (`Text`, `Button`, `Toggle`, `Group`, `List`, `VStack`, etc.).
+  - Always qualify the underlying framework type with `SwiftUI.` (e.g., `SwiftUI.Group`, `SwiftUI.Toggle`, `SwiftUI.Text`) inside view implementations.
 
-### Class Patterns
-- Use `@MainActor` on UI/FFI-interacting classes
-- Use `@Observable` for reactive state classes
-- Prefer `final class` for non-inheritable types
-- Mark `Sendable` for types crossing actor boundaries
+## VML Markup Rules
 
-### Error Handling
-- Define custom error enums conforming to `LocalizedError`
-- Use `guard let ... else { return }` for early exits
-- Use `throws` with `async` for fallible async operations
+### Tag Names (Exact Case-Sensitive PascalCase)
+- VML tags match exact SwiftUI type names in **PascalCase**: `<VStack>`, `<HStack>`, `<Text>`, `<Button>`, `<Toggle>`, `<NavigationStack>`, `<ScrollView>`, etc.
+- Lowercase tags (e.g., `<vstack>`) are **not** registered; `FyreElementRegistry` emits a non-blocking `FYRE-TAG-002` ("Did you mean `<VStack>`?") diagnostic and degrades gracefully to rendering child nodes.
 
-## LightpandaRenderer Markup
+### Modifiers (`style="..."`)
+- SwiftUI modifiers are written in the `style` attribute using SwiftUI dot-chain syntax and parsed at runtime by the zero-dependency `ModifierSyntaxParser` + LRU-cached `ModifierParser`.
+- Do **not** invent ad-hoc XML attributes for view modifiers.
 
-### View Names
-- Use **lowercase** view names in templates: `<vstack>`, `<text>`, `<button>`, etc.
-
-### Modifiers
-- Modifiers are **NOT** applied as individual attributes
-- Use the `modifiers` attribute with standard SwiftUI modifier syntax inside
-
-```html
+```xml
 <!-- Correct -->
-<text modifiers='font(.largeTitle).bold().foregroundStyle(.secondary)'>
+<Text style="font(.largeTitle).bold().foregroundStyle(.secondary)">
     Hello World
-</text>
+</Text>
 
-<!-- Incorrect - do NOT use attributes for modifiers -->
-<text font="largeTitle" fontWeight="bold" foregroundStyle="secondary">
+<!-- Incorrect -->
+<Text font="largeTitle" bold="true" foregroundStyle="secondary">
     Hello World
-</text>
+</Text>
 ```
 
-### Templates
-- Use `template` attribute to specify named content slots: `<text template="label">Label</text>`
-- Use `node.children(in: "templateName", library: Library.self)` in Swift to access template content
+### Named Templates (`template="..."`)
+- Use the `template` attribute for named view slots: `<Text template="label">Label</Text>`, `<Text template="header">Section Title</Text>`, `<ScrollView template="destination">...</ScrollView>`, `<VStack template="phase.empty">...</VStack>`.
+- Access slotted children in SwiftUI view implementations via `node.children(in: "label")` or `node.childrenViews(in: "label")`.
 
-### SwiftUI Type Collisions
-- LightpandaRenderer redeclares some SwiftUI types (e.g., `Group`, `Text`, `Button`)
-- When referencing the original SwiftUI type in View implementations, use the `SwiftUI.` prefix
-- Example: Use `SwiftUI.Group { ... }` instead of `Group { ... }` to avoid collision with `Group<Library>`
+## Form Controls & Bidirectional State (`FyreControlState`)
 
-## Form Control Implementation Pattern
-
-Form controls (Toggle, Slider, TextField, etc.) should use **JavaScript as the single source of truth** for their values. Do NOT store local `@State` for control values.
-
-### Key Pattern
-
-1. **Use `var node: Node`** - Node is `@Observable`, so SwiftUI automatically observes changes to its properties
-2. **Create a computed `Binding`** that reads/writes directly to `node.attributes`
-3. **Dispatch events in the binding setter** - Update JS and dispatch DOM events when value changes
-4. **CDP binding callback updates `node.attributes`** - Triggers SwiftUI re-render since Node is `@Observable`
-
-### Example: Toggle Implementation
+Form controls (`Toggle`, `Slider`, `Stepper`, `TextField`, `SecureField`, `TextEditor`, `Picker`, `DatePicker`, `MultiDatePicker`, `ColorPicker`) treat `FyreNode` (`node.controlState` + `node.attributes`) as the authoritative host-synced model and send edits back through `FyreTabSession.editControl(_:state:)`:
 
 ```swift
-struct Toggle<Library: ElementLibrary>: View {
-    var node: Node
-    @Environment(LightpandaRuntime.self) private var lightpanda
-    
+struct Toggle: View {
+    let node: FyreNode
+
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var isDisabled: Bool {
+        FyreControlHelpers.isDisabled(node)
+    }
+
+    @MainActor
+    static func resolveIsOn(for node: FyreNode) -> Bool {
+        if case let .checked(value) = node.controlState {
+            return value
+        }
+        if node.attributeValue(for: "isOn") != nil {
+            return node.boolAttribute("isOn")
+        }
+        return node.boolAttribute("checked")
+    }
+
     private var isOn: Binding<Bool> {
         Binding(
-            get: { node.attributes["checked"] != nil },
+            get: { Self.resolveIsOn(for: node) },
             set: { newValue in
-                // Update node attributes (triggers @Observable re-render)
-                if newValue {
-                    node.attributes["checked"] = ""
-                } else {
-                    node.attributes.removeValue(forKey: "checked")
-                }
-                // Dispatch change event to JS
-                Task {
-                    try? await self.node.callFunction(
-                        runtime: lightpanda,
-                        function: #"""
-                        function() {
-                            this.checked = \#(newValue);
-                            this.dispatchEvent(new Event("change", { bubbles: true }));
-                        }
-                        """#
-                    )
-                }
+                guard !isDisabled, newValue != Self.resolveIsOn(for: node) else { return }
+                activeSession?.editControl(node.id, state: .checked(newValue))
             }
         )
     }
-    
-    public var body: some View {
+
+    var body: some View {
         SwiftUI.Toggle(isOn: isOn) {
-            node.children(library: Library.self)
+            node.childrenViews()
         }
-        .task {
-            // Setup CDP binding for JS → Swift updates
-            let id = UUID().uuidString
-            _ = try? await lightpanda.cdp.addBinding(name: id) { [weak node] call in
-                guard let node else { return }
-                Task { @MainActor in
-                    if call.payload == "true" {
-                        node.attributes["checked"] = ""
-                    } else {
-                        node.attributes.removeValue(forKey: "checked")
-                    }
-                }
-            }
-            
-            // Define JS property with getter/setter that calls CDP binding
-            try? await self.node.callFunction(runtime: lightpanda, function: #"""
-            function() {
-                let internalValue = this.checked ?? false;
-                Object.defineProperty(this, "checked", {
-                    get() { return internalValue; },
-                    set(newValue) {
-                        internalValue = newValue;
-                        globalThis["\#(id)"](String(newValue));
-                    },
-                    configurable: true
-                });
-            }
-            """#)
-        }
+        .disabled(isDisabled)
     }
 }
 ```
 
-### Why This Pattern?
+Always check `session ?? fyreContext.session` (and `node ?? fyreContext.node` in modifiers) so controls and modifiers stay connected across SwiftUI presentation boundaries (sheets, menus, alerts, popovers, toolbars).
 
-- **No duplicate state** - JS is the single source of truth
-- **Automatic re-renders** - Node is `@Observable`, so SwiftUI updates when `node.attributes` changes
-- **Bidirectional sync** - Swift → JS via binding setter, JS → Swift via CDP binding callback
+## Hand-Maintained Modifiers & `ModifierSyntaxParser`
 
-## Context-Specific Modifiers
+`FyreSwiftUI` ships **434 hand-maintained modifiers** parsed by a zero-dependency lexer/parser (`ModifierSyntax.swift` + `ModifierSyntaxParser.swift`). There is no `SwiftSyntax` dependency and no code-generation step.
 
-Some SwiftUI types have modifiers that only work on that specific type (e.g., `resizable()` for `Image`, `bold()` for `Text`, `stroke()` for `Shape`). These are handled by context-specific modifier protocols.
-
-### How It Works
-
-1. **NodeView skips modifiers** for elements with context-specific modifiers (text, image, shapes)
-2. **The View handles all modifiers itself** - it applies context-specific modifiers until one fails, then applies remaining modifiers as generic `ViewModifier`s
-
-For example, `resizable().frame(width: 50)` on `<image>`:
-- `resizable()` → Applied as Image modifier (returns `Image`)
-- `frame(width: 50)` → NOT an Image modifier, stops Image parsing
-- `frame(width: 50)` → Applied as ViewModifier to the result
-
-### Protocols
+### Modifier Protocols
 
 ```swift
-// For Text-specific modifiers (bold, italic, font, etc.)
-@MainActor
-protocol RuntimeTextModifier {
+// Generic SwiftUI View modifier
+public protocol RuntimeViewModifier: ViewModifier {
     static var baseName: String { get }
-    init(syntax: FunctionCallExprSyntax) throws
+    init(syntax: ModifierCall) throws
+}
+
+// Text-specific modifier (bold, italic, font, foregroundStyle, etc.)
+@MainActor
+public protocol RuntimeTextModifier {
+    static var baseName: String { get }
+    init(syntax: ModifierCall) throws
     func textBody(content: SwiftUI.Text) -> SwiftUI.Text
 }
 
-// For Image-specific modifiers (resizable, interpolation, etc.)
+// Image-specific modifier (resizable)
 @MainActor
-protocol RuntimeImageModifier {
+public protocol RuntimeImageModifier {
     static var baseName: String { get }
-    init(syntax: FunctionCallExprSyntax) throws
+    init(syntax: ModifierCall) throws
     func imageBody(content: SwiftUI.Image) -> SwiftUI.Image
 }
 
-// For Shape-specific modifiers (stroke, fill, etc.)
+// Shape-specific modifier (fill, stroke, strokeBorder, trim, boolean ops, etc.)
 @MainActor
-protocol RuntimeShapeModifier {
+public protocol RuntimeShapeModifier {
     static var baseName: String { get }
-    init(syntax: FunctionCallExprSyntax) throws
-    func shapeBody<S: InsettableShape>(content: S) -> AnyView
+    init(syntax: ModifierCall) throws
+    func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult
 }
 ```
 
-### Adding Context-Specific Support to a Modifier
+### Adding a New Modifier
 
-1. Add the protocol conformance to the modifier in its Generated file:
+1. Create `Sources/FyreSwiftUI/Modifiers/<Name>Modifier.swift` conforming to `RuntimeViewModifier` (and `RuntimeTextModifier` / `RuntimeImageModifier` / `RuntimeShapeModifier` where applicable).
+2. Validate arguments strictly using `syntax.validateArguments(allowedLabels:maxUnlabeled:modifier:)`, `syntax.unlabeledArgument(at:)`, and `syntax.argument(named:)`. Guard numeric parameters against `NaN` / `±.infinity` before forwarding to SwiftUI or CoreGraphics.
+3. Add any needed `SyntaxConvertible` (`init?(syntax: ModifierExpr)`) converters under `Sources/FyreSwiftUI/Modifiers/SyntaxConvertible/`.
+4. Register the modifier in `Sources/FyreSwiftUI/Modifiers/ModifierRegistration.swift` (`registerViewModifier`, `registerTextModifier`, `registerImageModifier`, or `registerShapeModifier`) with accurate `#if os(...)` and `#available(...)` guards for all 5 Apple platforms.
 
-```swift
-// Example: Adding RuntimeTextModifier to BoldModifier
-extension BoldModifier: RuntimeTextModifier {
-    func textBody(content: SwiftUI.Text) -> SwiftUI.Text {
-        switch self {
-        case .bold0:
-            return content.bold()
-        case .bold1(let isActive):
-            return content.bold(isActive)
-        }
-    }
-}
-```
+### Context-Specific Modifiers
 
-2. Register in `ModifierParser.swift` in the appropriate types array:
+Elements registered with `contextSpecificModifiers: true` (`Text`, `Image`, `AsyncImage`, and the 6 `Shape` primitives `Rectangle`, `RoundedRectangle`, `Circle`, `Capsule`, `Ellipse`, `UnevenRoundedRectangle`) handle their own `style` chain so context-specific modifiers run before generic `ViewModifier`s:
 
-```swift
-// For text modifiers
-static let textModifierTypes: [any RuntimeTextModifier.Type] = [
-    BoldModifier.self,
-    ItalicModifier.self,
-    FontModifier.self,
-    // ...
-]
-
-// For image modifiers
-static let imageModifierTypes: [any RuntimeImageModifier.Type] = [
-    ResizableModifier.self,
-    // ...
-]
-
-// For shape modifiers
-static let shapeModifierTypes: [any RuntimeShapeModifier.Type] = [
-    // StrokeModifier.self,
-    // FillModifier.self,
-    // ...
-]
-```
-
-### Supported Context-Specific Modifiers
-
-**Text**: `bold()`, `italic()`, `underline()`, `strikethrough()`, `font()`, `foregroundStyle()`, `baselineOffset()`, `kerning()`, `tracking()`, `monospaced()`, `monospacedDigit()`
-
-**Image**: `resizable()`, `resizable(capInsets:)`, `resizable(resizingMode:)`
-
-**Shape**: (register as needed)
-
-### Usage in Markup
-
-```html
-<!-- Text with nested styling -->
-<text>
-    <text modifiers='bold()'>Bold</text> and 
-    <text modifiers='italic()'>italic</text> text
-</text>
-
-<!-- Image with resizable + view modifiers -->
-<image systemname="star.fill" modifiers='resizable().frame(width: 50, height: 50)' />
-
-<!-- Mixed modifier chain - context-specific first, then view modifiers -->
-<text modifiers='font(.title).bold().padding(10).background(.blue)'>
+```xml
+<!-- Text modifiers first, then generic View modifiers -->
+<Text style="font(.title).bold().padding(10).background(.blue)">
     Hello World
-</text>
+</Text>
+
+<!-- Image resizable() followed by View frame() -->
+<Image systemName="star.fill" style="resizable().frame(width: 50, height: 50)" />
+
+<!-- Shape trim() -> stroke() followed by View rotationEffect() and frame() -->
+<Circle style="trim(from: 0, to: 0.72).stroke(.blue, lineWidth: 10).rotationEffect(.degrees(-90)).frame(width: 110, height: 110)" />
 ```
 
-## Modifier Bindings with NodeBinding
+## Modifier Bindings (`NodeBinding`)
 
-Modifiers that require `Binding` parameters (like `alert(isPresented:)`, `sheet(isPresented:)`) use `NodeBinding<Value>` to connect SwiftUI bindings to DOM attributes and events.
+Modifiers accepting SwiftUI `Binding<T>` parameters (such as `alert(isPresented:)`, `sheet(isPresented:)`, `confirmationDialog(isPresented:)`, `popover(isPresented:)`) use `NodeBinding<Value>` parsed from `$identifier` syntax:
 
-### How It Works
-
-1. **Parse `$identifier` syntax** - `$showAlert` creates a `NodeBinding` with `attributeName = "showAlert"`
-2. **Read from attributes** - The binding getter reads from `node.attributes[attributeName]`
-3. **Dispatch events on set** - The binding setter dispatches a `{attributeName}Changed` CustomEvent
-
-### Usage in Markup
-
-```html
-<vstack modifiers='alert("Delete Item?", isPresented: $showDeleteAlert, actions: alertActions)'>
-    <button template="alertActions">
-        <text template="label">Delete</text>
-    </button>
-    
-    <button>
-        <text template="label">Show Alert</text>
-    </button>
-</vstack>
+```xml
+<VStack style='alert("Delete Item?", isPresented: $showDeleteAlert, actions: alertActions)'>
+    <Button template="alertActions" role="destructive">
+        <Text>Delete</Text>
+    </Button>
+    <Button id="btn-trigger">
+        <Text>Show Alert</Text>
+    </Button>
+</VStack>
 ```
 
-### JavaScript Event Handling
-
-```javascript
-// Listen for binding changes
-element.addEventListener("showDeleteAlertChanged", (event) => {
-    console.log("Alert visibility:", event.detail.value); // true or false
-});
-
-// Show the alert by setting the attribute
-element.setAttribute("showDeleteAlert", "true");
-```
-
-### Implementing Modifiers with Bindings
-
-1. **Use `NodeBinding<Value>` instead of `Binding<Value>`** in the modifier enum:
-
-```swift
-@MainActor
-public enum AlertModifier<Library: ElementLibrary>: @unchecked Sendable {
-    case titleIsPresentedActions(
-        title: String,
-        isPresented: NodeBinding<Bool>,  // NOT Binding<Bool>
-        actions: ViewReference<Library>
-    )
-}
-```
-
-2. **Parse with `NodeBinding<T>(syntax:)`**:
-
-```swift
-public init(syntax: FunctionCallExprSyntax) throws {
-    if let title = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }),
-       let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
-       let actions = syntax.argument(named: "actions").flatMap({ ViewReference<Library>(syntax: $0.expression) }) {
-        self = .titleIsPresentedActions(title: title, isPresented: isPresented, actions: actions)
-        return
-    }
-    throw ModifierParseError.noMatchingVariant(modifier: "AlertModifier", errors: [])
-}
-```
-
-3. **Resolve to `Binding` at runtime** using a helper view with environment access:
-
-```swift
-@ViewBuilder
-public func body(content _content: Content) -> some View {
-    AlertModifierBody<Library>(modifier: self, content: _content)
-}
-
-private struct AlertModifierBody<Library: ElementLibrary>: View {
-    let modifier: AlertModifier<Library>
-    let content: AlertModifier<Library>.Content
-    
-    @Environment(Node.self) private var node
-    @Environment(LightpandaRuntime.self) private var runtime
-    
-    var body: some View {
-        switch modifier {
-        case .titleIsPresentedActions(let title, let isPresented, let actions):
-            content.alert(title, isPresented: isPresented.binding(node: node, runtime: runtime)) {
-                actions
-            }
-        }
-    }
-}
-```
-
-### Supported Value Types
-
-`NodeBinding` supports these value types:
-- `Bool` - Attribute presence or `"true"` = true, absent = false
-- `String` - Direct attribute value
-- `String?` - Attribute value or nil if absent
-- `Int` - Parsed from attribute string
-- `Double` - Parsed from attribute string
-
-### Key Points
-
-- **No internal state** - `NodeBinding` only stores the attribute name, not the value
-- **Attribute is source of truth** - Values are read from `node.attributes`
-- **JSON-encoded events** - Values are JSON-encoded when dispatched to JavaScript
-- **Automatic re-renders** - Node is `@Observable`, so SwiftUI updates when attributes change
+- `$showDeleteAlert` parses into `NodeBinding<Bool>(attributeName: "showDeleteAlert")` with `eventName == "showDeleteAlertChanged"`.
+- At runtime, resolve via `isPresented.binding(node: node, session: session)` which reads from `node.attributes` and calls `session.updateBinding(...)` on writes.
 
 ## Event-Dispatching Modifiers
 
-Modifiers that take closure parameters in SwiftUI (like `onTapGesture(perform:)`, `refreshable(action:)`) cannot parse closures from syntax. Instead, they accept an **identifier** for the event name and dispatch a `CustomEvent` to JavaScript.
+Modifiers taking SwiftUI closures (`onTapGesture(perform:)`, `onLongPressGesture(perform:)`, `onAppear(perform:)`, `onDisappear(perform:)`, `onSubmit(action:)`, `refreshable(action:)`, `task(action:)`, etc.) accept an event identifier parsed via `$0.expression.identifierName` and dispatch through `session.dispatchCustomEvent(node.id, name: eventName, detail: ...)`:
 
-### Pattern
-
-Where SwiftUI expects a closure argument, use an **identifier** (not a string) for the event name:
-
-```html
-<!-- SwiftUI: .onTapGesture(perform: { ... }) -->
-<vstack modifiers="onTapGesture(perform: clicked)">
-
-<!-- SwiftUI: .refreshable(action: { ... }) -->
-<list modifiers="refreshable(action: reload)">
+```xml
+<VStack style="onTapGesture(count: 2, perform: doubleTapped)">
+    <Text>Double-tap me</Text>
+</VStack>
+<List style="refreshable(action: reload)">
+    ...
+</List>
 ```
 
-### Argument Labels
+Skip dispatching lifecycle/event callbacks whenever `@Environment(\.fyreIsFrozenSnapshot)` is `true` so frozen swipe-back navigation snapshots never emit duplicate events against the live tab.
 
-Use the **same argument label** as the SwiftUI modifier's closure parameter:
+## Diagnostics & Fault Isolation (`FyreDiagnostics`)
 
-| SwiftUI Modifier | Closure Parameter | LightpandaRenderer Usage |
-|------------------|-------------------|--------------------------|
-| `onTapGesture(count:perform:)` | `perform:` | `onTapGesture(perform: eventName)` |
-| `refreshable(action:)` | `action:` | `refreshable(action: eventName)` |
-
-### Default Event Names
-
-If no event name is provided, a sensible default is used:
-
-```html
-<vstack modifiers="onTapGesture()">   <!-- dispatches "tap" -->
-<list modifiers="refreshable()">      <!-- dispatches "refresh" -->
-```
-
-### JavaScript Event Handling
-
-```javascript
-// Listen for custom events
-element.addEventListener("clicked", (e) => {
-    console.log("Clicked!", e.detail);
-});
-
-element.addEventListener("reload", (e) => {
-    console.log("Reloading...");
-});
-```
-
-### Implementing Event-Dispatching Modifiers
-
-1. **Parse the identifier** using `DeclReferenceExprSyntax`:
-
-```swift
-public init(syntax: FunctionCallExprSyntax) throws {
-    let eventName = syntax.argument(named: "perform")
-        .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "tap"
-    self = .onTapGesture(perform: eventName)
-}
-```
-
-2. **Use a helper view** to access the environment and dispatch events:
-
-```swift
-private struct OnTapGestureModifierBody<Content: View>: View {
-    let eventName: String
-    let content: Content
-
-    @Environment(Node.self) private var node
-    @Environment(LightpandaRuntime.self) private var runtime
-
-    var body: some View {
-        content.onTapGesture {
-            Task {
-                try? await node.callFunction(
-                    runtime: runtime,
-                    function: #"""
-                    function() {
-                        this.dispatchEvent(new CustomEvent("\#(eventName)", {
-                            bubbles: true,
-                            detail: {}
-                        }));
-                    }
-                    """#
-                )
-            }
-        }
-    }
-}
-```
-
-### Supported Event-Dispatching Modifiers
-
-| Modifier | Argument | Default | Example |
-|----------|----------|---------|---------|
-| `onTapGesture` | `perform:` | `"tap"` | `onTapGesture(count: 2, perform: doubleTap)` |
-| `onLongPressGesture` | `perform:` | `"longPress"` | `onLongPressGesture(minimumDuration: 1.0, perform: held)` |
-| `onAppear` | `perform:` | `"appear"` | `onAppear(perform: viewLoaded)` |
-| `onDisappear` | `perform:` | `"disappear"` | `onDisappear(perform: viewUnloaded)` |
-| `onSubmit` | `action:` | `"submit"` | `onSubmit(of: .search, action: performSearch)` |
-| `refreshable` | `action:` | `"refresh"` | `refreshable(action: reload)` |
+`FyreSwiftUI` degrades gracefully on malformed VML rather than crashing the host app, emitting structured diagnostics (`FyreDiagnostics.emit(...)`) with stable error codes:
+- `FYRE-TAG-001` / `FYRE-TAG-002`: Unregistered tag / casing mismatch suggestion.
+- `FYRE-MOD-001`..`004`: Unknown modifier, invalid argument, context ordering violation, or syntax/budget error.
+- `FYRE-ATTR-001`: Invalid or non-finite control attribute (sanitized to safe bounds).
+- `FYRE-VIEW-001`: Throwing view builder isolated with children fallback.
+- `FYRE-EVT-001` / `FYRE-EVT-002`: Event payload serialization or stale node activation.
+- `FYRE-NAV-003`: Navigation route failure surfaced via a non-blocking banner with Retry/Dismiss.

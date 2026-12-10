@@ -30,61 +30,77 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
     public static var baseName: String { "sensoryFeedback" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
+        try syntax.validateArguments(
+            allowedLabels: ["trigger"],
+            maxUnlabeled: 1,
+            modifier: "SensoryFeedbackModifier"
+        )
 
-        // Parse .sensoryFeedback(.success, trigger: attributeName)
+        guard let feedbackArg = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "feedback")
+        }
+
+        // Validate finite, non-negative intensity on `.impact(...)` across all platforms.
+        try Self.validateFeedbackExpression(feedbackArg.expression)
+
+        guard let triggerArg = syntax.argument(named: "trigger") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger")
+        }
+
+        guard let attributeName = triggerArg.expression.identifierName, !attributeName.isEmpty else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SensoryFeedbackModifier",
+                argument: "trigger",
+                reason: "trigger must be an attribute identifier"
+            )
+        }
+
         #if os(visionOS)
         if #available(visionOS 26.0, *) {
-            do {
-                guard let feedbackArg = syntax.arguments.first,
-                      let feedback = Self.parseVisionOSFeedback(feedbackArg.expression) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "feedback")
-                }
-
-                guard let triggerArg = syntax.argument(named: "trigger") else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger")
-                }
-
-                guard let attributeName = triggerArg.expression.identifierName else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger must be an identifier")
-                }
-
-                self = .sensoryFeedback(feedback, attributeName: attributeName)
-                return
-            } catch {
-                errors.append(error)
+            guard let feedback = Self.parseVisionOSFeedback(feedbackArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(
+                    modifier: "SensoryFeedbackModifier",
+                    argument: "feedback",
+                    reason: "could not parse '\(feedbackArg.expression.boundedDescription())' as SensoryFeedback"
+                )
             }
-        }
-        #else
-        do {
-            guard let feedbackArg = syntax.arguments.first,
-                  let feedback = SensoryFeedback(syntax: feedbackArg.expression) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "feedback")
-            }
-
-            guard let triggerArg = syntax.argument(named: "trigger") else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger")
-            }
-
-            // The trigger should be an identifier (attribute name)
-            guard let attributeName = triggerArg.expression.identifierName else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger must be an identifier")
-            }
-
             self = .sensoryFeedback(feedback, attributeName: attributeName)
             return
-        } catch {
-            errors.append(error)
         }
+        throw ModifierParseError.noMatchingVariant(modifier: "SensoryFeedbackModifier", errors: [])
+        #else
+        guard let feedback = SensoryFeedback(syntax: feedbackArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SensoryFeedbackModifier",
+                argument: "feedback",
+                reason: "could not parse '\(feedbackArg.expression.boundedDescription())' as SensoryFeedback"
+            )
+        }
+        self = .sensoryFeedback(feedback, attributeName: attributeName)
         #endif
+    }
 
-        throw ModifierParseError.noMatchingVariant(modifier: "SensoryFeedbackModifier", errors: errors)
+    private static func validateFeedbackExpression(_ syntax: ModifierExpr) throws {
+        if case .call(let call) = syntax,
+           let calleeName = call.callee.memberName(allowingBase: "SensoryFeedback"),
+           calleeName == "impact" {
+            if let intensityArg = call.argument(named: "intensity") {
+                guard let intensity = Double(nonNegativeFiniteSyntax: intensityArg.expression),
+                      intensity <= 1.0 else {
+                    throw ModifierParseError.invalidArgumentValue(
+                        modifier: "SensoryFeedbackModifier",
+                        argument: "intensity",
+                        reason: "intensity must be a finite Double in 0...1"
+                    )
+                }
+            }
+        }
     }
 
     #if os(visionOS)
     @available(visionOS 26.0, *)
     private static func parseVisionOSFeedback(_ syntax: ModifierExpr) -> SensoryFeedback? {
-        if case .member(_, let name) = syntax {
+        if let name = syntax.memberName(allowingBase: "SensoryFeedback") {
             switch name {
             case "success": return .success
             case "warning": return .warning
@@ -103,35 +119,55 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
         }
 
         if case .call(let functionCall) = syntax,
-           case .member(_, "impact") = functionCall.callee {
-            if let flexibilityArg = functionCall.argument(named: "flexibility"),
-               let flexibilityName = flexibilityArg.expression.memberName {
+           functionCall.callee.memberName(allowingBase: "SensoryFeedback") == "impact" {
+            let hasFlexibility = functionCall.argument(named: "flexibility") != nil
+            let hasWeight = functionCall.argument(named: "weight") != nil
+            if hasFlexibility && hasWeight {
+                return nil
+            }
+
+            let intensity: Double
+            if let intensityArg = functionCall.argument(named: "intensity") {
+                guard let parsed = Double(nonNegativeFiniteSyntax: intensityArg.expression),
+                      parsed <= 1.0 else {
+                    return nil
+                }
+                intensity = parsed
+            } else {
+                intensity = 1.0
+            }
+
+            if let flexibilityArg = functionCall.argument(named: "flexibility") {
+                guard (try? functionCall.validateArguments(allowedLabels: ["flexibility", "intensity"], maxUnlabeled: 0, modifier: "SensoryFeedback")) != nil,
+                      let flexibilityName = flexibilityArg.expression.memberName(allowingBases: ["SensoryFeedback.Flexibility", "Flexibility"]) else {
+                    return nil
+                }
                 let flexibility: SensoryFeedback.Flexibility? = switch flexibilityName {
                 case "rigid": .rigid
                 case "solid": .solid
                 case "soft": .soft
                 default: nil
                 }
-                if let flexibility {
-                    let intensity = functionCall.argument(named: "intensity")
-                        .flatMap({ Double(syntax: $0.expression) }) ?? 1.0
-                    return .impact(flexibility: flexibility, intensity: intensity)
-                }
+                guard let flexibility else { return nil }
+                return .impact(flexibility: flexibility, intensity: intensity)
             }
-            if let weightArg = functionCall.argument(named: "weight"),
-               let weightName = weightArg.expression.memberName {
+
+            if let weightArg = functionCall.argument(named: "weight") {
+                guard (try? functionCall.validateArguments(allowedLabels: ["weight", "intensity"], maxUnlabeled: 0, modifier: "SensoryFeedback")) != nil,
+                      let weightName = weightArg.expression.memberName(allowingBases: ["SensoryFeedback.Weight", "Weight"]) else {
+                    return nil
+                }
                 let weight: SensoryFeedback.Weight? = switch weightName {
                 case "light": .light
                 case "medium": .medium
                 case "heavy": .heavy
                 default: nil
                 }
-                if let weight {
-                    let intensity = functionCall.argument(named: "intensity")
-                        .flatMap({ Double(syntax: $0.expression) }) ?? 1.0
-                    return .impact(weight: weight, intensity: intensity)
-                }
+                guard let weight else { return nil }
+                return .impact(weight: weight, intensity: intensity)
             }
+
+            guard functionCall.arguments.isEmpty else { return nil }
             return .impact
         }
 
@@ -171,11 +207,16 @@ private struct SensoryFeedbackModifierBody<Content: View>: View {
     let content: Content
 
     @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node {
+        let activeNode = node ?? fyreContext.node
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if !frozen, let activeNode {
             // Read the attribute value to use as the feedback trigger
-            let value = node.attributes[attributeName] ?? ""
+            let value = activeNode.attributes[attributeName] ?? ""
             content.sensoryFeedback(feedback, trigger: value)
         } else {
             content

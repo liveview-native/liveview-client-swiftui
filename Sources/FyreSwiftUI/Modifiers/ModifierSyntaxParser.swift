@@ -1,22 +1,30 @@
 import Foundation
 
-/// Zero-dependency, bounded lexer and parser for Fyre `style="..."` SwiftUI modifier chains.
+/// Zero-dependency, bounded UTF-8 lexer and parser for Fyre `style="..."` SwiftUI modifier chains.
 ///
 /// Key safety properties:
+/// - **UTF-8 byte-level lexing with forward-progress invariant:** avoids Swift grapheme-cluster
+///   range hazards (e.g. `1️⃣`, `"0\u{0301}"`) and guarantees strict O(n) lexing with no stalls.
 /// - **Iterative top-level chain parsing:** a 2,000-element chain (`.padding(1).padding(2)...`)
 ///   never recurses on the call stack and allocates only up to `maxModifiers` flat ``ModifierCall``s.
-/// - **Bounded expression nesting (`maxNestingDepth = 64`):** deeply nested parentheses, brackets,
-///   or sub-expressions abort cleanly with a structured `FYRE-MOD-004` issue instead of overflowing
-///   the stack.
-/// - **Strict statement & closure rejection:** Swift control-flow keywords (`if`, `func`, `struct`,
-///   `let`, etc.) and trailing closures (`padding(8) { ... }`) are rejected without executing
-///   nested calls.
+/// - **Strict nesting depth (`maxNestingDepth = 64`) & global AST node budget (`maxASTNodes = 1_024`):**
+///   deeply nested parentheses, brackets, calls, or postfix chains abort cleanly with a structured
+///   `FYRE-MOD-004` issue instead of overflowing the stack or allocating unbounded ASTs.
+/// - **Strict statement & closure rejection:** Swift control-flow/declaration keywords (`if`, `public`,
+///   `func`, `struct`, `let`, etc.), `@attribute` prefixes, Allman-style `{ ... }` blocks, and trailing
+///   closures (`padding(8) { ... }`) are rejected without executing nested calls.
 public enum ModifierSyntaxParser {
-    /// Maximum allowed expression nesting depth (parentheses, arrays, nested calls).
-    public static let maxNestingDepth = 128
+    /// Maximum allowed expression nesting depth (calls, arrays, tuples, parens, postfix chains).
+    public static let maxNestingDepth = 64
 
-    /// Maximum allowed chained postfix segments inside a single argument expression.
+    /// Maximum allowed chained postfix segments or arguments per call/tuple.
     public static let maxArgumentChainSteps = 64
+
+    /// Maximum total AST nodes allocated across an entire `style="..."` parse.
+    public static let maxASTNodes = 1_024
+
+    /// Maximum number of syntax issues recorded per `style="..."` parse.
+    public static let maxParseIssues = 32
 
     /// Result of parsing a full `style="..."` modifier string.
     public struct ParseResult: Sendable {
@@ -42,7 +50,13 @@ public enum ModifierSyntaxParser {
     ) -> ParseResult {
         var lexer = Lexer(input)
         let tokens = lexer.tokenizeAll()
-        var parser = Parser(source: input, tokens: tokens, issues: lexer.issues, maxModifiers: maxModifiers)
+        var parser = Parser(
+            source: input,
+            tokens: tokens,
+            issues: lexer.issues,
+            suppressedIssueCount: lexer.suppressedIssueCount,
+            maxModifiers: maxModifiers
+        )
         return parser.parseAllChains()
     }
 
@@ -51,7 +65,13 @@ public enum ModifierSyntaxParser {
         var lexer = Lexer(input)
         let tokens = lexer.tokenizeAll()
         guard lexer.issues.isEmpty else { return nil }
-        var parser = Parser(source: input, tokens: tokens, issues: [], maxModifiers: 1)
+        var parser = Parser(
+            source: input,
+            tokens: tokens,
+            issues: [],
+            suppressedIssueCount: 0,
+            maxModifiers: 1
+        )
         guard let expr = parser.parseStandaloneExpression(),
               parser.isAtEOF,
               parser.issues.isEmpty else {
@@ -75,8 +95,9 @@ public enum ModifierSyntaxParser {
             case leftBrace
             case rightBrace
             case backslash
+            case at
             case op(String)
-            case identifier(String)
+            case identifier(String, escaped: Bool)
             case integer(Int?, raw: String)
             case float(Double?, raw: String)
             case string(String, raw: String)
@@ -91,261 +112,378 @@ public enum ModifierSyntaxParser {
         let precededByNewline: Bool
     }
 
-    // MARK: - Lexer
+    // MARK: - UTF-8 Byte Lexer
 
     private struct Lexer {
         private let source: String
-        private var index: String.Index
-        private let endIndex: String.Index
+        private let utf8: String.UTF8View
+        private let scalars: String.UnicodeScalarView
+        private var cursor: String.Index
+        private let end: String.Index
         var issues: [ModifierResolutionIssue] = []
+        var suppressedIssueCount: Int = 0
 
         init(_ source: String) {
             self.source = source
-            self.index = source.startIndex
-            self.endIndex = source.endIndex
+            self.utf8 = source.utf8
+            self.scalars = source.unicodeScalars
+            self.cursor = source.utf8.startIndex
+            self.end = source.utf8.endIndex
+        }
+
+        private mutating func appendIssue(_ issue: ModifierResolutionIssue) {
+            if issues.count < ModifierSyntaxParser.maxParseIssues {
+                issues.append(issue)
+            } else {
+                suppressedIssueCount += 1
+            }
         }
 
         mutating func tokenizeAll() -> [Token] {
             var tokens: [Token] = []
-            tokens.reserveCapacity(max(8, source.utf8.count / 4))
+            tokens.reserveCapacity(max(8, utf8.count / 4))
 
             while true {
                 let sawNewline = skipWhitespaceAndComments()
-                guard index < endIndex else {
-                    tokens.append(Token(kind: .eof, start: endIndex, end: endIndex, precededByNewline: sawNewline))
+                guard cursor < end else {
+                    tokens.append(Token(kind: .eof, start: end, end: end, precededByNewline: sawNewline))
                     return tokens
                 }
 
-                let start = index
-                let ch = source[index]
+                let start = cursor
+                let kind = lexNextToken(start: start)
 
-                switch ch {
-                case "(":
-                    advance()
-                    tokens.append(Token(kind: .leftParen, start: start, end: index, precededByNewline: sawNewline))
-                case ")":
-                    advance()
-                    tokens.append(Token(kind: .rightParen, start: start, end: index, precededByNewline: sawNewline))
-                case "[":
-                    advance()
-                    tokens.append(Token(kind: .leftBracket, start: start, end: index, precededByNewline: sawNewline))
-                case "]":
-                    advance()
-                    tokens.append(Token(kind: .rightBracket, start: start, end: index, precededByNewline: sawNewline))
-                case "{":
-                    advance()
-                    tokens.append(Token(kind: .leftBrace, start: start, end: index, precededByNewline: sawNewline))
-                case "}":
-                    advance()
-                    tokens.append(Token(kind: .rightBrace, start: start, end: index, precededByNewline: sawNewline))
-                case ",":
-                    advance()
-                    tokens.append(Token(kind: .comma, start: start, end: index, precededByNewline: sawNewline))
-                case ":":
-                    advance()
-                    tokens.append(Token(kind: .colon, start: start, end: index, precededByNewline: sawNewline))
-                case ";":
-                    advance()
-                    tokens.append(Token(kind: .semicolon, start: start, end: index, precededByNewline: sawNewline))
-                case "\\":
-                    advance()
-                    tokens.append(Token(kind: .backslash, start: start, end: index, precededByNewline: sawNewline))
-                case ".":
-                    if hasPrefix("...") {
-                        advance(by: 3)
-                        tokens.append(Token(kind: .op("..."), start: start, end: index, precededByNewline: sawNewline))
-                    } else if hasPrefix("..<") {
-                        advance(by: 3)
-                        tokens.append(Token(kind: .op("..<"), start: start, end: index, precededByNewline: sawNewline))
-                    } else {
-                        advance()
-                        tokens.append(Token(kind: .dot, start: start, end: index, precededByNewline: sawNewline))
-                    }
-                case "\"":
-                    let tokenKind = lexStringLiteral(hashCount: 0, start: start)
-                    tokens.append(Token(kind: tokenKind, start: start, end: index, precededByNewline: sawNewline))
-                case "#":
-                    if let rawStringKind = tryLexRawString(start: start) {
-                        tokens.append(Token(kind: rawStringKind, start: start, end: index, precededByNewline: sawNewline))
-                    } else {
-                        advance()
-                        let raw = String(source[start..<index])
-                        tokens.append(Token(kind: .unknown(raw), start: start, end: index, precededByNewline: sawNewline))
-                    }
-                case "`":
-                    let tokenKind = lexBacktickIdentifier(start: start)
-                    tokens.append(Token(kind: tokenKind, start: start, end: index, precededByNewline: sawNewline))
-                case "$":
-                    let tokenKind = lexDollarIdentifier(start: start)
-                    tokens.append(Token(kind: tokenKind, start: start, end: index, precededByNewline: sawNewline))
-                case "0"..."9":
-                    let tokenKind = lexNumberLiteral(start: start)
-                    tokens.append(Token(kind: tokenKind, start: start, end: index, precededByNewline: sawNewline))
-                default:
-                    if Self.isIdentifierStart(ch) {
-                        let tokenKind = lexIdentifier(start: start)
-                        tokens.append(Token(kind: tokenKind, start: start, end: index, precededByNewline: sawNewline))
-                    } else if Self.isOperatorCharacter(ch) {
-                        let op = lexOperator(start: start)
-                        tokens.append(Token(kind: .op(op), start: start, end: index, precededByNewline: sawNewline))
-                    } else {
-                        advance()
-                        let raw = String(source[start..<index])
-                        tokens.append(Token(kind: .unknown(raw), start: start, end: index, precededByNewline: sawNewline))
-                    }
+                // Unconditional forward-progress invariant: guarantee at least one Unicode scalar
+                // is consumed on every iteration so lexing can never stall or loop infinitely.
+                if cursor == start {
+                    advanceScalar()
+                    let raw = sliceString(start..<cursor)
+                    tokens.append(Token(kind: .unknown(raw), start: start, end: cursor, precededByNewline: sawNewline))
+                } else {
+                    tokens.append(Token(kind: kind, start: start, end: cursor, precededByNewline: sawNewline))
                 }
             }
         }
 
-        private mutating func advance() {
-            index = source.index(after: index)
-        }
+        private mutating func lexNextToken(start: String.Index) -> Token.Kind {
+            let byte = utf8[cursor]
 
-        private mutating func advance(by count: Int) {
-            for _ in 0..<count where index < endIndex {
-                index = source.index(after: index)
+            switch byte {
+            case 0x28: // '('
+                advanceByte()
+                return .leftParen
+            case 0x29: // ')'
+                advanceByte()
+                return .rightParen
+            case 0x5B: // '['
+                advanceByte()
+                return .leftBracket
+            case 0x5D: // ']'
+                advanceByte()
+                return .rightBracket
+            case 0x7B: // '{'
+                advanceByte()
+                return .leftBrace
+            case 0x7D: // '}'
+                advanceByte()
+                return .rightBrace
+            case 0x2C: // ','
+                advanceByte()
+                return .comma
+            case 0x3A: // ':'
+                advanceByte()
+                return .colon
+            case 0x3B: // ';'
+                advanceByte()
+                return .semicolon
+            case 0x5C: // '\'
+                advanceByte()
+                return .backslash
+            case 0x40: // '@'
+                advanceByte()
+                return .at
+            case 0x2E: // '.'
+                if peekByte(offset: 1) == 0x2E {
+                    let third = peekByte(offset: 2)
+                    if third == 0x2E {
+                        advanceASCIIBytes(3)
+                        return .op("...")
+                    } else if third == 0x3C {
+                        advanceASCIIBytes(3)
+                        return .op("..<")
+                    }
+                }
+                advanceByte()
+                return .dot
+            case 0x22: // '"'
+                return lexStringLiteral(hashCount: 0, start: start)
+            case 0x23: // '#'
+                return lexHashOrRawString(start: start)
+            case 0x60: // '`'
+                return lexBacktickIdentifier(start: start)
+            case 0x24: // '$'
+                return lexDollarIdentifier(start: start)
+            case 0x30...0x39: // ASCII '0'...'9'
+                return lexNumberLiteral(start: start)
+            default:
+                if byte < 0x80 {
+                    if Self.isASCIIIdentifierStart(byte) {
+                        return lexIdentifier(start: start)
+                    } else if Self.isASCIIOperatorByte(byte) {
+                        return .op(lexOperator(start: start))
+                    } else {
+                        advanceByte()
+                        return .unknown(sliceString(start..<cursor))
+                    }
+                } else {
+                    let scalar = scalars[cursor]
+                    if scalar.properties.isXIDStart {
+                        return lexIdentifier(start: start)
+                    }
+                    advanceScalar()
+                    return .unknown(sliceString(start..<cursor))
+                }
             }
         }
 
-        private func peek(offset: Int = 0) -> Character? {
-            var cur = index
+        // MARK: - Cursor Helpers (Scalar-Aligned)
+
+        /// Advances by 1 UTF-8 byte. Caller must guarantee `cursor < end` and `utf8[cursor] < 0x80`.
+        private mutating func advanceByte() {
+            cursor = utf8.index(after: cursor)
+        }
+
+        /// Advances by `count` verified ASCII bytes.
+        private mutating func advanceASCIIBytes(_ count: Int) {
+            for _ in 0..<count where cursor < end {
+                cursor = utf8.index(after: cursor)
+            }
+        }
+
+        /// Advances by 1 complete Unicode scalar (1 byte for ASCII, 2–4 bytes for non-ASCII).
+        private mutating func advanceScalar() {
+            guard cursor < end else { return }
+            if utf8[cursor] < 0x80 {
+                cursor = utf8.index(after: cursor)
+            } else {
+                cursor = scalars.index(after: cursor)
+            }
+        }
+
+        /// Consumes `\r\n`, `\n`, or `\r` when positioned at `0x0A` or `0x0D`.
+        private mutating func consumeASCIINewline() {
+            guard cursor < end else { return }
+            let byte = utf8[cursor]
+            if byte == 0x0D { // '\r'
+                advanceByte()
+                if cursor < end && utf8[cursor] == 0x0A { // '\n'
+                    advanceByte()
+                }
+            } else if byte == 0x0A { // '\n'
+                advanceByte()
+            }
+        }
+
+        /// Peeks the byte at `offset` bytes from `cursor` (used after verified ASCII prefixes).
+        private func peekByte(offset: Int = 0) -> UInt8? {
+            var idx = cursor
             for _ in 0..<offset {
-                guard cur < endIndex else { return nil }
-                cur = source.index(after: cur)
+                guard idx < end else { return nil }
+                idx = utf8.index(after: idx)
             }
-            guard cur < endIndex else { return nil }
-            return source[cur]
+            guard idx < end else { return nil }
+            return utf8[idx]
         }
 
-        private func hasPrefix(_ literal: String) -> Bool {
-            source[index...].hasPrefix(literal)
+        private func sliceString(_ range: Range<String.Index>) -> String {
+            String(scalars[range])
         }
 
-        private mutating func skipWhitespaceAndComments() -> Bool {
-            var sawNewline = false
-            while index < endIndex {
-                let ch = source[index]
-                if ch == "\n" || ch == "\r" || ch == "\r\n" {
-                    sawNewline = true
-                    advance()
-                    continue
-                }
-                if ch.isWhitespace {
-                    advance()
-                    continue
-                }
-                if hasPrefix("//") {
-                    advance(by: 2)
-                    while index < endIndex {
-                        let c = source[index]
-                        if c == "\n" || c == "\r" || c == "\r\n" {
-                            sawNewline = true
-                            advance()
-                            break
-                        }
-                        advance()
-                    }
-                    continue
-                }
-                if hasPrefix("/*") {
-                    let commentStart = index
-                    advance(by: 2)
-                    var depth = 1
-                    while index < endIndex && depth > 0 {
-                        if hasPrefix("/*") {
-                            depth += 1
-                            advance(by: 2)
-                        } else if hasPrefix("*/") {
-                            depth -= 1
-                            advance(by: 2)
-                        } else {
-                            let c = source[index]
-                            if c == "\n" || c == "\r" || c == "\r\n" {
-                                sawNewline = true
-                            }
-                            advance()
-                        }
-                    }
-                    if depth > 0 {
-                        let snippet = String(source[commentStart..<index].prefix(80))
-                        issues.append(ModifierResolutionIssue(
-                            code: "FYRE-MOD-004",
-                            name: "style",
-                            rawSyntax: snippet,
-                            message: "Unterminated block comment in modifier chain — skipped.",
-                            hint: "Close all '/*' comments with '*/'."
-                        ))
-                    }
-                    continue
-                }
-                break
+        private static func stripUnderscores(_ text: String) -> String {
+            guard text.utf8.contains(0x5F) else { return text }
+            var out = ""
+            out.reserveCapacity(text.utf8.count)
+            for byte in text.utf8 where byte != 0x5F {
+                out.append(Character(Unicode.Scalar(byte)))
             }
-            return sawNewline
+            return out
         }
 
-        private static func isIdentifierStart(_ ch: Character) -> Bool {
-            ch == "_" || ch.isLetter
+        // MARK: - Byte Classification
+
+        private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+            byte >= 0x30 && byte <= 0x39
         }
 
-        private static func isIdentifierContinue(_ ch: Character) -> Bool {
-            ch == "_" || ch.isLetter || ch.isNumber
+        private static func isASCIIOctalDigit(_ byte: UInt8) -> Bool {
+            byte >= 0x30 && byte <= 0x37
         }
 
-        private static func isASCIIDigit(_ ch: Character) -> Bool {
-            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
-            return scalar.value >= 0x30 && scalar.value <= 0x39
+        private static func isASCIIHexDigit(_ byte: UInt8) -> Bool {
+            (byte >= 0x30 && byte <= 0x39)
+                || (byte >= 0x41 && byte <= 0x46)
+                || (byte >= 0x61 && byte <= 0x66)
         }
 
-        private static func isASCIIHexDigit(_ ch: Character) -> Bool {
-            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
-            let v = scalar.value
-            return (v >= 0x30 && v <= 0x39)
-                || (v >= 0x41 && v <= 0x46)
-                || (v >= 0x61 && v <= 0x66)
+        private static func isASCIIIdentifierStart(_ byte: UInt8) -> Bool {
+            (byte >= 0x41 && byte <= 0x5A)
+                || (byte >= 0x61 && byte <= 0x7A)
+                || byte == 0x5F // '_'
         }
 
-        private static func isOperatorCharacter(_ ch: Character) -> Bool {
-            switch ch {
-            case "+", "-", "*", "/", "%", "=", "!", "<", ">", "&", "|", "^", "~", "?":
+        private static func isASCIIIdentifierContinue(_ byte: UInt8) -> Bool {
+            isASCIIIdentifierStart(byte) || isASCIIDigit(byte)
+        }
+
+        private static func isASCIIOperatorByte(_ byte: UInt8) -> Bool {
+            switch byte {
+            case 0x2B, // '+'
+                 0x2D, // '-'
+                 0x2A, // '*'
+                 0x2F, // '/'
+                 0x25, // '%'
+                 0x3D, // '='
+                 0x21, // '!'
+                 0x3C, // '<'
+                 0x3E, // '>'
+                 0x26, // '&'
+                 0x7C, // '|'
+                 0x5E, // '^'
+                 0x7E, // '~'
+                 0x3F: // '?'
                 return true
             default:
                 return false
             }
         }
 
-        private mutating func lexIdentifier(start: String.Index) -> Token.Kind {
-            advance()
-            while index < endIndex && Self.isIdentifierContinue(source[index]) {
-                advance()
+        private func isIdentifierContinueAtCursor() -> Bool {
+            guard cursor < end else { return false }
+            let byte = utf8[cursor]
+            if byte < 0x80 {
+                return Self.isASCIIIdentifierContinue(byte)
             }
-            return .identifier(String(source[start..<index]))
+            return scalars[cursor].properties.isXIDContinue
+        }
+
+        // MARK: - Whitespace & Comments (O(1) Byte Peeks)
+
+        private mutating func skipWhitespaceAndComments() -> Bool {
+            var sawNewline = false
+            while cursor < end {
+                let byte = utf8[cursor]
+                switch byte {
+                case 0x20, 0x09, 0x0B, 0x0C: // ' ', '\t', '\v', '\f'
+                    advanceByte()
+                case 0x0A: // '\n'
+                    sawNewline = true
+                    advanceByte()
+                case 0x0D: // '\r' or '\r\n'
+                    sawNewline = true
+                    consumeASCIINewline()
+                case 0x2F: // '/'
+                    let next = peekByte(offset: 1)
+                    if next == 0x2F { // '//'
+                        advanceASCIIBytes(2)
+                        while cursor < end {
+                            let c = utf8[cursor]
+                            if c == 0x0A || c == 0x0D {
+                                sawNewline = true
+                                consumeASCIINewline()
+                                break
+                            }
+                            advanceScalar()
+                        }
+                    } else if next == 0x2A { // '/*'
+                        let commentStart = cursor
+                        advanceASCIIBytes(2)
+                        var depth = 1
+                        while cursor < end && depth > 0 {
+                            let c = utf8[cursor]
+                            if c == 0x2F && peekByte(offset: 1) == 0x2A {
+                                depth += 1
+                                advanceASCIIBytes(2)
+                            } else if c == 0x2A && peekByte(offset: 1) == 0x2F {
+                                depth -= 1
+                                advanceASCIIBytes(2)
+                            } else if c == 0x0A || c == 0x0D {
+                                sawNewline = true
+                                consumeASCIINewline()
+                            } else {
+                                if c >= 0x80 {
+                                    let val = scalars[cursor].value
+                                    if val == 0x0085 || val == 0x2028 || val == 0x2029 {
+                                        sawNewline = true
+                                    }
+                                }
+                                advanceScalar()
+                            }
+                        }
+                        if depth > 0 {
+                            let snippet = String(sliceString(commentStart..<cursor).prefix(80))
+                            appendIssue(ModifierResolutionIssue(
+                                code: "FYRE-MOD-004",
+                                name: "style",
+                                rawSyntax: snippet,
+                                message: "Unterminated block comment in modifier chain — skipped.",
+                                hint: "Close all '/*' comments with '*/'."
+                            ))
+                        }
+                    } else {
+                        return sawNewline
+                    }
+                default:
+                    if byte >= 0x80 {
+                        let scalar = scalars[cursor]
+                        if scalar.properties.isWhitespace {
+                            if scalar.value == 0x0085 || scalar.value == 0x2028 || scalar.value == 0x2029 {
+                                sawNewline = true
+                            }
+                            cursor = scalars.index(after: cursor)
+                            continue
+                        }
+                    }
+                    return sawNewline
+                }
+            }
+            return sawNewline
+        }
+
+        // MARK: - Identifiers & Operators
+
+        private mutating func lexIdentifier(start: String.Index) -> Token.Kind {
+            advanceScalar()
+            while isIdentifierContinueAtCursor() {
+                advanceScalar()
+            }
+            return .identifier(sliceString(start..<cursor), escaped: false)
         }
 
         private mutating func lexDollarIdentifier(start: String.Index) -> Token.Kind {
-            advance() // consume '$'
-            while index < endIndex && Self.isIdentifierContinue(source[index]) {
-                advance()
+            advanceByte() // '$'
+            while isIdentifierContinueAtCursor() {
+                advanceScalar()
             }
-            return .identifier(String(source[start..<index]))
+            return .identifier(sliceString(start..<cursor), escaped: false)
         }
 
         private mutating func lexBacktickIdentifier(start: String.Index) -> Token.Kind {
-            advance() // opening '`'
-            let nameStart = index
-            while index < endIndex {
-                let c = source[index]
-                if c == "`" {
-                    let name = String(source[nameStart..<index])
-                    advance() // closing '`'
-                    return name.isEmpty ? .unknown("``") : .identifier(name)
+            advanceByte() // opening '`'
+            let nameStart = cursor
+            while cursor < end {
+                let byte = utf8[cursor]
+                if byte == 0x60 { // '`'
+                    let name = sliceString(nameStart..<cursor)
+                    advanceByte() // closing '`'
+                    return name.isEmpty ? .unknown("``") : .identifier(name, escaped: true)
                 }
-                if c == "\n" || c == "\r" || c == "\r\n" {
+                if byte == 0x0A || byte == 0x0D {
                     break
                 }
-                advance()
+                advanceScalar()
             }
-            let raw = String(source[start..<index])
-            issues.append(ModifierResolutionIssue(
+            let raw = sliceString(start..<cursor)
+            appendIssue(ModifierResolutionIssue(
                 code: "FYRE-MOD-004",
                 name: "style",
                 rawSyntax: String(raw.prefix(80)),
@@ -356,270 +494,309 @@ public enum ModifierSyntaxParser {
         }
 
         private mutating func lexOperator(start: String.Index) -> String {
-            let first = source[index]
-            advance()
+            let first = utf8[cursor]
+            advanceByte()
             // Keep unary '+' / '-' separate when immediately followed by a digit, '.', or identifier
             // unless it is a multi-char operator like '--', '++', '->', '-=', '+='.
-            if first == "-" || first == "+" {
-                if let next = peek(), (next == first || next == ">" || next == "=") {
-                    advance()
-                    while index < endIndex && Self.isOperatorCharacter(source[index]) {
-                        advance()
+            if first == 0x2D || first == 0x2B { // '-' or '+'
+                if cursor < end {
+                    let next = utf8[cursor]
+                    if next == first || next == 0x3E || next == 0x3D { // same, '>', '='
+                        advanceByte()
+                        consumeRemainingOperatorBytes()
                     }
                 }
-                return String(source[start..<index])
+                return sliceString(start..<cursor)
             }
-            while index < endIndex && Self.isOperatorCharacter(source[index]) {
-                // Stop before '//' or '/*' comment starts
-                if source[index] == "/", hasPrefix("//") || hasPrefix("/*") {
+            consumeRemainingOperatorBytes()
+            return sliceString(start..<cursor)
+        }
+
+        private mutating func consumeRemainingOperatorBytes() {
+            while cursor < end && Self.isASCIIOperatorByte(utf8[cursor]) {
+                // Stop before '//' or '/*' comment starts (e.g. `--//comment`, `+/*comment*/`).
+                if utf8[cursor] == 0x2F,
+                   let afterSlash = peekByte(offset: 1),
+                   afterSlash == 0x2F || afterSlash == 0x2A
+                {
                     break
                 }
-                advance()
+                advanceByte()
             }
-            return String(source[start..<index])
+        }
+
+        // MARK: - Numeric Literals
+
+        private mutating func consumeInvalidNumericSuffix() {
+            while cursor < end && Self.isASCIIIdentifierContinue(utf8[cursor]) {
+                advanceByte()
+            }
         }
 
         private mutating func lexNumberLiteral(start: String.Index) -> Token.Kind {
-            // Handle 0x / 0b / 0o integer literals
-            if source[index] == "0", let next = peek(offset: 1) {
-                if next == "x" || next == "X" {
-                    advance(by: 2)
-                    let digitsStart = index
-                    while index < endIndex && (Self.isASCIIHexDigit(source[index]) || source[index] == "_") {
-                        advance()
+            // Handle 0x / 0b / 0o radix literals
+            if utf8[cursor] == 0x30, let next = peekByte(offset: 1) {
+                if next == 0x78 || next == 0x58 { // 'x' / 'X'
+                    advanceASCIIBytes(2)
+                    // Require an ASCII hex digit (never '_') immediately after 0x/0X.
+                    guard cursor < end && Self.isASCIIHexDigit(utf8[cursor]) else {
+                        consumeInvalidNumericSuffix()
+                        return .unknown(sliceString(start..<cursor))
                     }
-                    // Check for hex float exponent (p/P) or fraction (.hex)
-                    if index < endIndex && (source[index] == "." || source[index] == "p" || source[index] == "P") {
-                        if source[index] == ".", let afterDot = peek(offset: 1), Self.isASCIIHexDigit(afterDot) {
-                            advance()
-                            while index < endIndex && (Self.isASCIIHexDigit(source[index]) || source[index] == "_") {
-                                advance()
+                    let digitsStart = cursor
+                    while cursor < end && (Self.isASCIIHexDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                        advanceByte()
+                    }
+
+                    // Check for hex floating-point literal (requires mandatory p/P exponent).
+                    let afterIntCursor = cursor
+                    if cursor < end && (utf8[cursor] == 0x2E || utf8[cursor] == 0x70 || utf8[cursor] == 0x50) {
+                        var consumedDot = false
+                        if utf8[cursor] == 0x2E { // '.'
+                            if let afterDot = peekByte(offset: 1), Self.isASCIIHexDigit(afterDot) {
+                                consumedDot = true
+                                advanceByte() // '.'
+                                while cursor < end && (Self.isASCIIHexDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                                    advanceByte()
+                                }
                             }
                         }
-                        if index < endIndex && (source[index] == "p" || source[index] == "P") {
-                            advance()
-                            if index < endIndex && (source[index] == "+" || source[index] == "-") {
-                                advance()
+
+                        if cursor < end && (utf8[cursor] == 0x70 || utf8[cursor] == 0x50) { // 'p' / 'P'
+                            advanceByte()
+                            if cursor < end && (utf8[cursor] == 0x2B || utf8[cursor] == 0x2D) {
+                                advanceByte()
                             }
-                            while index < endIndex && (Self.isASCIIDigit(source[index]) || source[index] == "_") {
-                                advance()
+                            // Require an ASCII decimal digit (never '_') immediately after p/P[+-].
+                            guard cursor < end && Self.isASCIIDigit(utf8[cursor]) else {
+                                consumeInvalidNumericSuffix()
+                                return .unknown(sliceString(start..<cursor))
                             }
-                            let raw = String(source[start..<index])
-                            let cleaned = raw.replacingOccurrences(of: "_", with: "")
+                            while cursor < end && (Self.isASCIIDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                                advanceByte()
+                            }
+                            let raw = sliceString(start..<cursor)
+                            let cleaned = Self.stripUnderscores(raw)
                             return .float(Double(cleaned), raw: raw)
+                        } else if consumedDot {
+                            // No `p`/`P` exponent followed `.hex` (e.g. `0xFF.bold()` or `0x1.8`):
+                            // roll back to the end of the hex integer so `.` lexes as member access.
+                            cursor = afterIntCursor
                         }
                     }
-                    let raw = String(source[start..<index])
-                    let digits = String(source[digitsStart..<index]).replacingOccurrences(of: "_", with: "")
+
+                    let raw = sliceString(start..<cursor)
+                    let digits = Self.stripUnderscores(sliceString(digitsStart..<cursor))
                     let value = digits.isEmpty ? nil : Int(digits, radix: 16)
                     return .integer(value, raw: raw)
-                } else if next == "b" || next == "B" {
-                    advance(by: 2)
-                    let digitsStart = index
-                    while index < endIndex && (source[index] == "0" || source[index] == "1" || source[index] == "_") {
-                        advance()
+                } else if next == 0x62 || next == 0x42 { // 'b' / 'B'
+                    advanceASCIIBytes(2)
+                    guard cursor < end && (utf8[cursor] == 0x30 || utf8[cursor] == 0x31) else {
+                        consumeInvalidNumericSuffix()
+                        return .unknown(sliceString(start..<cursor))
                     }
-                    let raw = String(source[start..<index])
-                    let digits = String(source[digitsStart..<index]).replacingOccurrences(of: "_", with: "")
+                    let digitsStart = cursor
+                    while cursor < end && (utf8[cursor] == 0x30 || utf8[cursor] == 0x31 || utf8[cursor] == 0x5F) {
+                        advanceByte()
+                    }
+                    let raw = sliceString(start..<cursor)
+                    let digits = Self.stripUnderscores(sliceString(digitsStart..<cursor))
                     let value = digits.isEmpty ? nil : Int(digits, radix: 2)
                     return .integer(value, raw: raw)
-                } else if next == "o" || next == "O" {
-                    advance(by: 2)
-                    let digitsStart = index
-                    while index < endIndex && ((source[index] >= "0" && source[index] <= "7") || source[index] == "_") {
-                        advance()
+                } else if next == 0x6F || next == 0x4F { // 'o' / 'O'
+                    advanceASCIIBytes(2)
+                    guard cursor < end && Self.isASCIIOctalDigit(utf8[cursor]) else {
+                        consumeInvalidNumericSuffix()
+                        return .unknown(sliceString(start..<cursor))
                     }
-                    let raw = String(source[start..<index])
-                    let digits = String(source[digitsStart..<index]).replacingOccurrences(of: "_", with: "")
+                    let digitsStart = cursor
+                    while cursor < end && (Self.isASCIIOctalDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                        advanceByte()
+                    }
+                    let raw = sliceString(start..<cursor)
+                    let digits = Self.stripUnderscores(sliceString(digitsStart..<cursor))
                     let value = digits.isEmpty ? nil : Int(digits, radix: 8)
                     return .integer(value, raw: raw)
                 }
             }
 
-            // Decimal integer / float
-            while index < endIndex && (Self.isASCIIDigit(source[index]) || source[index] == "_") {
-                advance()
+            // Decimal integer / floating-point literal (starting byte is already verified ASCII '0'...'9').
+            while cursor < end && (Self.isASCIIDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                advanceByte()
             }
 
             var isFloat = false
-            // Only consume '.' as a fractional separator when followed by an ASCII digit
-            // so range operators like `2...5`, `5...`, `1..<10` and member accesses remain intact.
-            if index < endIndex && source[index] == ".",
-               let afterDot = peek(offset: 1),
+            // Only consume '.' as a fractional separator when immediately followed by an ASCII digit
+            // (never '_'), keeping range operators (`2...5`, `5...`, `1..<10`) and member accesses intact.
+            if cursor < end && utf8[cursor] == 0x2E,
+               let afterDot = peekByte(offset: 1),
                Self.isASCIIDigit(afterDot)
             {
                 isFloat = true
-                advance() // '.'
-                while index < endIndex && (Self.isASCIIDigit(source[index]) || source[index] == "_") {
-                    advance()
+                advanceByte() // '.'
+                while cursor < end && (Self.isASCIIDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                    advanceByte()
                 }
             }
 
-            if index < endIndex && (source[index] == "e" || source[index] == "E") {
+            if cursor < end && (utf8[cursor] == 0x65 || utf8[cursor] == 0x45) { // 'e' / 'E'
                 isFloat = true
-                advance()
-                if index < endIndex && (source[index] == "+" || source[index] == "-") {
-                    advance()
+                advanceByte()
+                if cursor < end && (utf8[cursor] == 0x2B || utf8[cursor] == 0x2D) {
+                    advanceByte()
                 }
-                while index < endIndex && (Self.isASCIIDigit(source[index]) || source[index] == "_") {
-                    advance()
+                // Require an ASCII digit (never '_') immediately after e/E[+-].
+                guard cursor < end && Self.isASCIIDigit(utf8[cursor]) else {
+                    consumeInvalidNumericSuffix()
+                    return .unknown(sliceString(start..<cursor))
+                }
+                while cursor < end && (Self.isASCIIDigit(utf8[cursor]) || utf8[cursor] == 0x5F) {
+                    advanceByte()
                 }
             }
 
-            let raw = String(source[start..<index])
-            let cleaned = raw.replacingOccurrences(of: "_", with: "")
+            let raw = sliceString(start..<cursor)
+            let cleaned = Self.stripUnderscores(raw)
             if isFloat {
                 return .float(Double(cleaned), raw: raw)
             }
             return .integer(Int(cleaned), raw: raw)
         }
 
-        private mutating func tryLexRawString(start: String.Index) -> Token.Kind? {
-            var cursor = start
+        // MARK: - String & Raw String Literals
+
+        /// Consumes a run of `#` bytes in a single O(n) pass. If followed by `"`,
+        /// lexes an extended-delimiter raw string; otherwise emits ONE `.unknown` token
+        /// spanning the entire `#` run (preventing quadratic backtracking).
+        private mutating func lexHashOrRawString(start: String.Index) -> Token.Kind {
             var hashCount = 0
-            while cursor < endIndex && source[cursor] == "#" {
+            while cursor < end && utf8[cursor] == 0x23 { // '#'
                 hashCount += 1
-                cursor = source.index(after: cursor)
+                advanceByte()
             }
-            guard hashCount > 0, cursor < endIndex, source[cursor] == "\"" else {
-                return nil
+            if cursor < end && utf8[cursor] == 0x22 { // '"'
+                return lexStringLiteral(hashCount: hashCount, start: start)
             }
-            index = cursor
-            return lexStringLiteral(hashCount: hashCount, start: start)
+            return .unknown(sliceString(start..<cursor))
+        }
+
+        private struct MultilineLine {
+            var leadingWhitespace: String = ""
+            var rest: String = ""
+            var hasContent: Bool = false
+            var continued: Bool = false
         }
 
         private mutating func lexStringLiteral(hashCount: Int, start: String.Index) -> Token.Kind {
-            let isMultiline = hasPrefix("\"\"\"")
-            if isMultiline {
-                advance(by: 3)
-                if index < endIndex && (source[index] == "\n" || source[index] == "\r" || source[index] == "\r\n") {
-                    advance()
+            let hasTripleQuote = matchesOpeningQuotes(count: 3)
+            let isMultiline: Bool
+            var sawOpeningNewline = false
+
+            if hasTripleQuote {
+                // Check whether `"""` is immediately followed by optional horizontal spaces/tabs + newline.
+                var scan = cursor
+                for _ in 0..<3 {
+                    scan = utf8.index(after: scan)
+                }
+                while scan < end && (utf8[scan] == 0x20 || utf8[scan] == 0x09) {
+                    scan = utf8.index(after: scan)
+                }
+                let followedByNewline = scan < end && (utf8[scan] == 0x0A || utf8[scan] == 0x0D)
+
+                if hashCount > 0 {
+                    // For raw strings (`#"""#`, `#""""#`, `#"""hello"""#`), multiline requires a newline
+                    // right after the opening `#"""`; otherwise it is a single-line raw string containing `"`.
+                    isMultiline = followedByNewline
+                } else {
+                    isMultiline = true
+                }
+
+                if isMultiline {
+                    if followedByNewline {
+                        cursor = scan
+                        consumeASCIINewline()
+                        sawOpeningNewline = true
+                    } else {
+                        advanceASCIIBytes(3)
+                    }
+                } else {
+                    advanceByte() // single opening '"'
                 }
             } else {
-                advance() // opening '"'
+                isMultiline = false
+                advanceByte() // opening '"'
             }
 
+            if isMultiline {
+                return lexMultilineStringBody(
+                    hashCount: hashCount,
+                    start: start,
+                    sawOpeningNewline: sawOpeningNewline
+                )
+            } else {
+                return lexSingleLineStringBody(hashCount: hashCount, start: start)
+            }
+        }
+
+        private mutating func lexSingleLineStringBody(hashCount: Int, start: String.Index) -> Token.Kind {
             var decoded = ""
             var sawInterpolation = false
             var sawInvalidEscape = false
             var closed = false
 
-            while index < endIndex {
-                // Check closing delimiter
-                if isMultiline {
-                    if matchesClosingQuotes(quoteCount: 3, hashCount: hashCount) {
-                        advance(by: 3 + hashCount)
-                        closed = true
-                        break
-                    }
-                } else {
-                    if matchesClosingQuotes(quoteCount: 1, hashCount: hashCount) {
-                        advance(by: 1 + hashCount)
-                        closed = true
-                        break
-                    }
-                    let ch = source[index]
-                    if ch == "\n" || ch == "\r" || ch == "\r\n" {
-                        break
-                    }
+            while cursor < end {
+                if matchesClosingQuotes(quoteCount: 1, hashCount: hashCount) {
+                    advanceASCIIBytes(1 + hashCount)
+                    closed = true
+                    break
                 }
 
-                // Check escape / interpolation sequence (`\` followed by `hashCount` `#`s)
-                if source[index] == "\\", matchesEscapeHashes(hashCount: hashCount) {
-                    advance(by: 1 + hashCount)
-                    guard index < endIndex else {
+                let byte = utf8[cursor]
+                if byte == 0x0A || byte == 0x0D {
+                    // Unterminated single-line string stops before newline so subsequent lines recover cleanly.
+                    break
+                }
+
+                if byte == 0x5C && matchesEscapeHashes(hashCount: hashCount) { // '\' + hashCount '#'
+                    advanceASCIIBytes(1 + hashCount)
+                    guard cursor < end else {
                         sawInvalidEscape = true
                         break
                     }
-                    let esc = source[index]
-                    if esc == "(" {
+                    let esc = utf8[cursor]
+                    if esc == 0x0A || esc == 0x0D {
+                        // Never swallow a newline after a trailing '\' in a single-line string.
+                        sawInvalidEscape = true
+                        break
+                    }
+                    if esc == 0x28 { // '('
                         sawInterpolation = true
-                        advance() // '('
-                        var parenDepth = 1
-                        while index < endIndex && parenDepth > 0 {
-                            let ic = source[index]
-                            if ic == "(" {
-                                parenDepth += 1
-                            } else if ic == ")" {
-                                parenDepth -= 1
-                            } else if ic == "\"" {
-                                // Skip nested string inside interpolation best-effort
-                                advance()
-                                while index < endIndex && source[index] != "\"" {
-                                    if source[index] == "\\" {
-                                        advance()
-                                    }
-                                    if index < endIndex { advance() }
-                                }
-                            }
-                            if index < endIndex { advance() }
-                        }
+                        advanceByte()
+                        skipInterpolationBody(allowNewlines: false)
                         continue
                     }
-
-                    switch esc {
-                    case "n":
-                        decoded.append("\n")
-                        advance()
-                    case "r":
-                        decoded.append("\r")
-                        advance()
-                    case "t":
-                        decoded.append("\t")
-                        advance()
-                    case "\\":
-                        decoded.append("\\")
-                        advance()
-                    case "\"":
-                        decoded.append("\"")
-                        advance()
-                    case "'":
-                        decoded.append("'")
-                        advance()
-                    case "0":
-                        decoded.append("\0")
-                        advance()
-                    case "u":
-                        advance()
-                        if index < endIndex && source[index] == "{" {
-                            advance()
-                            let hexStart = index
-                            var hexCount = 0
-                            while index < endIndex && Self.isASCIIHexDigit(source[index]) && hexCount < 8 {
-                                advance()
-                                hexCount += 1
-                            }
-                            let hexStr = String(source[hexStart..<index])
-                            if index < endIndex && source[index] == "}",
-                               hexCount >= 1,
-                               let codePoint = UInt32(hexStr, radix: 16),
-                               let scalar = Unicode.Scalar(codePoint)
-                            {
-                                advance() // '}'
-                                decoded.unicodeScalars.append(scalar)
-                            } else {
-                                sawInvalidEscape = true
-                                if index < endIndex && source[index] == "}" {
-                                    advance()
-                                }
-                            }
-                        } else {
-                            sawInvalidEscape = true
-                        }
-                    default:
+                    if !decodeEscapeSequence(into: &decoded) {
                         sawInvalidEscape = true
-                        advance()
                     }
                     continue
                 }
 
-                decoded.append(source[index])
-                advance()
+                // Fast-scan plain content scalars until quote, backslash, or newline.
+                let segStart = cursor
+                advanceScalar()
+                while cursor < end {
+                    let b = utf8[cursor]
+                    if b == 0x22 || b == 0x5C || b == 0x0A || b == 0x0D {
+                        break
+                    }
+                    advanceScalar()
+                }
+                decoded.unicodeScalars.append(contentsOf: scalars[segStart..<cursor])
             }
 
-            let raw = String(source[start..<index])
+            let raw = sliceString(start..<cursor)
             if !closed {
-                issues.append(ModifierResolutionIssue(
+                appendIssue(ModifierResolutionIssue(
                     code: "FYRE-MOD-004",
                     name: "style",
                     rawSyntax: String(raw.prefix(80)),
@@ -634,24 +811,281 @@ public enum ModifierSyntaxParser {
             return .string(decoded, raw: raw)
         }
 
+        private mutating func lexMultilineStringBody(
+            hashCount: Int,
+            start: String.Index,
+            sawOpeningNewline: Bool
+        ) -> Token.Kind {
+            var lines: [MultilineLine] = []
+            var currentLine = MultilineLine()
+            var sawAnyNewline = sawOpeningNewline
+            var sawInterpolation = false
+            var sawInvalidEscape = false
+            var closed = false
+
+            while cursor < end {
+                if matchesClosingQuotes(quoteCount: 3, hashCount: hashCount) {
+                    advanceASCIIBytes(3 + hashCount)
+                    closed = true
+                    break
+                }
+
+                let byte = utf8[cursor]
+                if byte == 0x0A || byte == 0x0D {
+                    consumeASCIINewline()
+                    sawAnyNewline = true
+                    lines.append(currentLine)
+                    currentLine = MultilineLine()
+                    continue
+                }
+
+                if byte == 0x5C && matchesEscapeHashes(hashCount: hashCount) {
+                    advanceASCIIBytes(1 + hashCount)
+                    guard cursor < end else {
+                        sawInvalidEscape = true
+                        break
+                    }
+
+                    // Check Swift multiline line-continuation (`\` + optional spaces/tabs + newline).
+                    var scan = cursor
+                    while scan < end && (utf8[scan] == 0x20 || utf8[scan] == 0x09) {
+                        scan = utf8.index(after: scan)
+                    }
+                    if scan < end && (utf8[scan] == 0x0A || utf8[scan] == 0x0D) {
+                        cursor = scan
+                        consumeASCIINewline()
+                        sawAnyNewline = true
+                        currentLine.hasContent = true
+                        currentLine.continued = true
+                        lines.append(currentLine)
+                        currentLine = MultilineLine()
+                        continue
+                    }
+
+                    currentLine.hasContent = true
+                    if utf8[cursor] == 0x28 { // '('
+                        sawInterpolation = true
+                        advanceByte()
+                        skipInterpolationBody(allowNewlines: true)
+                        continue
+                    }
+                    if !decodeEscapeSequence(into: &currentLine.rest) {
+                        sawInvalidEscape = true
+                    }
+                    continue
+                }
+
+                if !currentLine.hasContent && (byte == 0x20 || byte == 0x09) {
+                    let wsStart = cursor
+                    while cursor < end && (utf8[cursor] == 0x20 || utf8[cursor] == 0x09) {
+                        advanceByte()
+                    }
+                    currentLine.leadingWhitespace.unicodeScalars.append(contentsOf: scalars[wsStart..<cursor])
+                } else {
+                    currentLine.hasContent = true
+                    let segStart = cursor
+                    advanceScalar()
+                    while cursor < end {
+                        let b = utf8[cursor]
+                        if b == 0x22 || b == 0x5C || b == 0x0A || b == 0x0D {
+                            break
+                        }
+                        advanceScalar()
+                    }
+                    currentLine.rest.unicodeScalars.append(contentsOf: scalars[segStart..<cursor])
+                }
+            }
+
+            let raw = sliceString(start..<cursor)
+            if !closed {
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: String(raw.prefix(80)),
+                    message: "Unterminated string literal in modifier chain.",
+                    hint: "Close every string literal with a matching quote."
+                ))
+                return .interpolatedString(raw: raw)
+            }
+            if sawInterpolation || sawInvalidEscape {
+                return .interpolatedString(raw: raw)
+            }
+
+            // Apply Swift multiline closing-delimiter indentation and trailing-newline stripping.
+            let closingIndent: String
+            if sawAnyNewline && !currentLine.hasContent {
+                closingIndent = currentLine.leadingWhitespace
+            } else {
+                closingIndent = ""
+                lines.append(currentLine)
+            }
+
+            var decoded = ""
+            for (index, line) in lines.enumerated() {
+                if !line.hasContent {
+                    if !closingIndent.isEmpty {
+                        if line.leadingWhitespace.hasPrefix(closingIndent) {
+                            decoded.append(contentsOf: line.leadingWhitespace.dropFirst(closingIndent.count))
+                        }
+                    } else {
+                        decoded.append(contentsOf: line.leadingWhitespace)
+                    }
+                } else if closingIndent.isEmpty {
+                    decoded.append(contentsOf: line.leadingWhitespace)
+                    decoded.append(contentsOf: line.rest)
+                } else if line.leadingWhitespace.hasPrefix(closingIndent) {
+                    decoded.append(contentsOf: line.leadingWhitespace.dropFirst(closingIndent.count))
+                    decoded.append(contentsOf: line.rest)
+                } else {
+                    // Insufficient indentation relative to closing `"""` delimiter.
+                    return .interpolatedString(raw: raw)
+                }
+
+                if !line.continued && index < lines.count - 1 {
+                    decoded.append("\n")
+                }
+            }
+
+            return .string(decoded, raw: raw)
+        }
+
+        private mutating func skipInterpolationBody(allowNewlines: Bool) {
+            var parenDepth = 1
+            while cursor < end && parenDepth > 0 {
+                let b = utf8[cursor]
+                if !allowNewlines && (b == 0x0A || b == 0x0D) {
+                    // Stop before newline so unterminated single-line interpolations never eat the next line.
+                    return
+                }
+                if b == 0x28 { // '('
+                    parenDepth += 1
+                    advanceByte()
+                } else if b == 0x29 { // ')'
+                    parenDepth -= 1
+                    advanceByte()
+                } else if b == 0x22 { // '"'
+                    // Best-effort skip nested string literal inside interpolation
+                    advanceByte()
+                    while cursor < end {
+                        let nb = utf8[cursor]
+                        if nb == 0x22 {
+                            advanceByte()
+                            break
+                        }
+                        if !allowNewlines && (nb == 0x0A || nb == 0x0D) {
+                            return
+                        }
+                        if nb == 0x5C {
+                            advanceByte()
+                            if cursor < end {
+                                let eb = utf8[cursor]
+                                if !allowNewlines && (eb == 0x0A || eb == 0x0D) {
+                                    return
+                                }
+                                advanceScalar()
+                            }
+                            continue
+                        }
+                        advanceScalar()
+                    }
+                } else {
+                    advanceScalar()
+                }
+            }
+        }
+
+        private mutating func decodeEscapeSequence(into output: inout String) -> Bool {
+            guard cursor < end else { return false }
+            let esc = utf8[cursor]
+            switch esc {
+            case 0x6E: // 'n'
+                output.append("\n")
+                advanceByte()
+                return true
+            case 0x72: // 'r'
+                output.append("\r")
+                advanceByte()
+                return true
+            case 0x74: // 't'
+                output.append("\t")
+                advanceByte()
+                return true
+            case 0x5C: // '\'
+                output.append("\\")
+                advanceByte()
+                return true
+            case 0x22: // '"'
+                output.append("\"")
+                advanceByte()
+                return true
+            case 0x27: // '''
+                output.append("'")
+                advanceByte()
+                return true
+            case 0x30: // '0'
+                output.append("\0")
+                advanceByte()
+                return true
+            case 0x75: // 'u'
+                advanceByte()
+                guard cursor < end && utf8[cursor] == 0x7B else { // '{'
+                    return false
+                }
+                advanceByte()
+                let hexStart = cursor
+                var hexCount = 0
+                while cursor < end && Self.isASCIIHexDigit(utf8[cursor]) && hexCount < 8 {
+                    advanceByte()
+                    hexCount += 1
+                }
+                let hexStr = sliceString(hexStart..<cursor)
+                if cursor < end && utf8[cursor] == 0x7D, // '}'
+                   hexCount >= 1,
+                   let codePoint = UInt32(hexStr, radix: 16),
+                   let scalar = Unicode.Scalar(codePoint)
+                {
+                    advanceByte() // '}'
+                    output.unicodeScalars.append(scalar)
+                    return true
+                } else {
+                    if cursor < end && utf8[cursor] == 0x7D {
+                        advanceByte()
+                    }
+                    return false
+                }
+            default:
+                advanceScalar()
+                return false
+            }
+        }
+
+        private func matchesOpeningQuotes(count: Int) -> Bool {
+            var cur = cursor
+            for _ in 0..<count {
+                guard cur < end && utf8[cur] == 0x22 else { return false }
+                cur = utf8.index(after: cur)
+            }
+            return true
+        }
+
         private func matchesClosingQuotes(quoteCount: Int, hashCount: Int) -> Bool {
-            var cur = index
+            var cur = cursor
             for _ in 0..<quoteCount {
-                guard cur < endIndex && source[cur] == "\"" else { return false }
-                cur = source.index(after: cur)
+                guard cur < end && utf8[cur] == 0x22 else { return false }
+                cur = utf8.index(after: cur)
             }
             for _ in 0..<hashCount {
-                guard cur < endIndex && source[cur] == "#" else { return false }
-                cur = source.index(after: cur)
+                guard cur < end && utf8[cur] == 0x23 else { return false }
+                cur = utf8.index(after: cur)
             }
             return true
         }
 
         private func matchesEscapeHashes(hashCount: Int) -> Bool {
-            var cur = source.index(after: index)
+            var cur = utf8.index(after: cursor) // after '\'
             for _ in 0..<hashCount {
-                guard cur < endIndex && source[cur] == "#" else { return false }
-                cur = source.index(after: cur)
+                guard cur < end && utf8[cur] == 0x23 else { return false }
+                cur = utf8.index(after: cur)
             }
             return true
         }
@@ -661,25 +1095,44 @@ public enum ModifierSyntaxParser {
 
     private struct Parser {
         private static let statementKeywords: Set<String> = [
-            "let", "var", "func", "struct", "class", "enum", "protocol", "extension",
-            "import", "if", "else", "for", "while", "repeat", "switch", "case",
-            "guard", "do", "try", "catch", "throw", "return", "break", "continue",
-            "defer", "typealias", "actor", "macro",
+            // Access & declaration modifiers
+            "public", "private", "fileprivate", "internal", "open", "package",
+            "static", "final",
+            // Declarations
+            "class", "struct", "enum", "actor", "protocol", "extension",
+            "func", "init", "deinit", "subscript", "typealias", "associatedtype",
+            "import", "let", "var", "macro",
+            // Control flow & statements
+            "if", "else", "guard", "switch", "case", "default",
+            "for", "while", "repeat", "do", "catch", "try", "throw",
+            "return", "break", "continue", "defer", "where",
         ]
 
         private let source: String
+        private let scalars: String.UnicodeScalarView
         private let tokens: [Token]
         private var pos: Int = 0
         private let maxModifiers: Int
         private var nestingDepth: Int = 0
+        private var astNodeCount: Int = 0
+        private var didReportNodeBudgetExceeded: Bool = false
         var issues: [ModifierResolutionIssue]
+        private var suppressedIssueCount: Int
         private var calls: [ModifierCall] = []
         private var wasTruncated: Bool = false
 
-        init(source: String, tokens: [Token], issues: [ModifierResolutionIssue], maxModifiers: Int) {
+        init(
+            source: String,
+            tokens: [Token],
+            issues: [ModifierResolutionIssue],
+            suppressedIssueCount: Int,
+            maxModifiers: Int
+        ) {
             self.source = source
+            self.scalars = source.unicodeScalars
             self.tokens = tokens
             self.issues = issues
+            self.suppressedIssueCount = suppressedIssueCount
             self.maxModifiers = max(1, maxModifiers)
         }
 
@@ -704,27 +1157,81 @@ public enum ModifierSyntaxParser {
             return tok
         }
 
+        private var previousEndIndex: String.Index {
+            guard pos > 0 else { return source.startIndex }
+            return tokens[min(pos - 1, tokens.count - 1)].end
+        }
+
         private func sliceText(from start: String.Index, to end: String.Index) -> String {
             guard start <= end else { return "" }
-            return String(source[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return String(scalars[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        private func snippetAtCurrent() -> String {
+            let text = sliceText(from: current.start, to: current.end)
+            return text.isEmpty ? "<eof>" : String(text.prefix(80))
+        }
+
+        private mutating func appendIssue(_ issue: ModifierResolutionIssue) {
+            if issues.count < ModifierSyntaxParser.maxParseIssues {
+                issues.append(issue)
+            } else {
+                suppressedIssueCount += 1
+            }
+        }
+
+        private mutating func consumeASTNode() -> Bool {
+            astNodeCount += 1
+            if astNodeCount > ModifierSyntaxParser.maxASTNodes {
+                if !didReportNodeBudgetExceeded {
+                    didReportNodeBudgetExceeded = true
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippetAtCurrent(),
+                        message: "Modifier style exceeded maximum AST complexity budget of \(ModifierSyntaxParser.maxASTNodes) nodes — aborted.",
+                        hint: "Simplify complex or deeply nested expressions in style=\"...\"."
+                    ))
+                }
+                return false
+            }
+            return true
+        }
+
+        private func finalizedIssues() -> [ModifierResolutionIssue] {
+            guard suppressedIssueCount > 0 else { return issues }
+            var result = issues
+            let note = ModifierResolutionIssue(
+                code: "FYRE-MOD-004",
+                name: "style",
+                rawSyntax: "...",
+                message: "Additional syntax issues (\(suppressedIssueCount + 1) more) were suppressed.",
+                hint: "Fix earlier syntax errors in style=\"...\" to see remaining diagnostics."
+            )
+            if result.count >= ModifierSyntaxParser.maxParseIssues {
+                result[ModifierSyntaxParser.maxParseIssues - 1] = note
+            } else {
+                result.append(note)
+            }
+            return result
         }
 
         // MARK: - Top-Level Iterative Chain Parsing
 
         mutating func parseAllChains() -> ParseResult {
-            while !isAtEOF {
+            while !isAtEOF && !didReportNodeBudgetExceeded {
                 // Skip redundant semicolons between statements
                 if current.kind == .semicolon {
                     advance()
                     continue
                 }
 
-                // Reject Swift statements/declarations cleanly without harvesting calls inside their bodies
-                if case .identifier(let kw) = current.kind, Self.statementKeywords.contains(kw) {
+                // Reject Swift statements, declarations, and `@attribute` prefixes without executing nested bodies
+                if isStatementOrAttributeStart(current.kind) {
                     let stmtStart = current.start
                     skipStatementBody()
                     let snippet = String(sliceText(from: stmtStart, to: previousEndIndex).prefix(80))
-                    issues.append(ModifierResolutionIssue(
+                    appendIssue(ModifierResolutionIssue(
                         code: "FYRE-MOD-004",
                         name: "style",
                         rawSyntax: snippet,
@@ -740,12 +1247,12 @@ public enum ModifierSyntaxParser {
                     continue
                 }
 
-                // Unexpected leading token (e.g. `)((())){{{[[[`) — diagnose and skip monotonically
+                // Unexpected leading token (e.g. `)((())){{{[[[`, `{ padding(10) }`) — diagnose and skip monotonically
                 let badStart = current.start
                 skipToNextStatementBoundary()
                 let snippet = String(sliceText(from: badStart, to: previousEndIndex).prefix(80))
                 if !snippet.isEmpty {
-                    issues.append(ModifierResolutionIssue(
+                    appendIssue(ModifierResolutionIssue(
                         code: "FYRE-MOD-004",
                         name: "style",
                         rawSyntax: snippet,
@@ -755,12 +1262,18 @@ public enum ModifierSyntaxParser {
                 }
             }
 
-            return ParseResult(calls: calls, issues: issues, wasTruncated: wasTruncated)
+            return ParseResult(calls: calls, issues: finalizedIssues(), wasTruncated: wasTruncated)
         }
 
-        private var previousEndIndex: String.Index {
-            guard pos > 0 else { return source.startIndex }
-            return tokens[min(pos - 1, tokens.count - 1)].end
+        private func isStatementOrAttributeStart(_ kind: Token.Kind) -> Bool {
+            switch kind {
+            case .at:
+                return true
+            case .identifier(let kw, escaped: false):
+                return Self.statementKeywords.contains(kw)
+            default:
+                return false
+            }
         }
 
         private func isIdentifierToken(_ kind: Token.Kind) -> Bool {
@@ -773,7 +1286,7 @@ public enum ModifierSyntaxParser {
         private mutating func parseTopLevelChain() {
             var isFirstSegment = true
 
-            while !isAtEOF {
+            while !isAtEOF && !didReportNodeBudgetExceeded {
                 let hadLeadingDot: Bool
                 if current.kind == .dot {
                     hadLeadingDot = true
@@ -785,14 +1298,14 @@ public enum ModifierSyntaxParser {
                 }
 
                 let segStart = current.start
-                guard case .identifier(let name) = current.kind else {
+                guard case .identifier(let name, _) = current.kind else {
                     // Dangling dot(s) like `.....` or `.123`
                     let dotSnippet = hadLeadingDot ? "." : ""
                     if current.kind != .dot && !isAtEOF && current.kind != .semicolon {
                         advance()
                     }
                     let raw = String((dotSnippet + sliceText(from: segStart, to: previousEndIndex)).prefix(80))
-                    issues.append(ModifierResolutionIssue(
+                    appendIssue(ModifierResolutionIssue(
                         code: "FYRE-MOD-004",
                         name: "style",
                         rawSyntax: raw.isEmpty ? "." : raw,
@@ -813,35 +1326,34 @@ public enum ModifierSyntaxParser {
                     if calls.count >= maxModifiers {
                         wasTruncated = true
                         skipBalancedDelimiters(open: .leftParen, close: .rightParen)
-                        // Also skip any trailing closure if present
                         if current.kind == .leftBrace && !current.precededByNewline {
                             skipTrailingClosures()
                         }
-                        isFirstSegment = false
-                        continue
+                    } else if let parsedArgs = parseArgumentList() {
+                        let callEnd = previousEndIndex
+
+                        // Reject trailing closures attached to a modifier call (e.g. `padding(16) { ... }`)
+                        if current.kind == .leftBrace && !current.precededByNewline {
+                            skipTrailingClosures()
+                            let snippet = String(sliceText(from: segStart, to: previousEndIndex).prefix(80))
+                            appendIssue(ModifierResolutionIssue(
+                                code: "FYRE-MOD-004",
+                                name: "style",
+                                rawSyntax: snippet,
+                                message: "Trailing closures are not supported in modifier call '\(snippet)' — skipped.",
+                                hint: "Pass template names as arguments (e.g., content: myTemplate) instead of inline Swift closures."
+                            ))
+                        } else if consumeASTNode() {
+                            let rawCall = sliceText(from: segStart, to: callEnd)
+                            let callee: ModifierExpr = hadLeadingDot ? .member(name: name) : .identifier(name)
+                            calls.append(ModifierCall(callee: callee, arguments: parsedArgs, rawSource: rawCall))
+                        }
+                    } else {
+                        // Malformed argument list already diagnosed; skip any attached trailing closure too.
+                        if current.kind == .leftBrace && !current.precededByNewline {
+                            skipTrailingClosures()
+                        }
                     }
-
-                    let parsedArgs = parseArgumentList()
-                    let callEnd = previousEndIndex
-
-                    // Reject trailing closures attached to a modifier call (e.g. `padding(16) { ... }`)
-                    if current.kind == .leftBrace && !current.precededByNewline {
-                        skipTrailingClosures()
-                        let snippet = String(sliceText(from: segStart, to: previousEndIndex).prefix(80))
-                        issues.append(ModifierResolutionIssue(
-                            code: "FYRE-MOD-004",
-                            name: "style",
-                            rawSyntax: snippet,
-                            message: "Trailing closures are not supported in modifier call '\(snippet)' — skipped.",
-                            hint: "Pass template names as arguments (e.g., content: myTemplate) instead of inline Swift closures."
-                        ))
-                        isFirstSegment = false
-                        continue
-                    }
-
-                    let rawCall = sliceText(from: segStart, to: callEnd)
-                    let callee: ModifierExpr = hadLeadingDot ? .member(name: name) : .identifier(name)
-                    calls.append(ModifierCall(callee: callee, arguments: parsedArgs, rawSource: rawCall))
                 } else {
                     // Non-call member access or bare identifier (e.g. `.padding(10).foo.background(.red)`)
                     let snippet = hadLeadingDot ? ".\(name)" : name
@@ -849,7 +1361,7 @@ public enum ModifierSyntaxParser {
                     if current.kind == .leftBrace && !current.precededByNewline {
                         skipTrailingClosures()
                         let fullSnippet = String(sliceText(from: segStart, to: previousEndIndex).prefix(80))
-                        issues.append(ModifierResolutionIssue(
+                        appendIssue(ModifierResolutionIssue(
                             code: "FYRE-MOD-004",
                             name: "style",
                             rawSyntax: fullSnippet,
@@ -857,7 +1369,7 @@ public enum ModifierSyntaxParser {
                             hint: "Pass template names as arguments (e.g., content: myTemplate) instead of inline Swift closures."
                         ))
                     } else {
-                        issues.append(ModifierResolutionIssue(
+                        appendIssue(ModifierResolutionIssue(
                             code: "FYRE-MOD-004",
                             name: name.isEmpty ? "style" : name,
                             rawSyntax: snippet,
@@ -869,15 +1381,16 @@ public enum ModifierSyntaxParser {
 
                 isFirstSegment = false
 
-                // If next token is NOT `.dot`, this chain ends here
+                // If next token is NOT `.dot`, this chain ends here.
+                // Always run this check (including after truncated calls or rejected trailing closures)
+                // so same-line trailing tokens like `padding(8) { ... } opacity(0.5)` are rejected.
                 if current.kind != .dot {
-                    // Reject stray trailing tokens on the same line (like `padding(8) + 1`)
                     if !isAtEOF && !current.precededByNewline && current.kind != .semicolon {
                         let strayStart = current.start
                         skipToNextStatementBoundary()
                         let stray = String(sliceText(from: strayStart, to: previousEndIndex).prefix(80))
                         if !stray.isEmpty {
-                            issues.append(ModifierResolutionIssue(
+                            appendIssue(ModifierResolutionIssue(
                                 code: "FYRE-MOD-004",
                                 name: "style",
                                 rawSyntax: stray,
@@ -891,34 +1404,54 @@ public enum ModifierSyntaxParser {
             }
         }
 
-        // MARK: - Expression Parsing (Bounded Recursion)
+        // MARK: - Expression Parsing (Strict Nesting Depth, AST Height & Node Budget)
 
-        mutating func parseStandaloneExpression() -> ModifierExpr? {
-            parseExpression()
+        private struct ParsedExpr {
+            let expr: ModifierExpr
+            let height: Int
         }
 
-        private mutating func parseExpression() -> ModifierExpr? {
-            guard nestingDepth < ModifierSyntaxParser.maxNestingDepth else {
-                issues.append(ModifierResolutionIssue(
+        mutating func parseStandaloneExpression() -> ModifierExpr? {
+            parseExpression()?.expr
+        }
+
+        private mutating func checkHeight(_ height: Int) -> Bool {
+            guard height <= ModifierSyntaxParser.maxNestingDepth else {
+                appendIssue(ModifierResolutionIssue(
                     code: "FYRE-MOD-004",
                     name: "style",
-                    rawSyntax: String(sliceText(from: current.start, to: current.end).prefix(80)),
+                    rawSyntax: snippetAtCurrent(),
+                    message: "Modifier expression exceeded maximum nesting depth of \(ModifierSyntaxParser.maxNestingDepth) — aborted.",
+                    hint: "Simplify deeply nested expressions in style=\"...\"."
+                ))
+                return false
+            }
+            return true
+        }
+
+        private mutating func parseExpression() -> ParsedExpr? {
+            guard !didReportNodeBudgetExceeded else { return nil }
+            guard nestingDepth < ModifierSyntaxParser.maxNestingDepth else {
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: snippetAtCurrent(),
                     message: "Modifier expression exceeded maximum nesting depth of \(ModifierSyntaxParser.maxNestingDepth) — aborted.",
                     hint: "Simplify deeply nested expressions in style=\"...\"."
                 ))
                 return nil
             }
-            nestingDepth += 1
-            defer { nestingDepth -= 1 }
             return parseRangeExpression()
         }
 
-        private mutating func parseRangeExpression() -> ModifierExpr? {
-            // Prefix range: `...5` or `...-1`
-            if case .op("...") = current.kind {
+        private mutating func parseRangeExpression() -> ParsedExpr? {
+            // Prefix range: `...5`, `...-1`, `..<5`
+            if case .op(let op) = current.kind, op == "..." || op == "..<" {
                 advance()
                 guard let rhs = parseUnaryExpression() else { return nil }
-                return .prefix(op: "...", operand: rhs)
+                let height = rhs.height + 1
+                guard checkHeight(height), consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .prefix(op: op, operand: rhs.expr), height: height)
             }
 
             guard let lhs = parseUnaryExpression() else { return nil }
@@ -928,10 +1461,14 @@ public enum ModifierSyntaxParser {
                 advance()
                 if canStartUnaryExpression(current.kind) && !current.precededByNewline {
                     guard let rhs = parseUnaryExpression() else { return nil }
-                    return .infix(lhs: lhs, op: op, rhs: rhs)
+                    let height = max(lhs.height, rhs.height) + 1
+                    guard checkHeight(height), consumeASTNode() else { return nil }
+                    return ParsedExpr(expr: .infix(lhs: lhs.expr, op: op, rhs: rhs.expr), height: height)
                 }
                 if op == "..." {
-                    return .postfix(operand: lhs, op: "...")
+                    let height = lhs.height + 1
+                    guard checkHeight(height), consumeASTNode() else { return nil }
+                    return ParsedExpr(expr: .postfix(operand: lhs.expr, op: "..."), height: height)
                 }
                 return nil
             }
@@ -951,87 +1488,143 @@ public enum ModifierSyntaxParser {
             }
         }
 
-        private mutating func parseUnaryExpression() -> ModifierExpr? {
+        private mutating func parseUnaryExpression() -> ParsedExpr? {
             if case .op(let op) = current.kind, op == "-" || op == "+" {
                 advance()
                 guard let operand = parsePostfixExpression() else { return nil }
-                return .prefix(op: op, operand: operand)
+                let height = operand.height + 1
+                guard checkHeight(height), consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .prefix(op: op, operand: operand.expr), height: height)
             }
             return parsePostfixExpression()
         }
 
-        private mutating func parsePostfixExpression() -> ModifierExpr? {
-            guard var expr = parsePrimaryExpression() else { return nil }
+        private mutating func parsePostfixExpression() -> ParsedExpr? {
+            guard var currentExpr = parsePrimaryExpression() else { return nil }
+
+            let savedDepth = nestingDepth
+            defer { nestingDepth = savedDepth }
 
             var steps = 0
-            while !isAtEOF && steps < ModifierSyntaxParser.maxArgumentChainSteps {
-                if current.kind == .dot {
+            while !isAtEOF && !didReportNodeBudgetExceeded {
+                let isDot = current.kind == .dot
+                let isCall = current.kind == .leftParen && !current.precededByNewline
+                guard isDot || isCall else { break }
+
+                if steps >= ModifierSyntaxParser.maxArgumentChainSteps {
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippetAtCurrent(),
+                        message: "Modifier argument expression exceeded maximum chain length of \(ModifierSyntaxParser.maxArgumentChainSteps) — aborted.",
+                        hint: "Simplify deeply chained argument expressions in style=\"...\"."
+                    ))
+                    return nil
+                }
+
+                // Count every postfix step toward global nesting depth so nested calls
+                // cannot multiply AST depth beyond `maxNestingDepth`.
+                guard nestingDepth < ModifierSyntaxParser.maxNestingDepth else {
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippetAtCurrent(),
+                        message: "Modifier expression exceeded maximum nesting depth of \(ModifierSyntaxParser.maxNestingDepth) — aborted.",
+                        hint: "Simplify deeply nested expressions in style=\"...\"."
+                    ))
+                    return nil
+                }
+
+                if isDot {
                     advance()
+                    let memberName: String
                     switch current.kind {
-                    case .identifier(let memberName):
+                    case .identifier(let name, _):
                         advance()
-                        expr = .member(base: expr, name: memberName)
+                        memberName = name
                     case .integer(_, let raw):
                         advance()
-                        expr = .member(base: expr, name: raw)
+                        memberName = raw
                     default:
                         return nil
                     }
+                    let nextHeight = currentExpr.height + 1
+                    guard checkHeight(nextHeight), consumeASTNode() else { return nil }
+                    currentExpr = ParsedExpr(
+                        expr: .member(base: currentExpr.expr, name: memberName),
+                        height: nextHeight
+                    )
+                    nestingDepth += 1
                     steps += 1
-                } else if current.kind == .leftParen && !current.precededByNewline {
-                    let args = parseArgumentList()
+                } else {
+                    guard let argList = parseArgumentListWithHeight() else {
+                        return nil
+                    }
                     if current.kind == .leftBrace && !current.precededByNewline {
                         skipTrailingClosures()
                         return nil
                     }
-                    expr = .call(ModifierCall(callee: expr, arguments: args))
+                    let nextHeight = max(currentExpr.height, argList.maxHeight) + 1
+                    guard checkHeight(nextHeight), consumeASTNode() else { return nil }
+                    currentExpr = ParsedExpr(
+                        expr: .call(ModifierCall(callee: currentExpr.expr, arguments: argList.args)),
+                        height: nextHeight
+                    )
+                    nestingDepth += 1
                     steps += 1
-                } else {
-                    break
                 }
             }
 
-            return expr
+            return didReportNodeBudgetExceeded ? nil : currentExpr
         }
 
-        private mutating func parsePrimaryExpression() -> ModifierExpr? {
+        private mutating func parsePrimaryExpression() -> ParsedExpr? {
             switch current.kind {
             case .dot:
                 advance()
-                guard case .identifier(let memberName) = current.kind else {
+                guard case .identifier(let memberName, _) = current.kind else {
                     return nil
                 }
                 advance()
-                return .member(base: nil, name: memberName)
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .member(base: nil, name: memberName), height: 1)
 
-            case .identifier(let text):
+            case .identifier(let text, let escaped):
                 advance()
-                switch text {
-                case "true":
-                    return .bool(true)
-                case "false":
-                    return .bool(false)
-                case "nil":
-                    return .nil
-                default:
-                    return .identifier(text)
+                guard consumeASTNode() else { return nil }
+                if !escaped {
+                    switch text {
+                    case "true":
+                        return ParsedExpr(expr: .bool(true), height: 1)
+                    case "false":
+                        return ParsedExpr(expr: .bool(false), height: 1)
+                    case "nil":
+                        return ParsedExpr(expr: .nil, height: 1)
+                    default:
+                        break
+                    }
                 }
+                return ParsedExpr(expr: .identifier(text), height: 1)
 
             case .integer(let value, let raw):
                 advance()
-                return .integer(value, raw: raw)
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .integer(value, raw: raw), height: 1)
 
             case .float(let value, let raw):
                 advance()
-                return .float(value, raw: raw)
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .float(value, raw: raw), height: 1)
 
             case .string(let value, let raw):
                 advance()
-                return .string(value, raw: raw)
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .string(value, raw: raw), height: 1)
 
             case .interpolatedString(let raw):
                 advance()
-                return .interpolatedString(raw: raw)
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .interpolatedString(raw: raw), height: 1)
 
             case .backslash:
                 return parseKeyPathExpression()
@@ -1047,135 +1640,287 @@ public enum ModifierSyntaxParser {
             }
         }
 
-        private mutating func parseKeyPathExpression() -> ModifierExpr? {
+        private mutating func parseKeyPathExpression() -> ParsedExpr? {
             advance() // '\'
             var root: String?
-            if case .identifier(let rootName) = current.kind {
+            if case .identifier(let rootName, _) = current.kind {
                 root = rootName
                 advance()
             }
             var components: [String] = []
             while current.kind == .dot {
+                if components.count >= ModifierSyntaxParser.maxArgumentChainSteps {
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippetAtCurrent(),
+                        message: "Key path exceeded maximum component depth of \(ModifierSyntaxParser.maxArgumentChainSteps) — aborted.",
+                        hint: "Simplify deeply chained key paths in style=\"...\"."
+                    ))
+                    return nil
+                }
                 advance()
-                guard case .identifier(let comp) = current.kind else {
+                guard case .identifier(let comp, _) = current.kind else {
                     return nil
                 }
                 components.append(comp)
                 advance()
             }
             guard !components.isEmpty else { return nil }
-            return .keyPath(root: root, components: components)
+            guard consumeASTNode() else { return nil }
+            return ParsedExpr(expr: .keyPath(root: root, components: components), height: 1)
         }
 
-        private mutating func parseArrayLiteral() -> ModifierExpr? {
+        private mutating func parseArrayLiteral() -> ParsedExpr? {
+            guard current.kind == .leftBracket else { return nil }
+            let arrayStart = current.start
             advance() // '['
+
+            guard nestingDepth < ModifierSyntaxParser.maxNestingDepth else {
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: "[...]",
+                    message: "Array literal exceeded maximum nesting depth of \(ModifierSyntaxParser.maxNestingDepth) — skipped.",
+                    hint: "Simplify deeply nested array literals in style=\"...\"."
+                ))
+                skipToClosingBracket()
+                return nil
+            }
+            guard consumeASTNode() else {
+                skipToClosingBracket()
+                return nil
+            }
+            nestingDepth += 1
+            defer { nestingDepth -= 1 }
+
             var elements: [ModifierExpr] = []
+            var maxChildHeight = 0
             while !isAtEOF && current.kind != .rightBracket {
-                let beforePos = pos
+                let issuesBefore = issues.count + suppressedIssueCount
                 guard let element = parseExpression() else {
-                    skipToDelimiter(stopAt: [.comma, .rightBracket])
-                    if current.kind == .comma {
-                        advance()
-                        continue
+                    if issues.count + suppressedIssueCount == issuesBefore {
+                        let bad = snippetAtCurrent()
+                        appendIssue(ModifierResolutionIssue(
+                            code: "FYRE-MOD-004",
+                            name: "style",
+                            rawSyntax: bad,
+                            message: "Invalid element '\(bad)' in array literal — skipped.",
+                            hint: "Provide valid comma-separated expressions inside '[...]'."
+                        ))
                     }
-                    break
-                }
-                elements.append(element)
-                if current.kind == .comma {
-                    advance()
-                } else if current.kind != .rightBracket {
-                    // Missing comma or malformed element; abort array cleanly
-                    skipToDelimiter(stopAt: [.rightBracket])
-                    if current.kind == .rightBracket { advance() }
+                    skipToClosingBracket()
                     return nil
                 }
-                if pos == beforePos {
+                elements.append(element.expr)
+                if element.height > maxChildHeight {
+                    maxChildHeight = element.height
+                }
+
+                if current.kind == .comma {
                     advance()
+                } else if current.kind != .rightBracket && !isAtEOF {
+                    let bad = snippetAtCurrent()
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: bad,
+                        message: "Unexpected token '\(bad)' in array literal — expected ',' or ']'.",
+                        hint: "Separate array elements with ',' and close with ']'."
+                    ))
+                    skipToClosingBracket()
+                    return nil
                 }
             }
+
             guard current.kind == .rightBracket else {
+                let snippet = String(sliceText(from: arrayStart, to: previousEndIndex).prefix(80))
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: snippet,
+                    message: "Unterminated array literal '\(snippet)' — missing closing ']'.",
+                    hint: "Close every '[' array literal with a matching ']'."
+                ))
                 return nil
             }
             advance() // ']'
-            return .array(elements)
+            let height = maxChildHeight + 1
+            guard checkHeight(height) else { return nil }
+            return ParsedExpr(expr: .array(elements), height: height)
         }
 
-        private mutating func parseParenthesizedOrTupleExpression() -> ModifierExpr? {
-            let args = parseArgumentList()
-            if args.count == 1 && args[0].label == nil {
-                return args[0].expression
+        private mutating func parseParenthesizedOrTupleExpression() -> ParsedExpr? {
+            guard let argList = parseArgumentListWithHeight() else { return nil }
+            if argList.args.count == 1 && argList.args[0].label == nil {
+                return ParsedExpr(expr: argList.args[0].expression, height: argList.maxHeight)
             }
-            return .tuple(args)
+            let height = argList.maxHeight + 1
+            guard checkHeight(height), consumeASTNode() else { return nil }
+            return ParsedExpr(expr: .tuple(argList.args), height: height)
         }
 
-        private mutating func parseArgumentList() -> [ModifierArgument] {
-            guard current.kind == .leftParen else { return [] }
+        private mutating func parseArgumentList() -> [ModifierArgument]? {
+            parseArgumentListWithHeight()?.args
+        }
+
+        /// Parses a parenthesized argument or tuple list `( ... )`.
+        ///
+        /// Returns `nil` (after emitting `FYRE-MOD-004` and recovering to the matching `)` if present)
+        /// on nesting/budget overflow, malformed arguments, unexpected trailing tokens between arguments,
+        /// missing commas, exceeding `maxArgumentChainSteps` arguments, or a missing closing `)`.
+        private mutating func parseArgumentListWithHeight() -> (args: [ModifierArgument], maxHeight: Int)? {
+            guard current.kind == .leftParen else { return nil }
+            let listStart = current.start
             advance() // '('
 
             guard nestingDepth < ModifierSyntaxParser.maxNestingDepth else {
-                issues.append(ModifierResolutionIssue(
+                appendIssue(ModifierResolutionIssue(
                     code: "FYRE-MOD-004",
                     name: "style",
                     rawSyntax: "(...)",
                     message: "Modifier argument list exceeded maximum nesting depth of \(ModifierSyntaxParser.maxNestingDepth) — skipped.",
                     hint: "Simplify deeply nested arguments in style=\"...\"."
                 ))
-                // Skip remaining tokens up to matching ')'
-                var depth = 1
-                while !isAtEOF && depth > 0 {
-                    if current.kind == .leftParen { depth += 1 }
-                    else if current.kind == .rightParen { depth -= 1 }
-                    advance()
-                }
-                return []
+                skipToClosingParen()
+                return nil
             }
             nestingDepth += 1
             defer { nestingDepth -= 1 }
 
             var args: [ModifierArgument] = []
+            var maxChildHeight = 0
 
             while !isAtEOF && current.kind != .rightParen {
-                let beforePos = pos
-                var label: String?
+                if args.count >= ModifierSyntaxParser.maxArgumentChainSteps {
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: String(sliceText(from: listStart, to: previousEndIndex).prefix(80)),
+                        message: "Modifier argument list exceeded maximum of \(ModifierSyntaxParser.maxArgumentChainSteps) arguments — skipped.",
+                        hint: "Pass at most \(ModifierSyntaxParser.maxArgumentChainSteps) arguments to a modifier call."
+                    ))
+                    skipToClosingParen()
+                    return nil
+                }
 
-                if case .identifier(let candidateLabel) = current.kind, peek().kind == .colon {
+                var label: String?
+                if case .identifier(let candidateLabel, _) = current.kind, peek().kind == .colon {
                     label = candidateLabel
                     advance() // label
                     advance() // ':'
                 }
 
-                if let expr = parseExpression() {
-                    args.append(ModifierArgument(label: label, expression: expr))
-                } else {
-                    // Record placeholder invalid argument so modifiers reject malformed args
-                    // (e.g. `frame(width: , height: ???)`) cleanly without crashing or looping.
-                    let badStart = current.start
-                    skipToDelimiter(stopAt: [.comma, .rightParen])
-                    let badRaw = sliceText(from: badStart, to: previousEndIndex)
-                    args.append(ModifierArgument(label: label, expression: .interpolatedString(raw: badRaw.isEmpty ? "<missing>" : badRaw)))
+                let issuesBefore = issues.count + suppressedIssueCount
+                guard let parsedExpr = parseExpression() else {
+                    if issues.count + suppressedIssueCount == issuesBefore {
+                        let badStart = current.start
+                        skipToClosingParen()
+                        let rawSnippet = String(sliceText(from: listStart, to: previousEndIndex).prefix(80))
+                        let badToken = String(sliceText(from: badStart, to: previousEndIndex).prefix(40))
+                        appendIssue(ModifierResolutionIssue(
+                            code: "FYRE-MOD-004",
+                            name: "style",
+                            rawSyntax: rawSnippet.isEmpty ? badToken : rawSnippet,
+                            message: "Malformed argument in '\(rawSnippet.isEmpty ? badToken : rawSnippet)' — skipped.",
+                            hint: "Provide valid SwiftUI modifier arguments separated by ','."
+                        ))
+                    } else {
+                        skipToClosingParen()
+                    }
+                    return nil
+                }
+
+                args.append(ModifierArgument(label: label, expression: parsedExpr.expr))
+                if parsedExpr.height > maxChildHeight {
+                    maxChildHeight = parsedExpr.height
                 }
 
                 if current.kind == .comma {
                     advance()
-                } else if current.kind != .rightParen {
-                    skipToDelimiter(stopAt: [.comma, .rightParen])
-                    if current.kind == .comma {
-                        advance()
-                    }
-                }
-
-                if pos == beforePos {
-                    advance()
+                } else if current.kind != .rightParen && !isAtEOF {
+                    let unexpectedToken = snippetAtCurrent()
+                    skipToClosingParen()
+                    let fullSnippet = String(sliceText(from: listStart, to: previousEndIndex).prefix(80))
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: fullSnippet.isEmpty ? unexpectedToken : fullSnippet,
+                        message: "Unexpected token '\(unexpectedToken)' in argument list '\(fullSnippet)' — expected ',' or ')'.",
+                        hint: "Separate arguments with ',' and avoid unsupported operators inside modifier arguments."
+                    ))
+                    return nil
                 }
             }
 
-            if current.kind == .rightParen {
-                advance()
+            guard current.kind == .rightParen else {
+                let snippet = String(sliceText(from: listStart, to: previousEndIndex).prefix(80))
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: snippet,
+                    message: "Unterminated argument list '\(snippet)' — missing closing ')'.",
+                    hint: "Close every '(' argument list with a matching ')'."
+                ))
+                return nil
             }
-            return args
+            advance() // ')'
+            return (args, maxChildHeight)
         }
 
         // MARK: - Error Recovery & Skipping Helpers
+
+        /// Skips tokens until the closing `)` matching an already-consumed `(` (or EOF).
+        private mutating func skipToClosingParen() {
+            var parenDepth = 1
+            var braceDepth = 0
+            while !isAtEOF && parenDepth > 0 {
+                switch current.kind {
+                case .leftBrace:
+                    braceDepth += 1
+                case .rightBrace:
+                    if braceDepth > 0 { braceDepth -= 1 }
+                case .leftParen:
+                    if braceDepth == 0 { parenDepth += 1 }
+                case .rightParen:
+                    if braceDepth == 0 { parenDepth -= 1 }
+                default:
+                    break
+                }
+                advance()
+            }
+        }
+
+        /// Skips tokens until the closing `]` matching an already-consumed `[` (stopping
+        /// before an unmatched enclosing `)` at depth 0 so outer call recovery stays aligned).
+        private mutating func skipToClosingBracket() {
+            var bracketDepth = 1
+            var parenDepth = 0
+            var braceDepth = 0
+            while !isAtEOF && bracketDepth > 0 {
+                switch current.kind {
+                case .leftBracket:
+                    bracketDepth += 1
+                case .rightBracket:
+                    bracketDepth -= 1
+                case .leftParen:
+                    parenDepth += 1
+                case .rightParen:
+                    if parenDepth == 0 && braceDepth == 0 {
+                        // Do not consume an outer call's closing `)`.
+                        return
+                    }
+                    if parenDepth > 0 { parenDepth -= 1 }
+                case .leftBrace:
+                    braceDepth += 1
+                case .rightBrace:
+                    if braceDepth > 0 { braceDepth -= 1 }
+                default:
+                    break
+                }
+                advance()
+            }
+        }
 
         private mutating func skipBalancedDelimiters(open: Token.Kind, close: Token.Kind) {
             guard current.kind == open else { return }
@@ -1208,7 +1953,8 @@ public enum ModifierSyntaxParser {
         }
 
         private mutating func skipStatementBody() {
-            // Consume statement tokens through any balanced `{ ... }` blocks or until newline/semicolon/EOF
+            // Consume statement/declaration tokens through any balanced `{ ... }`, `( ... )`, `[ ... ]`
+            // blocks (including Allman-style `{` on the next line and `else`/`catch`/`while` continuations).
             var braceDepth = 0
             var parenDepth = 0
             var bracketDepth = 0
@@ -1221,9 +1967,9 @@ public enum ModifierSyntaxParser {
                         return
                     }
                     if sawBrace {
-                        // Allow `else { ... }` / `catch { ... }` continuation right after `}`
-                        if case .identifier(let nextKw) = current.kind,
-                           nextKw == "else" || nextKw == "catch"
+                        // Allow `else { ... }`, `catch { ... }`, or `repeat { ... } while ...` after `}`
+                        if case .identifier(let nextKw, escaped: false) = current.kind,
+                           nextKw == "else" || nextKw == "catch" || nextKw == "while"
                         {
                             sawBrace = false
                         } else {
@@ -1253,7 +1999,9 @@ public enum ModifierSyntaxParser {
                 advance()
 
                 if braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 && !sawBrace {
-                    if current.precededByNewline {
+                    // Stop at newline UNLESS the next line begins an Allman-style `{` block
+                    // belonging to this statement/declaration (e.g. `if false\n{\n opacity(0)\n}`).
+                    if current.precededByNewline && current.kind != .leftBrace {
                         return
                     }
                 }
@@ -1262,40 +2010,48 @@ public enum ModifierSyntaxParser {
 
         private mutating func skipToNextStatementBoundary() {
             let startPos = pos
-            while !isAtEOF {
-                if pos > startPos && (current.precededByNewline || current.kind == .semicolon) {
-                    if current.kind == .semicolon { advance() }
-                    return
-                }
-                advance()
-            }
-        }
-
-        private mutating func skipToDelimiter(stopAt delimiters: Set<Token.Kind>) {
+            var braceDepth = 0
             var parenDepth = 0
             var bracketDepth = 0
-            var braceDepth = 0
+            var sawBrace = false
 
             while !isAtEOF {
-                if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 && delimiters.contains(current.kind) {
-                    return
+                if pos > startPos && braceDepth == 0 && parenDepth == 0 && bracketDepth == 0 {
+                    if current.kind == .semicolon {
+                        advance()
+                        return
+                    }
+                    if sawBrace {
+                        if case .identifier(let nextKw, escaped: false) = current.kind,
+                           nextKw == "else" || nextKw == "catch" || nextKw == "while"
+                        {
+                            sawBrace = false
+                        } else {
+                            return
+                        }
+                    } else if current.precededByNewline && current.kind != .leftBrace {
+                        return
+                    }
                 }
+
                 switch current.kind {
-                case .leftParen: parenDepth += 1
-                case .rightParen:
-                    if parenDepth == 0 { return }
-                    parenDepth -= 1
-                case .leftBracket: bracketDepth += 1
-                case .rightBracket:
-                    if bracketDepth == 0 { return }
-                    bracketDepth -= 1
-                case .leftBrace: braceDepth += 1
+                case .leftBrace:
+                    braceDepth += 1
+                    sawBrace = true
                 case .rightBrace:
-                    if braceDepth == 0 { return }
-                    braceDepth -= 1
+                    if braceDepth > 0 { braceDepth -= 1 }
+                case .leftParen:
+                    parenDepth += 1
+                case .rightParen:
+                    if parenDepth > 0 { parenDepth -= 1 }
+                case .leftBracket:
+                    bracketDepth += 1
+                case .rightBracket:
+                    if bracketDepth > 0 { bracketDepth -= 1 }
                 default:
                     break
                 }
+
                 advance()
             }
         }

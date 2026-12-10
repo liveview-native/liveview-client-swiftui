@@ -15,7 +15,8 @@ extension DynamicTypeSizeModifier: RuntimeViewModifier {
     public static var baseName: String { "dynamicTypeSize" }
 
     public init(syntax: ModifierCall) throws {
-        guard let size = syntax.arguments.first.flatMap({ DynamicTypeSize(syntax: $0.expression) }) else {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DynamicTypeSizeModifier")
+        guard let size = syntax.unlabeledArgument(at: 0).flatMap({ DynamicTypeSize(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DynamicTypeSizeModifier", argument: "size")
         }
         self = .dynamicTypeSize(size)

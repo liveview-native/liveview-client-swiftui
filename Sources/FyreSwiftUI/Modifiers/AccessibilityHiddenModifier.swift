@@ -11,29 +11,18 @@ extension AccessibilityHiddenModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityHidden" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityHiddenModifier", argument: "hidden")
-            }
-            guard let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityHiddenModifier", argument: "isEnabled")
+        try syntax.validateArguments(allowedLabels: ["isEnabled"], maxUnlabeled: 1, modifier: "AccessibilityHiddenModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityHiddenModifier", argument: "hidden")
+        }
+        if let enabledArg = syntax.argument(named: "isEnabled") {
+            guard let isEnabled = Swift.Bool(syntax: enabledArg.expression) else {
+                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityHiddenModifier", argument: "isEnabled", reason: "expected Bool")
             }
             self = .accessibilityHiddenWithSwiftBoolSwiftBool(value0, isEnabled: isEnabled)
             return
-        } catch {
-            errors.append(error)
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityHiddenModifier", argument: "hidden")
-            }
-            self = .accessibilityHiddenWithSwiftBool(value0)
-            return
-        } catch {
-            errors.append(error)
-        }
-        throw ModifierParseError.noMatchingVariant(modifier: "AccessibilityHiddenModifier", errors: errors)
+        self = .accessibilityHiddenWithSwiftBool(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {

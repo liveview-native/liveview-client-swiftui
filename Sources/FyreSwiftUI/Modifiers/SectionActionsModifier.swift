@@ -10,30 +10,58 @@ extension SectionActionsModifier: RuntimeViewModifier {
 
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
-        var errors: [Error] = []
-        do {
-            guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "SectionActionsModifier", argument: "content")
-            }
-            self = .sectionActions(content: content)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(
+            allowedLabels: ["content"],
+            maxUnlabeled: 0,
+            modifier: "SectionActionsModifier"
+        )
+        guard let contentArg = syntax.argument(named: "content") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "SectionActionsModifier", argument: "content")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "SectionActionsModifier", errors: errors)
+        guard let content = ViewReference(syntax: contentArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "SectionActionsModifier",
+                argument: "content",
+                reason: "expected a template slot identifier"
+            )
+        }
+        self = .sectionActions(content: content)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "SectionActionsModifier", errors: [])
         #endif
     }
+
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         #if os(iOS) || os(macOS) || os(visionOS)
         switch self {
         case .sectionActions(content: let content):
-            _content.sectionActions(content: { content })
+            SectionActionsHost(actionsContent: content, content: _content)
         }
         #else
         _content
         #endif
     }
 }
+
+#if os(iOS) || os(macOS) || os(visionOS)
+private struct SectionActionsHost<Content: View>: View {
+    let actionsContent: ViewReference
+    let content: Content
+
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let activeNode = node ?? fyreContext.node
+        let boundContext = activeNode.map { fyreContext.withNode($0) } ?? fyreContext
+
+        content.sectionActions {
+            actionsContent
+                .environment(activeNode)
+                .environment(\.fyreContext, boundContext)
+                .environment(\.fyreStackAxis, nil)
+        }
+    }
+}
+#endif

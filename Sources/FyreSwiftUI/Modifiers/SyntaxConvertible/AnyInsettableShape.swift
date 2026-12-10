@@ -56,11 +56,20 @@ public struct AnyInsettableShape: InsettableShape, SyntaxConvertible {
             switch functionName {
             case "capsule":
                 // .capsule(style: RoundedCornerStyle)
-                let style: RoundedCornerStyle = functionCall.argument(named: "style", default: .circular)
+                let style: RoundedCornerStyle
+                if let styleArg = functionCall.argument(named: "style") {
+                    guard functionCall.arguments.count == 1,
+                          let parsed = RoundedCornerStyle(syntax: styleArg.expression) else {
+                        return nil
+                    }
+                    style = parsed
+                } else {
+                    guard functionCall.arguments.isEmpty else { return nil }
+                    style = .circular
+                }
                 return AnyInsettableShape(Capsule(style: style))
 
             case "rect":
-                // Try different rect overloads
                 return parseRect(from: functionCall)
 
             default:
@@ -71,58 +80,94 @@ public struct AnyInsettableShape: InsettableShape, SyntaxConvertible {
         return nil
     }
 
+    private static func parseNonNegativeFiniteRadius(_ arg: ModifierArgument) -> CGFloat? {
+        CGFloat(nonNegativeFiniteSyntax: arg.expression)
+    }
+
     private static func parseRect(from functionCall: ModifierCall) -> AnyInsettableShape? {
         let args = functionCall.arguments
+        if args.isEmpty {
+            return AnyInsettableShape(.rect)
+        }
 
-        // Check which arguments are present to determine the overload
-        let hasCornerRadius = args.contains { $0.label == "cornerRadius" }
-        let hasCornerSize = args.contains { $0.label == "cornerSize" }
-        let hasCornerRadii = args.contains { $0.label == "cornerRadii" }
-        let hasTopLeadingRadius = args.contains { $0.label == "topLeadingRadius" }
+        var cornerRadius: CGFloat?
+        var cornerSize: CGSize?
+        var cornerRadii: RectangleCornerRadii?
+        var topLeading: CGFloat?
+        var bottomLeading: CGFloat?
+        var bottomTrailing: CGFloat?
+        var topTrailing: CGFloat?
+        var style: RoundedCornerStyle?
 
-        let style: RoundedCornerStyle = functionCall.argument(named: "style", default: .circular)
-
-        if hasCornerRadius {
-            // .rect(cornerRadius: CGFloat, style: RoundedCornerStyle)
-            guard let cornerRadius: CGFloat = functionCall.argument(named: "cornerRadius") else {
+        for arg in args {
+            switch arg.label {
+            case "cornerRadius":
+                guard cornerRadius == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+                cornerRadius = v
+            case "cornerSize":
+                guard cornerSize == nil,
+                      let size = CGSize(syntax: arg.expression),
+                      size.width.isFinite, size.width >= 0,
+                      size.height.isFinite, size.height >= 0 else {
+                    return nil
+                }
+                cornerSize = size
+            case "cornerRadii":
+                guard cornerRadii == nil,
+                      let radii = RectangleCornerRadii(syntax: arg.expression) else {
+                    return nil
+                }
+                cornerRadii = radii
+            case "topLeadingRadius":
+                guard topLeading == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+                topLeading = v
+            case "bottomLeadingRadius":
+                guard bottomLeading == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+                bottomLeading = v
+            case "bottomTrailingRadius":
+                guard bottomTrailing == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+                bottomTrailing = v
+            case "topTrailingRadius":
+                guard topTrailing == nil, let v = parseNonNegativeFiniteRadius(arg) else { return nil }
+                topTrailing = v
+            case "style":
+                guard style == nil, let parsed = RoundedCornerStyle(syntax: arg.expression) else { return nil }
+                style = parsed
+            default:
                 return nil
             }
-            return AnyInsettableShape(RoundedRectangle(cornerRadius: cornerRadius, style: style))
         }
 
-        if hasCornerSize {
-            // .rect(cornerSize: CGSize, style: RoundedCornerStyle)
-            guard let cornerSize: CGSize = functionCall.argument(named: "cornerSize") else {
-                return nil
-            }
-            return AnyInsettableShape(RoundedRectangle(cornerSize: cornerSize, style: style))
+        let hasUneven = topLeading != nil || bottomLeading != nil || bottomTrailing != nil || topTrailing != nil
+        let variantCount = (cornerRadius != nil ? 1 : 0)
+            + (cornerSize != nil ? 1 : 0)
+            + (cornerRadii != nil ? 1 : 0)
+            + (hasUneven ? 1 : 0)
+
+        guard variantCount == 1 else {
+            return nil
         }
 
-        if hasCornerRadii {
-            // .rect(cornerRadii: RectangleCornerRadii, style: RoundedCornerStyle)
-            guard let cornerRadii: RectangleCornerRadii = functionCall.argument(named: "cornerRadii") else {
-                return nil
-            }
-            return AnyInsettableShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: style))
+        let resolvedStyle = style ?? .circular
+
+        if let cornerRadius {
+            return AnyInsettableShape(RoundedRectangle(cornerRadius: cornerRadius, style: resolvedStyle))
         }
 
-        if hasTopLeadingRadius {
-            // .rect(topLeadingRadius:, bottomLeadingRadius:, bottomTrailingRadius:, topTrailingRadius:, style:)
-            let topLeading: CGFloat = functionCall.argument(named: "topLeadingRadius") ?? 0
-            let bottomLeading: CGFloat = functionCall.argument(named: "bottomLeadingRadius") ?? 0
-            let bottomTrailing: CGFloat = functionCall.argument(named: "bottomTrailingRadius") ?? 0
-            let topTrailing: CGFloat = functionCall.argument(named: "topTrailingRadius") ?? 0
-
-            let cornerRadii = RectangleCornerRadii(
-                topLeading: topLeading,
-                bottomLeading: bottomLeading,
-                bottomTrailing: bottomTrailing,
-                topTrailing: topTrailing
-            )
-            return AnyInsettableShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: style))
+        if let cornerSize {
+            return AnyInsettableShape(RoundedRectangle(cornerSize: cornerSize, style: resolvedStyle))
         }
 
-        // No recognized arguments, return plain rect
-        return AnyInsettableShape(.rect)
+        if let cornerRadii {
+            return AnyInsettableShape(UnevenRoundedRectangle(cornerRadii: cornerRadii, style: resolvedStyle))
+        }
+
+        let unevenRadii = RectangleCornerRadii(
+            topLeading: topLeading ?? 0,
+            bottomLeading: bottomLeading ?? 0,
+            bottomTrailing: bottomTrailing ?? 0,
+            topTrailing: topTrailing ?? 0
+        )
+        return AnyInsettableShape(UnevenRoundedRectangle(cornerRadii: unevenRadii, style: resolvedStyle))
     }
 }

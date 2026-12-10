@@ -9,6 +9,7 @@ extension PresentationBackgroundInteractionModifier: RuntimeViewModifier {
     public static var baseName: String { "presentationBackgroundInteraction" }
 
     public init(syntax: ModifierCall) throws {
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "PresentationBackgroundInteractionModifier")
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.PresentationBackgroundInteraction(syntax: $0.expression) }) else {

@@ -10,23 +10,22 @@ extension HueRotationModifier: RuntimeViewModifier {
     public static var baseName: String { "hueRotation" }
 
     public init(syntax: ModifierCall) throws {
-        var errors: [Error] = []
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Angle(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "HueRotationModifier", argument: "angle")
-            }
-            self = .hueRotation(value0)
-            return
-        } catch {
-            errors.append(error)
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "HueRotationModifier")
+        guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUICore.Angle(syntax: $0.expression) }),
+              value0.radians.isFinite else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "HueRotationModifier", argument: "angle")
         }
-        throw ModifierParseError.noMatchingVariant(modifier: "HueRotationModifier", errors: errors)
+        self = .hueRotation(value0)
     }
     @ViewBuilder
     public func body(content _content: Content) -> some View {
         switch self {
         case .hueRotation(let value0):
-            _content.hueRotation(value0)
+            if value0.radians.isFinite {
+                _content.hueRotation(value0)
+            } else {
+                _content
+            }
         }
     }
 }

@@ -25,7 +25,6 @@ import FyreBridge
 /// // Programmatically scroll to an item:
 /// element.setAttribute("scrollid", "item-5");
 /// ```
-#if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 public enum ScrollPositionModifier: @unchecked Sendable {
     /// scrollPosition(id: $binding)
@@ -40,18 +39,29 @@ extension ScrollPositionModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollPosition" }
 
     public init(syntax: ModifierCall) throws {
-        // Try to parse: scrollPosition(id: $binding, anchor: .top)
-        if let idBinding = syntax.argument(named: "id").flatMap({ NodeBinding<String?>(syntax: $0.expression) }) {
-            let anchor = syntax.argument(named: "anchor").flatMap({ UnitPoint(syntax: $0.expression) })
-            if anchor != nil {
-                self = .idAnchor(id: idBinding, anchor: anchor)
-            } else {
-                self = .idOnly(id: idBinding)
-            }
-            return
+        try syntax.validateArguments(
+            allowedLabels: ["id", "anchor"],
+            maxUnlabeled: 0,
+            modifier: "ScrollPositionModifier"
+        )
+
+        guard let idArg = syntax.argument(named: "id") else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ScrollPositionModifier", argument: "id")
+        }
+        guard let idBinding = NodeBinding<String?>(syntax: idArg.expression) else {
+            throw ModifierParseError.invalidArgumentValue(
+                modifier: "ScrollPositionModifier",
+                argument: "id",
+                reason: "expected a $binding reference"
+            )
         }
 
-        throw ModifierParseError.noMatchingVariant(modifier: "ScrollPositionModifier", errors: [])
+        let anchor: UnitPoint? = try syntax.parseOptionalArgument(named: "anchor", modifier: "ScrollPositionModifier")
+        if anchor != nil {
+            self = .idAnchor(id: idBinding, anchor: anchor)
+        } else {
+            self = .idOnly(id: idBinding)
+        }
     }
 
     @ViewBuilder
@@ -68,18 +78,29 @@ private struct ScrollPositionModifierBody: View {
 
     @Environment(FyreNode.self) private var node: FyreNode?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
     var body: some View {
-        if let node, let session {
+        let activeNode = node ?? fyreContext.node
+        let activeSession = session ?? fyreContext.session
+        let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
+
+        if let activeNode, let activeSession {
             switch modifier {
             case .idOnly(let id):
-                content.scrollPosition(id: id.binding(node: node, session: session))
+                let binding = frozen
+                    ? Binding<String?>(get: { activeNode.attributeValue(for: id.attributeName) }, set: { _ in })
+                    : id.binding(node: activeNode, session: activeSession)
+                content.scrollPosition(id: binding)
             case .idAnchor(let id, let anchor):
-                content.scrollPosition(id: id.binding(node: node, session: session), anchor: anchor)
+                let binding = frozen
+                    ? Binding<String?>(get: { activeNode.attributeValue(for: id.attributeName) }, set: { _ in })
+                    : id.binding(node: activeNode, session: activeSession)
+                content.scrollPosition(id: binding, anchor: anchor)
             }
         } else {
             content
         }
     }
 }
-#endif

@@ -18,6 +18,8 @@ struct NavigationLink: View {
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
+    @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+    @Environment(\.fyreInsideCoordinatedNavigationStack) private var insideCoordinatedNavigationStack
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
@@ -43,13 +45,59 @@ struct NavigationLink: View {
            )
         {
             SwiftUI.Button {
-                activeSession?.navigate(to: targetURL)
+                guard !node.isDisabled else { return }
+                FyreControlHelpers.navigate(
+                    node,
+                    to: targetURL,
+                    session: session,
+                    fyreContext: fyreContext,
+                    isFrozenSnapshot: isFrozenSnapshot
+                )
             } label: {
                 labelView
             }
         } else if let value {
-            SwiftUI.NavigationLink(value: value) {
-                labelView
+            if insideCoordinatedNavigationStack || activeSession != nil {
+                SwiftUI.Button {
+                    guard !node.isDisabled else { return }
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = trimmed.lowercased()
+                    if (trimmed.hasPrefix("/") || lower.hasPrefix("http://") || lower.hasPrefix("https://")),
+                       let targetURL = Self.resolveURL(
+                           trimmed,
+                           baseURL: Self.activeBaseURL(for: activeSession?.navigation)
+                       )
+                    {
+                        FyreControlHelpers.navigate(
+                            node,
+                            to: targetURL,
+                            session: session,
+                            fyreContext: fyreContext,
+                            isFrozenSnapshot: isFrozenSnapshot
+                        )
+                    } else {
+                        FyreControlHelpers.activate(
+                            node,
+                            session: session,
+                            fyreContext: fyreContext,
+                            isFrozenSnapshot: isFrozenSnapshot
+                        )
+                        FyreControlHelpers.dispatchCustomEvent(
+                            node,
+                            name: "navigate",
+                            detail: ["value": value],
+                            session: session,
+                            fyreContext: fyreContext,
+                            isFrozenSnapshot: isFrozenSnapshot
+                        )
+                    }
+                } label: {
+                    labelView
+                }
+            } else {
+                SwiftUI.NavigationLink(value: value) {
+                    labelView
+                }
             }
         } else if node.hasTemplate("destination") {
             SwiftUI.NavigationLink {
@@ -71,19 +119,22 @@ struct NavigationLink: View {
 
     @ViewBuilder
     private var labelView: some View {
-        if node.hasTemplate("label") {
-            node.childrenViews(in: "label")
-        } else if Self.hasRenderableLabelChildren(in: node) {
-            node.childrenViews()
-        } else if let title = node.attributeValue(for: "title") {
-            SwiftUI.Text(title)
-        } else if let destinationURLString = destinationURLString?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !destinationURLString.isEmpty
-        {
-            SwiftUI.Text(destinationURLString)
-        } else {
-            EmptyView()
+        SwiftUI.Group {
+            if node.hasTemplate("label") {
+                node.childrenViews(in: "label")
+            } else if Self.hasRenderableLabelChildren(in: node) {
+                node.childrenViews()
+            } else if let title = node.attributeValue(for: "title") {
+                SwiftUI.Text(title)
+            } else if let destinationURLString = destinationURLString?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !destinationURLString.isEmpty
+            {
+                SwiftUI.Text(destinationURLString)
+            } else {
+                EmptyView()
+            }
         }
+        .environment(\.fyreStackAxis, nil)
     }
 
     @MainActor
@@ -102,9 +153,19 @@ struct NavigationLink: View {
     static func resolveURL(_ raw: String, baseURL: URL?) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if let baseURL, let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
-            return resolved
+        if let sanitized = FyreNode.sanitizedURL(
+            from: trimmed,
+            relativeTo: baseURL,
+            allowedSchemes: FyreNode.defaultAllowedURLSchemes
+        ) {
+            return sanitized
         }
-        return URL(string: trimmed)
+        if baseURL == nil,
+           let candidate = URL(string: trimmed),
+           candidate.scheme == nil
+        {
+            return candidate
+        }
+        return nil
     }
 }

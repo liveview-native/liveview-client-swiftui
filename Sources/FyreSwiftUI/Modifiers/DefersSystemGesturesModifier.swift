@@ -14,6 +14,7 @@ extension DefersSystemGesturesModifier: RuntimeViewModifier {
         var errors: [Error] = []
         if #available(iOS 16.0, *) {
             do {
+                try syntax.validateArguments(allowedLabels: ["on"], maxUnlabeled: 0, modifier: "DefersSystemGesturesModifier")
                 guard let on = syntax.argument(named: "on").flatMap({ SwiftUICore.Edge.Set(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "DefersSystemGesturesModifier", argument: "edges")
                 }

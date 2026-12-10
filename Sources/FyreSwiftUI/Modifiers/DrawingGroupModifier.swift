@@ -16,8 +16,9 @@ extension DrawingGroupModifier: RuntimeViewModifier {
     public static var baseName: String { "drawingGroup" }
 
     public init(syntax: ModifierCall) throws {
-        let opaque = syntax.argument(named: "opaque").flatMap({ Bool(syntax: $0.expression) }) ?? false
-        let colorMode = syntax.argument(named: "colorMode").flatMap({ ColorRenderingMode(syntax: $0.expression) }) ?? .nonLinear
+        try syntax.validateArguments(allowedLabels: ["opaque", "colorMode"], maxUnlabeled: 0, modifier: "DrawingGroupModifier")
+        let opaque: Bool = try syntax.parseDefaultArgument(named: "opaque", default: false, modifier: "DrawingGroupModifier")
+        let colorMode: ColorRenderingMode = try syntax.parseDefaultArgument(named: "colorMode", default: .nonLinear, modifier: "DrawingGroupModifier")
         self = .drawingGroup(opaque: opaque, colorMode: colorMode)
     }
 

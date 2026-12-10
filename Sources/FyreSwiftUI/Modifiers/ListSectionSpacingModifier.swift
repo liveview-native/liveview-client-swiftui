@@ -15,26 +15,27 @@ extension ListSectionSpacingModifier: RuntimeViewModifier {
     public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(watchOS) || os(visionOS)
         var errors: [Error] = []
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "ListSectionSpacingModifier")
+        guard let arg0 = syntax.unlabeledArgument(at: 0) else {
+            throw ModifierParseError.missingRequiredArgument(modifier: "ListSectionSpacingModifier", argument: "spacing")
+        }
         if #available(iOS 17.0, watchOS 10.0, visionOS 1.0, *) {
-            do {
-                guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.ListSectionSpacing(syntax: $0.expression) }) else {
-                    throw ModifierParseError.missingRequiredArgument(modifier: "ListSectionSpacingModifier", argument: "spacing")
-                }
+            if let value0 = SwiftUI.ListSectionSpacing(syntax: arg0.expression) {
                 self = .listSectionSpacingWithListSectionSpacing(value0)
                 return
-            } catch {
-                errors.append(error)
             }
         }
-        do {
-            guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ CoreFoundation.CGFloat(syntax: $0.expression) }) else {
-                throw ModifierParseError.missingRequiredArgument(modifier: "ListSectionSpacingModifier", argument: "spacing")
-            }
+        if let value0 = CoreFoundation.CGFloat(nonNegativeFiniteSyntax: arg0.expression) {
             self = .listSectionSpacingWithCGFloat(value0)
             return
-        } catch {
-            errors.append(error)
         }
+        errors.append(
+            ModifierParseError.invalidArgumentValue(
+                modifier: "ListSectionSpacingModifier",
+                argument: "spacing",
+                reason: "spacing must be a ListSectionSpacing or a finite number >= 0"
+            )
+        )
         throw ModifierParseError.noMatchingVariant(modifier: "ListSectionSpacingModifier", errors: errors)
         #else
         throw ModifierParseError.noMatchingVariant(modifier: "ListSectionSpacingModifier", errors: [])
@@ -55,7 +56,7 @@ extension ListSectionSpacingModifier: RuntimeViewModifier {
                 _content
             }
         case .listSectionSpacingWithCGFloat(let value0):
-            if #available(iOS 17.0, watchOS 10.0, visionOS 1.0, *) {
+            if #available(iOS 17.0, watchOS 10.0, visionOS 1.0, *), value0.isFinite, value0 >= 0 {
                 _content.listSectionSpacing(value0)
             } else {
                 _content

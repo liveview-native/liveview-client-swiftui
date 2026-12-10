@@ -19,7 +19,8 @@ extension DefaultHoverEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultHoverEffect" }
 
     public init(syntax: ModifierCall) throws {
-        let value0: SwiftUI.HoverEffect? = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.HoverEffect(syntax: $0.expression) }) ?? nil
+        try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "DefaultHoverEffectModifier")
+        let value0: SwiftUI.HoverEffect? = try syntax.parseOptionalUnlabeledArgument(at: 0, name: "effect", modifier: "DefaultHoverEffectModifier")
         self = .defaultHoverEffect(value0)
     }
 

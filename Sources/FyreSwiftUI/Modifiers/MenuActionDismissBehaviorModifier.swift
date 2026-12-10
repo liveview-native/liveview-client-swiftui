@@ -16,6 +16,7 @@ extension MenuActionDismissBehaviorModifier: RuntimeViewModifier {
         #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
         if #available(iOS 16.4, macOS 13.3, tvOS 16.4, watchOS 9.4, *) {
             do {
+                try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "MenuActionDismissBehaviorModifier")
                 guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.MenuActionDismissBehavior(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "MenuActionDismissBehaviorModifier", argument: "behavior")
                 }
