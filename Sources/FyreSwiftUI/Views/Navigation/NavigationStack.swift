@@ -17,6 +17,7 @@ struct NavigationStack: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
 
     private var stackID: String? {
         node.attributeValue(for: "id")
@@ -114,37 +115,46 @@ struct NavigationStack: View {
 
     @ViewBuilder
     private var rootContent: some View {
-        if isRootActive {
-            node.childrenViews()
-        } else if let rootKey = session.navigation.rootEntry?.id,
-                  let snapshot = session.navigation.snapshot(for: rootKey)
-        {
-            FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: stackID)
-        } else {
-            node.childrenViews()
+        SwiftUI.Group {
+            if isRootActive {
+                node.childrenViews()
+            } else if let rootKey = session.navigation.rootEntry?.id,
+                      let snapshot = session.navigation.snapshot(for: rootKey)
+            {
+                FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: stackID)
+            } else {
+                node.childrenViews()
+            }
         }
+        .fyreSessionEnvironment(session, namespace: fyreNamespace)
     }
 
     @ViewBuilder
     private func destinationContent(for entry: NavigationCoordinator.StackEntry) -> some View {
-        if isEntryActive(entry) {
-            node.childrenViews()
-        } else if let snapshot = session.navigation.snapshot(for: entry.id) {
-            FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: stackID)
-        } else {
-            node.childrenViews()
+        SwiftUI.Group {
+            if isEntryActive(entry) {
+                node.childrenViews()
+            } else if let snapshot = session.navigation.snapshot(for: entry.id) {
+                FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: stackID)
+            } else {
+                node.childrenViews()
+            }
         }
+        .fyreSessionEnvironment(session, namespace: fyreNamespace)
     }
 
     @ViewBuilder
     private func modalContent(for entry: NavigationCoordinator.StackEntry, isTop: Bool) -> some View {
-        if isTop {
-            node.childrenViews()
-        } else if let snapshot = session.navigation.snapshot(for: entry.id) {
-            FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: stackID)
-        } else {
-            node.childrenViews()
+        SwiftUI.Group {
+            if isTop {
+                node.childrenViews()
+            } else if let snapshot = session.navigation.snapshot(for: entry.id) {
+                FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: stackID)
+            } else {
+                node.childrenViews()
+            }
         }
+        .fyreSessionEnvironment(session, namespace: fyreNamespace)
     }
 }
 

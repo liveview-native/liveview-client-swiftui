@@ -41,12 +41,15 @@ private struct PopoverModifierBody: View {
     
     @Environment(FyreNode.self) private var node
     @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
     
     var body: some View {
         switch modifier {
         case .isPresented(let isPresented, let popoverContent):
             content.popover(isPresented: isPresented.binding(node: node, session: session)) {
                 popoverContent
+                    .environment(node)
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
         }
     }

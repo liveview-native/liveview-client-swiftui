@@ -6,6 +6,24 @@ extension EnvironmentValues {
     @Entry public var fyreNamespace: Namespace.ID? = nil
 }
 
+extension View {
+    /// Injects the full Fyre session environment (`FyreTabSession`, `FyreEngine`,
+    /// `ModifierParser`, and optional `fyreNamespace`) so presentation boundaries
+    /// such as `NavigationStack` destinations, `.sheet`, `.fullScreenCover`, and
+    /// `.popover` always have complete environment access across platforms.
+    @MainActor
+    func fyreSessionEnvironment(
+        _ session: FyreTabSession,
+        namespace: Namespace.ID? = nil
+    ) -> some View {
+        self
+            .environment(session)
+            .environment(session.engine)
+            .environment(session.engine.modifierParser)
+            .environment(\.fyreNamespace, namespace)
+    }
+}
+
 /// Renders a single ``FyreNode`` using the runtime ``FyreElementRegistry``,
 /// applies `style="..."` SwiftUI modifiers, and reports live layout geometry
 /// back to ``FyreTabSession/geometry``.

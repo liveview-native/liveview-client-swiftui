@@ -16,6 +16,7 @@ struct NavigationLink: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
 
     private var destinationURLString: String? {
         node.attributeValue(for: "destination")
@@ -39,6 +40,7 @@ struct NavigationLink: View {
         } else if node.hasTemplate("destination") {
             SwiftUI.NavigationLink {
                 node.childrenViews(in: "destination")
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
             } label: {
                 labelView
             }

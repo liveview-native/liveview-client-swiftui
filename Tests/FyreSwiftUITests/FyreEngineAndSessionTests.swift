@@ -1016,4 +1016,58 @@ struct FyreEngineAndSessionTests {
 
         await engine.shutdown()
     }
+
+    @Test("NavigationStack push destination and sheet inherit full FyreSession environment inside NavigationSplitView")
+    func navigationStackDestinationAndSheetInheritEnvironment() async throws {
+        let host = LocalVMLMockHost()
+        let rootVML = """
+        <NavigationStack id="nav-env-test">
+            <VStack><Text>Root</Text></VStack>
+        </NavigationStack>
+        """
+        let detailVML = """
+        <NavigationStack id="nav-env-test">
+            <VStack style="padding(16)"><Text style="font(.title).bold()">Detail #1</Text></VStack>
+        </NavigationStack>
+        """
+        let sheetVML = """
+        <NavigationStack id="nav-env-test">
+            <VStack style="padding(16)"><Text>Sheet</Text></VStack>
+        </NavigationStack>
+        """
+        host.registerRoute("/root", vml: rootVML)
+
+        let engine = FyreEngine(host: host, registry: .standard())
+        let rootURL = try #require(URL(string: "https://fyre.local/root"))
+        let detailURL = try #require(URL(string: "https://fyre.local/detail/1"))
+        let sheetURL = try #require(URL(string: "https://fyre.local/sheet"))
+        let session = try await engine.openTab(url: rootURL)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        // Push Detail #1 onto NavigationStack
+        _ = host.loadVML(detailVML, into: session.id, url: detailURL, presentationHint: .push)
+        #expect(await waitUntil { session.navigation.path.count == 1 } == true)
+
+        let pushedRenderer = ImageRenderer(
+            content: SwiftUI.NavigationSplitView {
+                SwiftUI.Text("Sidebar")
+            } detail: {
+                FyreView(session: session)
+            }
+            .frame(width: 800, height: 500)
+        )
+        #expect(pushedRenderer.cgImage != nil)
+
+        // Present Sheet on top of Detail #1
+        _ = host.loadVML(sheetVML, into: session.id, url: sheetURL, presentationHint: .sheet)
+        #expect(await waitUntil { session.navigation.activeSheet != nil } == true)
+
+        let sheetRenderer = ImageRenderer(
+            content: FyreView(session: session)
+                .frame(width: 800, height: 500)
+        )
+        #expect(sheetRenderer.cgImage != nil)
+
+        await engine.shutdown()
+    }
 }

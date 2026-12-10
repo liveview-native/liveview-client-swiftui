@@ -45,6 +45,7 @@ private struct FullScreenCoverModifierBody: View {
     
     @Environment(FyreNode.self) private var node
     @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
     
     var body: some View {
         switch modifier {
@@ -52,11 +53,15 @@ private struct FullScreenCoverModifierBody: View {
             #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
             content.fullScreenCover(isPresented: isPresented.binding(node: node, session: session)) {
                 coverContent
+                    .environment(node)
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
             #else
             // fullScreenCover is not available on macOS, fall back to sheet
             content.sheet(isPresented: isPresented.binding(node: node, session: session)) {
                 coverContent
+                    .environment(node)
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
             #endif
         }

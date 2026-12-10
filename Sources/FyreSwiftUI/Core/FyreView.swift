@@ -83,10 +83,7 @@ public struct FyreView: View {
     private func sessionContent(for session: FyreTabSession) -> some View {
         rootDocumentView(for: session)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .environment(session)
-            .environment(engine)
-            .environment(engine.modifierParser)
-            .environment(\.fyreNamespace, fyreNamespace)
+            .fyreSessionEnvironment(session, namespace: fyreNamespace)
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { newFrame in

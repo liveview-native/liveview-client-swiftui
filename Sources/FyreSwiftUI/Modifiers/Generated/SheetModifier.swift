@@ -33,12 +33,15 @@ private struct SheetModifierBody: View {
 
     @Environment(FyreNode.self) private var node
     @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
 
     var body: some View {
         switch modifier {
         case .isPresented(let isPresented, let sheetContent):
             content.sheet(isPresented: isPresented.binding(node: node, session: session)) {
                 sheetContent
+                    .environment(node)
+                    .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
         }
     }

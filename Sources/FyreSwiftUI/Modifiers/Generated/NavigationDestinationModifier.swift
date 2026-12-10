@@ -95,12 +95,16 @@ private struct NavigationDestinationForValueBody<Content: View>: View {
     let content: Content
     
     @Environment(FyreNode.self) private var node
+    @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
     
     var body: some View {
         // Use String as the navigation value type
         content.navigationDestination(for: String.self) { value in
             // Set the navigation value on the destination's environment
             destination
+                .environment(node)
+                .fyreSessionEnvironment(session, namespace: fyreNamespace)
                 .environment(\.navigationValue, value)
         }
     }
@@ -114,10 +118,13 @@ private struct NavigationDestinationIsPresentedBody<Content: View>: View {
     
     @Environment(FyreNode.self) private var node
     @Environment(FyreTabSession.self) private var session
+    @Environment(\.fyreNamespace) private var fyreNamespace
     
     var body: some View {
         content.navigationDestination(isPresented: isPresented.binding(node: node, session: session)) {
             destination
+                .environment(node)
+                .fyreSessionEnvironment(session, namespace: fyreNamespace)
         }
     }
 }

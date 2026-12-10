@@ -32,6 +32,8 @@ struct FyrePreviewApp: App {
     var body: some Scene {
         WindowGroup("Fyre SwiftUI Preview") {
             PreviewRootView(controller: controller)
+                .environment(controller.engine)
+                .environment(controller.engine.modifierParser)
                 #if os(macOS)
                 .frame(minWidth: 840, minHeight: 560)
                 #endif
