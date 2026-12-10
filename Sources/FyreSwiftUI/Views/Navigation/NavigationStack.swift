@@ -165,11 +165,14 @@ private struct FrozenNavigationSnapshotView: View {
 
     var body: some View {
         let frozenRoot = snapshot.toFyreNode()
-        if let stackNode = Self.findNavigationStack(in: frozenRoot, preferredID: preferredStackID) {
-            stackNode.childrenViews()
-        } else {
-            NodeView(node: frozenRoot)
+        SwiftUI.Group {
+            if let stackNode = Self.findNavigationStack(in: frozenRoot, preferredID: preferredStackID) {
+                stackNode.childrenViews()
+            } else {
+                NodeView(node: frozenRoot)
+            }
         }
+        .allowsHitTesting(false)
     }
 
     @MainActor

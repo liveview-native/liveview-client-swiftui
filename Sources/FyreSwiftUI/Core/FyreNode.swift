@@ -125,10 +125,24 @@ public final class FyreNode: Identifiable {
         }
     }
 
+    /// Stable SwiftUI `ForEach` identity that preserves structural view identity
+    /// (such as `<NavigationStack>` or elements with an explicit `id="..."` attribute)
+    /// across `resetDocument` navigations so SwiftUI animates stack pushes instead of
+    /// tearing down and recreating the `NavigationStack`.
+    public var stableRenderID: String {
+        if kind == .element, let explicitID = attributes["id"], !explicitID.isEmpty {
+            return "el:\(tagName):\(explicitID)"
+        }
+        if kind == .element, tagName == "NavigationStack" {
+            return "el:NavigationStack"
+        }
+        return "node:\(id)"
+    }
+
     /// Renders all non-template child nodes via ``NodeView``.
     @ViewBuilder
     public func childrenViews() -> some View {
-        ForEach(nonTemplateChildren()) { child in
+        ForEach(nonTemplateChildren(), id: \.stableRenderID) { child in
             NodeView(node: child)
         }
     }
@@ -137,7 +151,7 @@ public final class FyreNode: Identifiable {
     /// children when `default` is `true`) via ``NodeView``.
     @ViewBuilder
     public func childrenViews(in template: String, default: Bool = false) -> some View {
-        ForEach(childNodes(in: template, default: `default`)) { child in
+        ForEach(childNodes(in: template, default: `default`), id: \.stableRenderID) { child in
             NodeView(node: child)
         }
     }

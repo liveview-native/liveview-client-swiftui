@@ -280,7 +280,7 @@ enum VMLFixtures {
             <Section>
                 <Text template="header">Push Stack &amp; Swipe-Back Snapshots</Text>
                 <Button id="btn-nav-detail-1" style="buttonStyle(.plain)">
-                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)">
+                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)">
                         <Image systemName="1.circle.fill" style="font(.title2).foregroundStyle(.blue)" />
                         <VStack alignment="leading" spacing="2">
                             <Text style="font(.body)">Detail Screen #1</Text>
@@ -291,7 +291,7 @@ enum VMLFixtures {
                     </HStack>
                 </Button>
                 <Button id="btn-nav-detail-2" style="buttonStyle(.plain)">
-                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)">
+                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)">
                         <Image systemName="2.circle.fill" style="font(.title2).foregroundStyle(.indigo)" />
                         <VStack alignment="leading" spacing="2">
                             <Text style="font(.body)">Detail Screen #2</Text>
@@ -306,7 +306,7 @@ enum VMLFixtures {
             <Section>
                 <Text template="header">Modal Presentation</Text>
                 <Button id="btn-nav-sheet" style="buttonStyle(.plain)">
-                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)">
+                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)">
                         <Image systemName="rectangle.bottomhalf.inset.filled" style="font(.title2).foregroundStyle(.teal)" />
                         <VStack alignment="leading" spacing="2">
                             <Text style="font(.body)">Present Native Sheet</Text>
