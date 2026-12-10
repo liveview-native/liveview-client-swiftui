@@ -2,13 +2,31 @@ import Foundation
 import Observation
 import os
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 import FyreBridge
 import FyreSwiftUI
+
+#if os(macOS)
+private final class FyrePreviewAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async {
+            NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        }
+    }
+}
+#endif
 
 /// Local macOS/iOS preview application exercising `FyreEngine`, `FyreView`, and `LocalVMLMockHost`
 /// across Counter, Form Controls, Navigation & Sheets, and Live Burst Benchmark scenarios.
 @main
 struct FyrePreviewApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(FyrePreviewAppDelegate.self) private var appDelegate
+    #endif
     @State private var controller = PreviewController()
 
     var body: some Scene {
