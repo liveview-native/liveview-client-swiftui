@@ -175,7 +175,12 @@ if not candidates:
     sys.stderr.write(f"error: No available Simulator matched '{query or kind}'. Run './scripts/run-showcase.sh list' to inspect devices.\n")
     sys.exit(1)
 
-candidates.sort(key=lambda item: (item[0], item[2], item[1]), reverse=True)
+if name_filter:
+    # Explicit selector: best name match -> newest OS -> already booted
+    candidates.sort(key=lambda item: (item[0], item[2], item[1]), reverse=True)
+else:
+    # Default selector: already booted first for instant launch -> flagship rank -> newest OS
+    candidates.sort(key=lambda item: (item[1], item[0], item[2]), reverse=True)
 _, _, _, plat, udid, name, version = candidates[0]
 print(f"{plat}\t{udid}\t{name}\t{version}")
 PY
@@ -211,6 +216,8 @@ build_simulator_platform() {
 
   local scheme="$SCHEME_MAIN"
   local dest=""
+  local host_arch
+  host_arch="$(uname -m)"
   case "$plat" in
     ios)      dest="generic/platform=iOS Simulator" ;;
     visionos) dest="generic/platform=visionOS Simulator" ;;
@@ -218,16 +225,24 @@ build_simulator_platform() {
     watchos)  scheme="$SCHEME_WATCH"; dest="generic/platform=watchOS Simulator" ;;
   esac
 
-  echo "Building $scheme for $dest..."
-  xcodebuild \
+  mkdir -p "$DERIVED_DATA"
+  local log_file="$DERIVED_DATA/build-$plat.log"
+  echo "Building $scheme for $plat Simulator ($host_arch)..."
+  if ! xcodebuild \
     -project "$PROJECT_PATH" \
     -scheme "$scheme" \
     -configuration Debug \
     -destination "$dest" \
     -derivedDataPath "$DERIVED_DATA" \
+    ARCHS="$host_arch" \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=NO \
-    build
+    build >"$log_file" 2>&1; then
+    echo "error: Build failed for $plat Simulator. Last errors (full log: $log_file):" >&2
+    grep -E "error:|fatal error:" "$log_file" | tail -n 30 >&2 || tail -n 30 "$log_file" >&2
+    exit 1
+  fi
+  echo "Build succeeded ($plat)."
 }
 
 build_macos() {
@@ -237,16 +252,38 @@ build_macos() {
     return
   fi
 
-  echo "Building $SCHEME_MAIN for macOS..."
-  xcodebuild \
+  local host_arch
+  host_arch="$(uname -m)"
+  mkdir -p "$DERIVED_DATA"
+  local log_file="$DERIVED_DATA/build-macos.log"
+  echo "Building $SCHEME_MAIN for macOS ($host_arch)..."
+  if ! xcodebuild \
     -project "$PROJECT_PATH" \
     -scheme "$SCHEME_MAIN" \
     -configuration Debug \
     -destination "platform=macOS" \
     -derivedDataPath "$DERIVED_DATA" \
+    ARCHS="$host_arch" \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGN_IDENTITY="-" \
-    build
+    build >"$log_file" 2>&1; then
+    echo "error: Build failed for macOS. Last errors (full log: $log_file):" >&2
+    grep -E "error:|fatal error:" "$log_file" | tail -n 30 >&2 || tail -n 30 "$log_file" >&2
+    exit 1
+  fi
+  echo "Build succeeded (macOS)."
+}
+
+open_simulator_ui() {
+  local dev_dir
+  dev_dir="$(xcode-select -p 2>/dev/null || echo "/Applications/Xcode.app/Contents/Developer")"
+  if [[ -d "$dev_dir/Applications/Simulator.app" ]]; then
+    open "$dev_dir/Applications/Simulator.app"
+  elif [[ -d "$dev_dir/../Applications/DeviceHub.app" ]]; then
+    open "$dev_dir/../Applications/DeviceHub.app"
+  else
+    open -a Simulator 2>/dev/null || open -a DeviceHub 2>/dev/null || true
+  fi
 }
 
 launch_on_simulator() {
@@ -266,7 +303,8 @@ launch_on_simulator() {
 
   echo "Booting $name ($plat $version) [$udid]..."
   xcrun simctl boot "$udid" 2>/dev/null || true
-  xcrun simctl bootstatus "$udid" -b
+  open_simulator_ui
+  xcrun simctl bootstatus "$udid" -b >/dev/null
 
   echo "Installing $(basename "$app_path") on $name..."
   xcrun simctl terminate "$udid" "$bundle_id" 2>/dev/null || true
@@ -290,7 +328,7 @@ launch_targets() {
     esac
   done
 
-  open -a Simulator
+  open_simulator_ui
 
   for target in "${targets[@]}"; do
     IFS=$'\t' read -r plat udid name version <<< "$target"
