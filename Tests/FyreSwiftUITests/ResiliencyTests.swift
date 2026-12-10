@@ -1,5 +1,9 @@
 import Foundation
 import SwiftUI
+import Synchronization
+#if os(macOS)
+import AppKit
+#endif
 import Testing
 @testable import FyreBridge
 @testable import FyreSwiftUI
@@ -379,4 +383,267 @@ struct ResiliencyTests {
 
         await engine.shutdown()
     }
+
+    #if os(macOS)
+    @Test("Live macOS NSHostingView NavigationStack popToRoot actually clicks Pop to Root and returns UI to root")
+    func liveMacOSNavigationStackPopToRoot() async throws {
+        let host = LocalVMLMockHost()
+        let rootVML = """
+        <NavigationStack id="preview-nav" navigationTitle="Navigation &amp; Sheets">
+            <Form style="formStyle(.grouped)">
+                <Section>
+                    <Text template="header">Push Stack</Text>
+                    <Button id="btn-nav-detail-1" style="buttonStyle(.plain)">
+                        <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)">
+                            <Text>ROOT_MARKER</Text>
+                        </HStack>
+                    </Button>
+                    <Button id="btn-nav-detail-2" style="buttonStyle(.plain)">
+                        <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)">
+                            <Text>Jump Detail 2</Text>
+                        </HStack>
+                    </Button>
+                </Section>
+            </Form>
+        </NavigationStack>
+        """
+        let detail1VML = """
+        <NavigationStack id="preview-nav" navigationTitle="Detail #1">
+            <ScrollView style='navigationTitle("Detail #1")'>
+                <VStack spacing="20" style="padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)">
+                    <VStack spacing="12" style="padding(28).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                        <Text style="font(.title2).bold()">DETAIL1_MARKER</Text>
+                        <HStack spacing="12" style="padding(.top, 8)">
+                            <Button id="btn-nav-detail-2" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                                <Text>Push Detail #2</Text>
+                            </Button>
+                        </HStack>
+                    </VStack>
+                </VStack>
+            </ScrollView>
+        </NavigationStack>
+        """
+        let detail2VML = """
+        <NavigationStack id="preview-nav" navigationTitle="Detail #2">
+            <ScrollView style='navigationTitle("Detail #2")'>
+                <VStack spacing="20" style="padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)">
+                    <VStack spacing="12" style="padding(28).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                        <Text style="font(.title2).bold()">DETAIL2_MARKER</Text>
+                        <HStack spacing="12" style="padding(.top, 8)">
+                            <Button id="btn-nav-back" style="buttonStyle(.bordered).controlSize(.large)">
+                                <Text>Back to Detail #1</Text>
+                            </Button>
+                            <Button id="btn-nav-pop-root" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                                <Text>Pop to Root</Text>
+                            </Button>
+                        </HStack>
+                    </VStack>
+                </VStack>
+            </ScrollView>
+        </NavigationStack>
+        """
+
+        let rootURL = try #require(URL(string: "https://fyre.local/navigation"))
+        let detail1URL = try #require(URL(string: "https://fyre.local/detail/1"))
+        let detail2URL = try #require(URL(string: "https://fyre.local/detail/2"))
+
+        host.registerRoute("/navigation", vml: rootVML)
+        let engine = FyreEngine(host: host, registry: .standard())
+
+        let activatedIDs = Mutex<[String]>([])
+        host.onInput { localHost, tabID, event in
+            guard case .activate(let nodeID) = event,
+                  let root = localHost.currentRoot(for: tabID)
+            else { return }
+            func find(_ id: FyreNodeID, in n: FyreSubtreeNode) -> FyreSubtreeNode? {
+                if n.id == id { return n }
+                for c in n.children { if let m = find(id, in: c) { return m } }
+                return nil
+            }
+            guard let el = find(nodeID, in: root), let elID = el.attributes["id"] else { return }
+            activatedIDs.withLock { $0.append(elID) }
+            switch elID {
+            case "btn-nav-detail-1":
+                _ = localHost.loadVML(detail1VML, into: tabID, url: detail1URL, presentationHint: .push)
+            case "btn-nav-detail-2":
+                _ = localHost.loadVML(detail2VML, into: tabID, url: detail2URL, presentationHint: .push)
+            case "btn-nav-pop-root":
+                _ = localHost.loadVML(rootVML, into: tabID, url: rootURL, presentationHint: .popToRoot)
+            default:
+                break
+            }
+        }
+
+        let session = try await engine.openTab(url: rootURL)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+
+        func spinRunLoopOnce() {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.015))
+        }
+        func pumpUI(_ ticks: Int = 15) async {
+            for _ in 0..<ticks {
+                spinRunLoopOnce()
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }
+
+        func liveRenderedTexts() -> [String] {
+            guard let root = session.store.root else { return [] }
+            var result: [String] = []
+            func walk(_ n: FyreNode) {
+                if n.tagName == "Text", session.geometry.isRendered(n.id) {
+                    result.append(n.textContent)
+                }
+                for c in n.children { walk(c) }
+            }
+            walk(root)
+            return result
+        }
+
+        func findLiveElementID(_ elementID: String) -> FyreNodeID? {
+            guard let root = session.store.root else { return nil }
+            func walk(_ n: FyreNode) -> FyreNodeID? {
+                if n.kind == .element && n.attributeValue(for: "id") == elementID { return n.id }
+                for c in n.children { if let m = walk(c) { return m } }
+                return nil
+            }
+            return walk(root)
+        }
+
+        struct FixedPreviewShell: View {
+            let session: FyreTabSession
+            @State var showInspector = false
+            var body: some View {
+                SwiftUI.NavigationSplitView {
+                    SwiftUI.List {
+                        SwiftUI.Text("Navigation & Sheets")
+                    }
+                    .listStyle(.sidebar)
+                    .navigationTitle("Fyre")
+                } detail: {
+                    SwiftUI.VStack(spacing: 0) {
+                        FyreView(session: session)
+                            .id(session.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(SwiftUI.Color(nsColor: .windowBackgroundColor))
+                        SwiftUI.Divider()
+                        SwiftUI.Text("Status: \(session.navigation.path.count)")
+                            .padding(6)
+                    }
+                    .navigationTitle("Navigation & Sheets")
+                    .navigationSubtitle(session.navigation.path.last?.url.path ?? "/navigation")
+                    .toolbar {
+                        SwiftUI.ToolbarItem(placement: .automatic) {
+                            if session.navigation.path.count > 0 {
+                                SwiftUI.Button("Back") {
+                                    session.goBack()
+                                }
+                            }
+                        }
+                        SwiftUI.ToolbarItem(placement: .automatic) {
+                            SwiftUI.Button("Inspector") {
+                                showInspector.toggle()
+                            }
+                        }
+                    }
+                }
+                .inspector(isPresented: $showInspector) {
+                    SwiftUI.Text("Inspector")
+                }
+            }
+        }
+
+        let hosting = NSHostingView(
+            rootView: FixedPreviewShell(session: session)
+                .environment(engine)
+                .environment(engine.modifierParser)
+                .frame(width: 1120, height: 760)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 1120, height: 760),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        window.displayIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        await pumpUI(20)
+
+        // Depth 0 -> 1 -> 2
+        let btn1ID = try #require(findLiveElementID("btn-nav-detail-1"))
+        session.activate(btn1ID)
+        await pumpUI(20)
+        #expect(session.navigation.path.count == 1)
+        #expect(liveRenderedTexts().contains("DETAIL1_MARKER"))
+
+        let btn2ID = try #require(findLiveElementID("btn-nav-detail-2"))
+        session.activate(btn2ID)
+        await pumpUI(20)
+        #expect(session.navigation.path.count == 2)
+        #expect(liveRenderedTexts().contains("DETAIL2_MARKER"))
+
+        // Real mouse click on Pop to Root!
+        let popID = try #require(findLiveElementID("btn-nav-pop-root"))
+        let popBox = try #require(session.geometry.layoutBox(for: popID))
+        let winH = window.contentView?.bounds.height ?? 760
+        // Account for macOS titlebar height (NSWindow frame height - contentLayoutRect height)
+        let titlebarH = window.frame.height - window.contentLayoutRect.height
+        let clickPt = NSPoint(
+            x: popBox.x + popBox.width / 2.0,
+            y: winH - (popBox.y + popBox.height / 2.0) + titlebarH
+        )
+        if let down = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPt,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ), let up = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: clickPt,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime + 0.02,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ) {
+            window.sendEvent(down)
+            window.sendEvent(up)
+        }
+        await pumpUI(25)
+
+        let finalTexts = liveRenderedTexts()
+        #expect(activatedIDs.withLock { $0 } == ["btn-nav-detail-1", "btn-nav-detail-2", "btn-nav-pop-root"])
+        #expect(session.navigation.path.isEmpty)
+        #expect(finalTexts.contains("ROOT_MARKER"))
+
+        // Also test jumping directly from Root -> Detail #2 -> Pop to Root (depth 1 -> 0).
+        let direct2ID = try #require(findLiveElementID("btn-nav-detail-2"))
+        session.activate(direct2ID)
+        await pumpUI(20)
+        #expect(session.navigation.path.count == 1)
+        #expect(liveRenderedTexts().contains("DETAIL2_MARKER"))
+
+        let popID2 = try #require(findLiveElementID("btn-nav-pop-root"))
+        session.activate(popID2)
+        await pumpUI(25)
+        #expect(session.navigation.path.isEmpty)
+        #expect(liveRenderedTexts().contains("ROOT_MARKER"))
+
+        window.orderOut(nil)
+        await engine.shutdown()
+    }
+    #endif
 }

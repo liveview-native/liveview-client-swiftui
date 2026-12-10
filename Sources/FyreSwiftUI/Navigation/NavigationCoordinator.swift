@@ -35,16 +35,54 @@ public final class NavigationCoordinator {
     }
 
     /// Entries pushed onto `NavigationStack` after ``rootEntry``.
-    public var path: [StackEntry] = []
+    public var path: [StackEntry] = [] {
+        didSet {
+            guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
+            let popCount = oldValue.count - path.count
+            guard popCount > 0 else { return }
+            if let newTop = path.last {
+                currentEntryIndex = newTop.entryIndex
+            } else if let root = rootEntry {
+                currentEntryIndex = root.entryIndex
+            } else {
+                currentEntryIndex = max(0, currentEntryIndex - popCount)
+            }
+            onUserPop?(popCount)
+        }
+    }
 
     /// The root entry of the current navigation stack, if loaded.
     public private(set) var rootEntry: StackEntry?
 
     /// Currently presented modal sheet entry, if any.
-    public var activeSheet: StackEntry?
+    public var activeSheet: StackEntry? {
+        didSet {
+            guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
+            guard oldValue != nil, activeSheet == nil else { return }
+            if let top = path.last {
+                currentEntryIndex = top.entryIndex
+            } else if let root = rootEntry {
+                currentEntryIndex = root.entryIndex
+            }
+            onUserDismissSheet?()
+        }
+    }
 
     /// Currently presented full-screen cover entry, if any.
-    public var activeFullScreenCover: StackEntry?
+    public var activeFullScreenCover: StackEntry? {
+        didSet {
+            guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
+            guard oldValue != nil, activeFullScreenCover == nil else { return }
+            if let sheet = activeSheet {
+                currentEntryIndex = sheet.entryIndex
+            } else if let top = path.last {
+                currentEntryIndex = top.entryIndex
+            } else if let root = rootEntry {
+                currentEntryIndex = root.entryIndex
+            }
+            onUserDismissFullScreenCover?()
+        }
+    }
 
     /// The current history entry index reported by the engine.
     public private(set) var currentEntryIndex: Int = 0
@@ -65,6 +103,18 @@ public final class NavigationCoordinator {
     @ObservationIgnored
     public var onWindowOpen: (@MainActor (URL) -> Void)?
 
+    /// Callback invoked when the user pops `popCount` entries interactively (e.g. swipe-back or Back button).
+    @ObservationIgnored
+    public var onUserPop: (@MainActor (Int) -> Void)?
+
+    /// Callback invoked when the user dismisses the active sheet interactively.
+    @ObservationIgnored
+    public var onUserDismissSheet: (@MainActor () -> Void)?
+
+    /// Callback invoked when the user dismisses the active full-screen cover interactively.
+    @ObservationIgnored
+    public var onUserDismissFullScreenCover: (@MainActor () -> Void)?
+
     /// Number of frozen snapshots currently retained.
     public var snapshotCount: Int {
         snapshotsByKey.count
@@ -78,6 +128,9 @@ public final class NavigationCoordinator {
 
     @ObservationIgnored
     private var isApplyingEngineNavigation: Bool = false
+
+    @ObservationIgnored
+    private var isHandlingUserNavigation: Bool = false
 
     public init(maxSnapshots: Int = 16) {
         self.maxSnapshots = maxSnapshots
@@ -151,7 +204,9 @@ public final class NavigationCoordinator {
         let popCount = path.count - clampedCount
         guard popCount > 0 else { return }
 
+        isHandlingUserNavigation = true
         path.removeLast(popCount)
+        isHandlingUserNavigation = false
         if let newTop = path.last {
             currentEntryIndex = newTop.entryIndex
         } else if let root = rootEntry {
@@ -168,7 +223,9 @@ public final class NavigationCoordinator {
         guard !isApplyingEngineNavigation else { return }
         guard activeSheet != nil else { return }
 
+        isHandlingUserNavigation = true
         activeSheet = nil
+        isHandlingUserNavigation = false
         if let top = path.last {
             currentEntryIndex = top.entryIndex
         } else if let root = rootEntry {
@@ -183,7 +240,9 @@ public final class NavigationCoordinator {
         guard !isApplyingEngineNavigation else { return }
         guard activeFullScreenCover != nil else { return }
 
+        isHandlingUserNavigation = true
         activeFullScreenCover = nil
+        isHandlingUserNavigation = false
         if let sheet = activeSheet {
             currentEntryIndex = sheet.entryIndex
         } else if let top = path.last {

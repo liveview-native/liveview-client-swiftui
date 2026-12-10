@@ -27,6 +27,7 @@ struct NavigationStack: View {
         if let session {
             AttachedNavigationStackView(
                 session: session,
+                navigation: session.navigation,
                 preferredStackID: stackID,
                 fallbackNode: node,
                 fyreNamespace: fyreNamespace
@@ -38,56 +39,32 @@ struct NavigationStack: View {
     }
 }
 
-/// Hosts `SwiftUI.NavigationStack` with genuine `@State`-backed `path`, `sheet`, and
-/// `fullScreenCover` bindings synchronized bidirectionally with `session.navigation`.
-///
-/// Using `@State` bindings ensures macOS and iOS `SwiftUI.NavigationStack` reliably
-/// execute programmatic pushes, single pops, and multi-level `popToRoot` (`removeAll`)
-/// without dropping transitions on computed `Binding(get:set:)` closures.
+/// Hosts `SwiftUI.NavigationStack` bound directly via `@Bindable` to
+/// `NavigationCoordinator` (`$navigation.path`, `$navigation.activeSheet`,
+/// `$navigation.activeFullScreenCover`) with zero intermediate `@State` mirrors
+/// or `.onChange` sync hops.
 private struct AttachedNavigationStackView: View {
     let session: FyreTabSession
+    @Bindable var navigation: NavigationCoordinator
     let preferredStackID: String?
     let fallbackNode: FyreNode
     let fyreNamespace: Namespace.ID?
 
-    @State private var navPath: [NavigationCoordinator.StackEntry]
-    @State private var presentedSheet: NavigationCoordinator.StackEntry?
-    @State private var presentedCover: NavigationCoordinator.StackEntry?
-
-    init(
-        session: FyreTabSession,
-        preferredStackID: String?,
-        fallbackNode: FyreNode,
-        fyreNamespace: Namespace.ID?
-    ) {
-        self.session = session
-        self.preferredStackID = preferredStackID
-        self.fallbackNode = fallbackNode
-        self.fyreNamespace = fyreNamespace
-        _navPath = State(initialValue: session.navigation.path)
-        _presentedSheet = State(initialValue: session.navigation.activeSheet)
-        _presentedCover = State(initialValue: session.navigation.activeFullScreenCover)
-    }
-
     var body: some View {
-        let coordinatorPath = session.navigation.path
-        let coordinatorSheet = session.navigation.activeSheet
-        let coordinatorCover = session.navigation.activeFullScreenCover
-
         #if os(macOS)
         SwiftUI.Group {
             stackView
-                .sheet(item: $presentedSheet) { entry in
+                .sheet(item: $navigation.activeSheet) { entry in
                     NavigationModalView(
                         entry: entry,
-                        isTop: session.navigation.activeFullScreenCover == nil,
+                        isTop: navigation.activeFullScreenCover == nil,
                         preferredStackID: preferredStackID,
                         fallbackNode: fallbackNode
                     )
                     .fyreSessionEnvironment(session, namespace: fyreNamespace)
                 }
         }
-        .sheet(item: $presentedCover) { entry in
+        .sheet(item: $navigation.activeFullScreenCover) { entry in
             NavigationModalView(
                 entry: entry,
                 isTop: true,
@@ -96,57 +73,18 @@ private struct AttachedNavigationStackView: View {
             )
             .fyreSessionEnvironment(session, namespace: fyreNamespace)
         }
-        .onAppear {
-            if navPath != session.navigation.path {
-                navPath = session.navigation.path
-            }
-            if presentedSheet != session.navigation.activeSheet {
-                presentedSheet = session.navigation.activeSheet
-            }
-            if presentedCover != session.navigation.activeFullScreenCover {
-                presentedCover = session.navigation.activeFullScreenCover
-            }
-        }
-        .onChange(of: coordinatorPath) { _, newPath in
-            if navPath != newPath {
-                if newPath.isEmpty {
-                    navPath.removeAll()
-                } else {
-                    navPath = newPath
-                }
-            }
-        }
-        .onChange(of: navPath) { _, newPath in
-            syncPathToCoordinator(newPath)
-        }
-        .onChange(of: coordinatorSheet) { _, newSheet in
-            if presentedSheet != newSheet {
-                presentedSheet = newSheet
-            }
-        }
-        .onChange(of: presentedSheet) { _, newSheet in
-            syncSheetToCoordinator(newSheet)
-        }
-        .onChange(of: coordinatorCover) { _, newCover in
-            if presentedCover != newCover {
-                presentedCover = newCover
-            }
-        }
-        .onChange(of: presentedCover) { _, newCover in
-            syncCoverToCoordinator(newCover)
-        }
         #else
         stackView
-            .sheet(item: $presentedSheet) { entry in
+            .sheet(item: $navigation.activeSheet) { entry in
                 NavigationModalView(
                     entry: entry,
-                    isTop: session.navigation.activeFullScreenCover == nil,
+                    isTop: navigation.activeFullScreenCover == nil,
                     preferredStackID: preferredStackID,
                     fallbackNode: fallbackNode
                 )
                 .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
-            .fullScreenCover(item: $presentedCover) { entry in
+            .fullScreenCover(item: $navigation.activeFullScreenCover) { entry in
                 NavigationModalView(
                     entry: entry,
                     isTop: true,
@@ -155,50 +93,11 @@ private struct AttachedNavigationStackView: View {
                 )
                 .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
-            .onAppear {
-            if navPath != session.navigation.path {
-                navPath = session.navigation.path
-            }
-            if presentedSheet != session.navigation.activeSheet {
-                presentedSheet = session.navigation.activeSheet
-            }
-            if presentedCover != session.navigation.activeFullScreenCover {
-                presentedCover = session.navigation.activeFullScreenCover
-            }
-        }
-        .onChange(of: coordinatorPath) { _, newPath in
-                if navPath != newPath {
-                    if newPath.isEmpty {
-                        navPath.removeAll()
-                    } else {
-                        navPath = newPath
-                    }
-                }
-            }
-            .onChange(of: navPath) { _, newPath in
-                syncPathToCoordinator(newPath)
-            }
-            .onChange(of: coordinatorSheet) { _, newSheet in
-                if presentedSheet != newSheet {
-                    presentedSheet = newSheet
-                }
-            }
-            .onChange(of: presentedSheet) { _, newSheet in
-                syncSheetToCoordinator(newSheet)
-            }
-            .onChange(of: coordinatorCover) { _, newCover in
-                if presentedCover != newCover {
-                    presentedCover = newCover
-                }
-            }
-            .onChange(of: presentedCover) { _, newCover in
-                syncCoverToCoordinator(newCover)
-            }
         #endif
     }
 
     private var stackView: some View {
-        SwiftUI.NavigationStack(path: $navPath) {
+        SwiftUI.NavigationStack(path: $navigation.path) {
             NavigationRootContentView(
                 preferredStackID: preferredStackID,
                 fallbackNode: fallbackNode
@@ -212,41 +111,6 @@ private struct AttachedNavigationStackView: View {
                 )
                 .fyreSessionEnvironment(session, namespace: fyreNamespace)
             }
-        }
-    }
-
-    private func syncPathToCoordinator(_ newPath: [NavigationCoordinator.StackEntry]) {
-        guard newPath != session.navigation.path else { return }
-        if newPath.count < session.navigation.path.count {
-            session.navigation.handleUserPop(newPathCount: newPath.count) { popCount in
-                for _ in 0..<popCount {
-                    session.goBack()
-                }
-            }
-        } else {
-            session.navigation.path = newPath
-        }
-    }
-
-    private func syncSheetToCoordinator(_ newSheet: NavigationCoordinator.StackEntry?) {
-        guard newSheet != session.navigation.activeSheet else { return }
-        if newSheet == nil {
-            session.navigation.handleSheetDismissed {
-                session.goBack()
-            }
-        } else {
-            session.navigation.activeSheet = newSheet
-        }
-    }
-
-    private func syncCoverToCoordinator(_ newCover: NavigationCoordinator.StackEntry?) {
-        guard newCover != session.navigation.activeFullScreenCover else { return }
-        if newCover == nil {
-            session.navigation.handleFullScreenCoverDismissed {
-                session.goBack()
-            }
-        } else {
-            session.navigation.activeFullScreenCover = newCover
         }
     }
 }

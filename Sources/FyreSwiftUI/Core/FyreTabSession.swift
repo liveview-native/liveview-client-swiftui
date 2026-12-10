@@ -62,6 +62,18 @@ public final class FyreTabSession: Identifiable {
         self.geometry = geometry
         self.store = FyreNodeStore(geometry: geometry)
         self.navigation = NavigationCoordinator()
+        self.navigation.onUserPop = { [weak self] popCount in
+            guard let self else { return }
+            for _ in 0..<popCount {
+                self.goBack()
+            }
+        }
+        self.navigation.onUserDismissSheet = { [weak self] in
+            self?.goBack()
+        }
+        self.navigation.onUserDismissFullScreenCover = { [weak self] in
+            self?.goBack()
+        }
     }
 
     // MARK: - Engine-Inbound Handlers

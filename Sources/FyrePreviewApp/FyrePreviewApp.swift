@@ -670,13 +670,13 @@ private struct PreviewRootView: View {
                 controller: controller,
                 showVMLInspector: $showVMLInspector
             )
-            .inspector(isPresented: $showVMLInspector) {
-                VMLSourceInspectorView(
-                    route: controller.selectedRoute,
-                    session: controller.sessionsByRoute[controller.selectedRoute]
-                )
-                .inspectorColumnWidth(min: 320, ideal: 400, max: 560)
-            }
+        }
+        .inspector(isPresented: $showVMLInspector) {
+            VMLSourceInspectorView(
+                route: controller.selectedRoute,
+                session: controller.sessionsByRoute[controller.selectedRoute]
+            )
+            .inspectorColumnWidth(min: 320, ideal: 400, max: 560)
         }
         .task {
             await controller.ensureStartedAndOpenAll()
