@@ -23,7 +23,7 @@ struct ShowcaseFixturesTests {
         "template",
     ]
 
-    @Test("All 15 clean showcase VML documents parse strictly with registered tags and zero unresolved modifiers")
+    @Test("All 45 clean showcase VML documents (iOS/macOS, watchOS, tvOS) parse strictly with registered tags and zero unresolved modifiers")
     func allCleanShowcaseDocumentsParseWithZeroModifierIssues() throws {
         let registry = FyreElementRegistry.standard()
         let parser = ModifierParser(registry: registry)
@@ -31,6 +31,18 @@ struct ShowcaseFixturesTests {
         var documents = ShowcaseFixtures.allCleanDocuments
         documents.append(("collections-shipped", ShowcaseFixtures.collectionsVML(filter: "shipped", selectedRow: "row-table")))
         documents.append(("collections-next", ShowcaseFixtures.collectionsVML(filter: "next", selectedRow: nil)))
+
+        for (name, vml) in ShowcaseFixtures.allCleanWatchDocuments {
+            documents.append(("watch:\(name)", vml))
+        }
+        documents.append(("watch:collections-shipped", ShowcaseFixtures.watchCollectionsVML(filter: "shipped", selectedRow: nil)))
+        documents.append(("watch:collections-next", ShowcaseFixtures.watchCollectionsVML(filter: "next", selectedRow: nil)))
+
+        for (name, vml) in ShowcaseFixtures.allCleanTVDocuments {
+            documents.append(("tv:\(name)", vml))
+        }
+        documents.append(("tv:collections-shipped", ShowcaseFixtures.tvCollectionsVML(filter: "shipped", selectedRow: nil)))
+        documents.append(("tv:collections-next", ShowcaseFixtures.tvCollectionsVML(filter: "next", selectedRow: nil)))
 
         for (name, vml) in documents {
             var nextID: FyreNodeID = 1

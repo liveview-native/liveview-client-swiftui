@@ -152,6 +152,24 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         }
     }
 
+    /// Concise 1–2 word label sized for Apple Watch navigation headers and platter rows.
+    public var watchTitle: String {
+        switch self {
+        case .counter: return "Counter"
+        case .typography: return "Typography"
+        case .buttonsAndMenus: return "Buttons"
+        case .forms: return "Forms"
+        case .indicators: return "Indicators"
+        case .layoutAndGrids: return "Layout"
+        case .collections: return "Collections"
+        case .graphicsAndEffects: return "Shapes & FX"
+        case .imagesAndSymbols: return "SF Symbols"
+        case .navigation: return "Navigation"
+        case .resiliencyLab: return "Resiliency"
+        case .benchmark: return "Benchmark"
+        }
+    }
+
     public var url: URL {
         ShowcaseFixtures.previewURL(path: rawValue)
     }

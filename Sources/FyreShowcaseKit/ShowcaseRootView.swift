@@ -26,6 +26,17 @@ public struct ShowcaseRootView: View {
     @State private var showVMLInspector: Bool = false
     @State private var showCatalogSheet: Bool = false
     @State private var searchText: String = ""
+    #if os(watchOS)
+    @State private var watchPath: [ShowcaseRoute] = {
+        if let route = ShowcaseController.routeFromLaunchArguments(), route != .navigation {
+            return [route]
+        }
+        return []
+    }()
+    @State private var showWatchNavigationDemo: Bool = {
+        ShowcaseController.routeFromLaunchArguments() == .navigation
+    }()
+    #endif
 
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -306,45 +317,144 @@ public struct ShowcaseRootView: View {
     }
     #endif
 
-    // MARK: - Apple TV Shell (tvOS)
+    // MARK: - Apple TV Shell (tvOS 10-Foot Living-Room UI)
 
     #if os(tvOS)
     private var tvShell: some View {
-        NavigationSplitView {
-            List {
-                ForEach(ShowcaseSection.allCases) { section in
-                    Section(section.rawValue) {
-                        ForEach(section.routes) { route in
-                            Button {
-                                controller.selectedRoute = route
-                            } label: {
-                                HStack {
-                                    Label {
-                                        Text(route.title)
-                                    } icon: {
-                                        Image(systemName: route.systemImage)
-                                            .foregroundStyle(route.tintColor)
+        let route = controller.selectedRoute
+        let session = controller.sessionsByRoute[route]
+
+        return HStack(spacing: 0) {
+            // Persistent frosted-glass sidebar rail so all 12 demos are always visible
+            // and Siri Remote Left/Right moves cleanly between sidebar & stage.
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 14) {
+                    Image(systemName: "flame.fill")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.orange)
+                        .frame(width: 46, height: 46)
+                        .background(.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Fyre Showcase")
+                            .font(.headline)
+                        Text("12 SwiftUI VML Demos")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.top, 42)
+                .padding(.bottom, 20)
+
+                List {
+                    ForEach(ShowcaseSection.allCases) { section in
+                        Section(section.rawValue) {
+                            ForEach(section.routes) { item in
+                                Button {
+                                    controller.selectedRoute = item
+                                } label: {
+                                    HStack(spacing: 16) {
+                                        Image(systemName: item.systemImage)
+                                            .font(.callout.weight(.semibold))
+                                            .foregroundStyle(item.tintColor)
+                                            .frame(width: 38, height: 38)
+                                            .background(
+                                                item.tintColor.opacity(0.18),
+                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            )
+
+                                        Text(item.title)
+                                            .font(.callout.weight(item == controller.selectedRoute ? .semibold : .regular))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.88)
+
+                                        Spacer(minLength: 10)
+
+                                        if item == controller.selectedRoute {
+                                            Circle()
+                                                .fill(item.tintColor)
+                                                .frame(width: 10, height: 10)
+                                        }
                                     }
-                                    Spacer()
-                                    if route == controller.selectedRoute {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(.tint)
-                                    }
+                                    .padding(.vertical, 6)
                                 }
                             }
                         }
                     }
+
+                    Section("Tools") {
+                        Button {
+                            controller.reloadActiveRoute()
+                        } label: {
+                            Label("Reload Demo", systemImage: "arrow.clockwise")
+                                .padding(.vertical, 4)
+                        }
+                        .disabled(session == nil)
+
+                        Button {
+                            showVMLInspector = true
+                        } label: {
+                            Label("Inspect VML Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                                .padding(.vertical, 4)
+                        }
+
+                        if route == .benchmark, let session {
+                            Button {
+                                Task {
+                                    await controller.runBenchmarkBursts(
+                                        count: 1,
+                                        tabID: session.id,
+                                        session: session
+                                    )
+                                }
+                            } label: {
+                                Label("Run 200-Op Burst", systemImage: "bolt.fill")
+                                    .padding(.vertical, 4)
+                            }
+                            .disabled(controller.isRunningBenchmark)
+                        }
+                    }
                 }
             }
-            .navigationTitle("Fyre Showcase")
-        } detail: {
-            ShowcaseRouteDetailView(
-                route: controller.selectedRoute,
-                controller: controller,
-                showVMLInspector: $showVMLInspector,
-                includeNavigationToolbar: true
-            )
+            .frame(width: 480)
+            .background(.ultraThinMaterial)
+            .focusSection()
+
+            Divider()
+
+            ZStack(alignment: .topTrailing) {
+                if let session {
+                    FyreView(session: session)
+                        .id(session.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let error = controller.startupError {
+                    ContentUnavailableView(
+                        "Showcase Engine Error",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(error)
+                    )
+                } else {
+                    VStack(spacing: 18) {
+                        ProgressView()
+                        Text("Loading \(route.title)…")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                if let session {
+                    tvTelemetryPill(route: route, session: session)
+                        .padding(.top, 34)
+                        .padding(.trailing, 56)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .focusSection()
         }
+        .ignoresSafeArea()
         .sheet(isPresented: $showVMLInspector) {
             VMLSourceInspectorView(
                 route: controller.selectedRoute,
@@ -353,91 +463,89 @@ public struct ShowcaseRootView: View {
             )
         }
     }
+
+    @ViewBuilder
+    private func tvTelemetryPill(route: ShowcaseRoute, session: FyreTabSession) -> some View {
+        let path = session.navigation.path.last?.url.path ?? route.rawValue
+        let nodes = session.store.nodeCount
+        let latency = controller.latestCommitLatencyMs.map { String(format: "%.1f ms", $0) } ?? "--"
+
+        HStack(spacing: 14) {
+            Circle()
+                .fill(Color.green)
+                .frame(width: 9, height: 9)
+            Text(path)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text("\(nodes) nodes")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text(latency)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
     #endif
 
-    // MARK: - Apple Watch Shell (watchOS)
+    // MARK: - Apple Watch Shell (watchOS OLED List-to-Detail UI)
 
     #if os(watchOS)
     private var watchShell: some View {
-        let route = controller.selectedRoute
-        let session = controller.sessionsByRoute[route]
-
-        return VStack(spacing: 4) {
-            HStack(spacing: 6) {
-                if let session, session.navigation.path.count > 0 {
-                    Button {
-                        session.goBack()
-                    } label: {
-                        Image(systemName: "chevron.backward")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-
-                Button {
-                    showCatalogSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: route.systemImage)
-                            .foregroundStyle(route.tintColor)
-                        Text(route.title)
-                            .font(.caption2.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-
-                Button {
-                    controller.reloadActiveRoute()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .disabled(session == nil)
-            }
-            .padding(.horizontal, 4)
-
-            if let session {
-                FyreView(session: session)
-                    .id(session.id)
-            } else if let error = controller.startupError {
-                ContentUnavailableView(
-                    "Error",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(error)
-                )
-            } else {
-                ProgressView()
-            }
-        }
-        .sheet(isPresented: $showCatalogSheet) {
+        NavigationStack(path: $watchPath) {
             List {
                 ForEach(ShowcaseSection.allCases) { section in
                     Section(section.rawValue) {
                         ForEach(section.routes) { item in
-                            Button {
-                                controller.selectedRoute = item
-                                showCatalogSheet = false
-                            } label: {
-                                HStack {
-                                    Image(systemName: item.systemImage)
-                                        .foregroundStyle(item.tintColor)
-                                    Text(item.title)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if item == controller.selectedRoute {
-                                        Image(systemName: "checkmark")
-                                    }
+                            if item == .navigation {
+                                Button {
+                                    controller.selectedRoute = .navigation
+                                    showWatchNavigationDemo = true
+                                } label: {
+                                    watchCatalogRow(for: item)
+                                }
+                            } else {
+                                NavigationLink(value: item) {
+                                    watchCatalogRow(for: item)
                                 }
                             }
                         }
                     }
                 }
             }
+            .navigationTitle("Fyre")
+            .navigationDestination(for: ShowcaseRoute.self) { route in
+                WatchDemoDetailView(route: route, controller: controller)
+            }
         }
+        .fullScreenCover(isPresented: $showWatchNavigationDemo) {
+            WatchNavigationModalDemoView(
+                controller: controller,
+                onDismiss: { showWatchNavigationDemo = false }
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func watchCatalogRow(for item: ShowcaseRoute) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.systemImage)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(item.tintColor)
+                .frame(width: 28, height: 28)
+                .background(item.tintColor.opacity(0.22), in: Circle())
+
+            Text(item.watchTitle)
+                .font(.body.weight(.medium))
+                .lineLimit(1)
+        }
+        .padding(.vertical, 2)
     }
     #endif
 }
@@ -695,21 +803,45 @@ private struct VMLSourceInspectorView: View {
                     #endif
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, tvHorizontalPadding)
+            .padding(.vertical, tvVerticalPadding)
 
             Divider()
 
             ScrollView([.vertical, .horizontal]) {
                 Text(sourceText)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(.system(size: sourceFontSize, design: .monospaced))
                     #if os(macOS) || os(iOS) || os(visionOS)
                     .textSelection(.enabled)
                     #endif
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
+                    .padding(tvHorizontalPadding)
             }
         }
+    }
+
+    private var tvHorizontalPadding: CGFloat {
+        #if os(tvOS)
+        return 48
+        #else
+        return 14
+        #endif
+    }
+
+    private var tvVerticalPadding: CGFloat {
+        #if os(tvOS)
+        return 24
+        #else
+        return 10
+        #endif
+    }
+
+    private var sourceFontSize: CGFloat {
+        #if os(tvOS)
+        return 22
+        #else
+        return 11.5
+        #endif
     }
 
     #if os(macOS) || os(iOS) || os(visionOS)
@@ -834,6 +966,98 @@ private struct LiveStatusBar: View {
             Text(value)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+#endif
+
+// MARK: - Apple Watch Demo Detail & Modal Navigation Container
+
+#if os(watchOS)
+@MainActor
+private struct WatchDemoDetailView: View {
+    let route: ShowcaseRoute
+    let controller: ShowcaseController
+
+    var body: some View {
+        let session = controller.sessionsByRoute[route]
+
+        Group {
+            if let session {
+                FyreView(session: session)
+                    .id(session.id)
+            } else if let error = controller.startupError {
+                ContentUnavailableView(
+                    "Error",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(error)
+                )
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(route.watchTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    controller.selectedRoute = route
+                    controller.reloadActiveRoute()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(session == nil)
+            }
+        }
+        .onAppear {
+            controller.selectedRoute = route
+            if controller.sessionsByRoute[route] == nil {
+                Task {
+                    await controller.ensureStartedAndOpen(route)
+                }
+            }
+        }
+    }
+}
+
+/// Hosts `/navigation` (which owns its own VML `<NavigationStack>`) inside a
+/// full-screen cover so watchOS never nests a `NavigationStack` inside another.
+@MainActor
+private struct WatchNavigationModalDemoView: View {
+    let controller: ShowcaseController
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let session = controller.sessionsByRoute[.navigation]
+
+        Group {
+            if let session {
+                FyreView(session: session)
+                    .id(session.id)
+            } else {
+                ProgressView()
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+            }
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.circle)
+            .tint(.secondary)
+            .padding(6)
+            .accessibilityLabel("Close Navigation Demo")
+        }
+        .onAppear {
+            controller.selectedRoute = .navigation
+            if controller.sessionsByRoute[.navigation] == nil {
+                Task {
+                    await controller.ensureStartedAndOpen(.navigation)
+                }
+            }
         }
     }
 }

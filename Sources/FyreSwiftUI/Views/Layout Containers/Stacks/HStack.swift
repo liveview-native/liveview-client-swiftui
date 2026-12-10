@@ -23,6 +23,7 @@ struct HStack: View {
             spacing: spacing
         ) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, .horizontal)
         }
     }
 }

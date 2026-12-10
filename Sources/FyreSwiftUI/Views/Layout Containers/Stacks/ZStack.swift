@@ -16,6 +16,7 @@ struct ZStack: View {
     var body: some View {
         SwiftUI.ZStack(alignment: alignment) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

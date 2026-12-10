@@ -28,6 +28,7 @@ struct LazyVStack: View {
             pinnedViews: pinnedViews
         ) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, .vertical)
         }
     }
 }

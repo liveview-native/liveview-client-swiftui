@@ -60,11 +60,13 @@ public final class ShowcaseController {
     @ObservationIgnored private var collectionsSelectedRow: String?
 
     // Graphics & Effects state
+    @ObservationIgnored private var gfxTrimPercent: Double = 72
     @ObservationIgnored private var gfxRotationDegrees: Double = 0
     @ObservationIgnored private var gfxOpacityPercent: Double = 100
     @ObservationIgnored private var gfxBlurRadius: Double = 0
 
     // Images & Media state
+    @ObservationIgnored private var mediaVarPercent: Double = 65
     @ObservationIgnored private var asyncImageLoaded: Bool = false
 
     // Dialog ID counter
@@ -84,11 +86,25 @@ public final class ShowcaseController {
         self.host = localHost
         self.engine = FyreEngine(host: localHost, registry: registry)
 
+        if let initialRoute = Self.routeFromLaunchArguments() {
+            self.selectedRoute = initialRoute
+        }
+
         localHost.onInput { [weak self] _, tabID, event in
             Task { @MainActor [weak self] in
                 await self?.handleInput(tabID: tabID, event: event)
             }
         }
+    }
+
+    public static func routeFromLaunchArguments() -> ShowcaseRoute? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "--route"), args.indices.contains(idx + 1) else {
+            return nil
+        }
+        let raw = args[idx + 1]
+        let normalized = raw.hasPrefix("/") ? raw : "/\(raw)"
+        return ShowcaseRoute(rawValue: normalized)
     }
 
     public var activeSession: FyreTabSession? {
@@ -218,10 +234,12 @@ public final class ShowcaseController {
             collectionsFilter = "all"
             collectionsSelectedRow = nil
         case .graphicsAndEffects:
+            gfxTrimPercent = 72
             gfxRotationDegrees = 0
             gfxOpacityPercent = 100
             gfxBlurRadius = 0
         case .imagesAndSymbols:
+            mediaVarPercent = 65
             asyncImageLoaded = false
         case .benchmark:
             benchmarkSamplesMs.removeAll()
@@ -375,7 +393,7 @@ public final class ShowcaseController {
         // MARK: Screen 4 — Form Controls
         case "btn-forms-reset":
             await loadAndMeasureVML(
-                ShowcaseFixtures.formsVML,
+                ShowcaseFixtures.activeFormsVML,
                 into: tabID,
                 session: session,
                 url: ShowcaseRoute.forms.url,
@@ -417,12 +435,49 @@ public final class ShowcaseController {
             await applyCollectionsFilter("next", tabID: tabID, session: session)
 
         // MARK: Screen 8 — Shapes, Colors & Effects
+        case "btn-tv-trim-minus":
+            gfxTrimPercent = max(0, gfxTrimPercent - 15)
+            await emitTrimUpdate(tabID: tabID, session: session, root: root)
+
+        case "btn-tv-trim-plus":
+            gfxTrimPercent = min(100, gfxTrimPercent + 15)
+            await emitTrimUpdate(tabID: tabID, session: session, root: root)
+
+        case "btn-tv-rot-minus":
+            gfxRotationDegrees = max(-180, gfxRotationDegrees - 30)
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+
+        case "btn-tv-rot-plus":
+            gfxRotationDegrees = min(180, gfxRotationDegrees + 30)
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+
+        case "btn-tv-opacity-cycle":
+            if gfxOpacityPercent >= 95 {
+                gfxOpacityPercent = 70
+            } else if gfxOpacityPercent >= 60 {
+                gfxOpacityPercent = 40
+            } else {
+                gfxOpacityPercent = 100
+            }
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+
+        case "btn-tv-blur-cycle":
+            if gfxBlurRadius < 1 {
+                gfxBlurRadius = 3
+            } else if gfxBlurRadius < 6 {
+                gfxBlurRadius = 7
+            } else {
+                gfxBlurRadius = 0
+            }
+            await emitGraphicsEffectsUpdate(tabID: tabID, session: session, root: root)
+
         case "btn-gfx-reset":
+            gfxTrimPercent = 72
             gfxRotationDegrees = 0
             gfxOpacityPercent = 100
             gfxBlurRadius = 0
             await loadAndMeasureVML(
-                ShowcaseFixtures.graphicsAndEffectsVML,
+                ShowcaseFixtures.activeGraphicsAndEffectsVML,
                 into: tabID,
                 session: session,
                 url: ShowcaseRoute.graphicsAndEffects.url,
@@ -430,6 +485,14 @@ public final class ShowcaseController {
             )
 
         // MARK: Screen 9 — Images & SF Symbols
+        case "btn-tv-var-minus":
+            mediaVarPercent = max(0, mediaVarPercent - 20)
+            await emitMediaVariableUpdate(tabID: tabID, session: session, root: root)
+
+        case "btn-tv-var-plus":
+            mediaVarPercent = min(100, mediaVarPercent + 20)
+            await emitMediaVariableUpdate(tabID: tabID, session: session, root: root)
+
         case "btn-media-load-async":
             asyncImageLoaded.toggle()
             let nextURL = asyncImageLoaded
@@ -447,7 +510,7 @@ public final class ShowcaseController {
         // MARK: Screen 10 — Navigation & Sheets
         case "btn-nav-detail-1":
             await loadAndMeasureVML(
-                ShowcaseFixtures.detail1VML,
+                ShowcaseFixtures.activeDetail1VML,
                 into: tabID,
                 session: session,
                 url: ShowcaseFixtures.detail1URL,
@@ -456,7 +519,7 @@ public final class ShowcaseController {
 
         case "btn-nav-detail-2":
             await loadAndMeasureVML(
-                ShowcaseFixtures.detail2VML,
+                ShowcaseFixtures.activeDetail2VML,
                 into: tabID,
                 session: session,
                 url: ShowcaseFixtures.detail2URL,
@@ -465,7 +528,7 @@ public final class ShowcaseController {
 
         case "btn-nav-sheet":
             await loadAndMeasureVML(
-                ShowcaseFixtures.navigationSheetVML,
+                ShowcaseFixtures.activeNavigationSheetVML,
                 into: tabID,
                 session: session,
                 url: ShowcaseFixtures.navigationSheetURL,
@@ -477,7 +540,7 @@ public final class ShowcaseController {
 
         case "btn-nav-pop-root":
             await loadAndMeasureVML(
-                ShowcaseFixtures.navigationRootVML,
+                ShowcaseFixtures.activeNavigationRootVML,
                 into: tabID,
                 session: session,
                 url: ShowcaseRoute.navigation.url,
@@ -678,15 +741,9 @@ public final class ShowcaseController {
 
         // MARK: Screen 8 — Graphics & Effects Sliders
         case ("gfx-trim-slider", .numeric(let value, _, _, _)):
-            let clamped = min(max(value, 0), 100)
-            let fraction = String(format: "%.2f", clamped / 100.0)
-            let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 10).rotationEffect(.degrees(-90)).frame(width: 110, height: 110)"
-            if let op = ShowcaseFixtures.attributeUpdateOp(elementID: "gfx-trim-ring", name: "style", value: ringStyle, in: root) {
-                ops.append(op)
-            }
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-trim-label", text: "\(Int(clamped.rounded()))%", in: root) {
-                ops.append(op)
-            }
+            gfxTrimPercent = min(max(value, 0), 100)
+            await emitTrimUpdate(tabID: tabID, session: session, root: root)
+            return
 
         case ("gfx-rotation-slider", .numeric(let value, _, _, _)):
             gfxRotationDegrees = min(max(value, -180), 180)
@@ -717,16 +774,9 @@ public final class ShowcaseController {
 
         // MARK: Screen 9 — Images Variable Value Slider
         case ("media-var-slider", .numeric(let value, _, _, _)):
-            let clamped = min(max(value, 0), 100)
-            let fraction = String(format: "%.2f", clamped / 100.0)
-            if let op = ShowcaseFixtures.textUpdateOp(elementID: "media-var-label", text: "\(Int(clamped.rounded()))%", in: root) {
-                ops.append(op)
-            }
-            for symID in ["media-sym-wifi", "media-sym-speaker", "media-sym-chart", "media-sym-cellular"] {
-                if let op = ShowcaseFixtures.attributeUpdateOp(elementID: symID, name: "variableValue", value: fraction, in: root) {
-                    ops.append(op)
-                }
-            }
+            mediaVarPercent = min(max(value, 0), 100)
+            await emitMediaVariableUpdate(tabID: tabID, session: session, root: root)
+            return
 
         default:
             return
@@ -853,7 +903,7 @@ public final class ShowcaseController {
         session: FyreTabSession
     ) async {
         collectionsFilter = filter
-        let vml = ShowcaseFixtures.collectionsVML(filter: filter, selectedRow: collectionsSelectedRow)
+        let vml = ShowcaseFixtures.activeCollectionsVML(filter: filter, selectedRow: collectionsSelectedRow)
         liveVMLOverrides[.collections] = vml
         await loadAndMeasureVML(
             vml,
@@ -864,11 +914,82 @@ public final class ShowcaseController {
         )
     }
 
+    private func emitTrimUpdate(
+        tabID: FyreTabID,
+        session: FyreTabSession,
+        root: FyreSubtreeNode
+    ) async {
+        let fraction = String(format: "%.2f", gfxTrimPercent / 100.0)
+        #if os(watchOS)
+        let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 8).rotationEffect(.degrees(-90)).frame(width: 78, height: 78)"
+        #elseif os(tvOS)
+        let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 16).rotationEffect(.degrees(-90)).frame(width: 160, height: 160)"
+        #else
+        let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 10).rotationEffect(.degrees(-90)).frame(width: 110, height: 110)"
+        #endif
+        var ops: [RenderOp] = []
+        if let op = ShowcaseFixtures.attributeUpdateOp(elementID: "gfx-trim-ring", name: "style", value: ringStyle, in: root) {
+            ops.append(op)
+        }
+        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-trim-label", text: "\(Int(gfxTrimPercent.rounded()))%", in: root) {
+            ops.append(op)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func emitGraphicsEffectsUpdate(
+        tabID: FyreTabID,
+        session: FyreTabSession,
+        root: FyreSubtreeNode
+    ) async {
+        var ops: [RenderOp] = []
+        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-rotation-val", text: "\(Int(gfxRotationDegrees.rounded()))°", in: root) {
+            ops.append(op)
+        }
+        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-opacity-val", text: "\(Int(gfxOpacityPercent.rounded()))%", in: root) {
+            ops.append(op)
+        }
+        if let op = ShowcaseFixtures.textUpdateOp(elementID: "gfx-blur-val", text: String(format: "%.1f pt", gfxBlurRadius), in: root) {
+            ops.append(op)
+        }
+        if let op = buildGraphicsEffectCardStyleOp(in: root) {
+            ops.append(op)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func emitMediaVariableUpdate(
+        tabID: FyreTabID,
+        session: FyreTabSession,
+        root: FyreSubtreeNode
+    ) async {
+        let fraction = String(format: "%.2f", mediaVarPercent / 100.0)
+        var ops: [RenderOp] = []
+        if let op = ShowcaseFixtures.textUpdateOp(elementID: "media-var-label", text: "\(Int(mediaVarPercent.rounded()))%", in: root) {
+            ops.append(op)
+        }
+        for symID in ["media-sym-wifi", "media-sym-speaker", "media-sym-chart", "media-sym-cellular"] {
+            if let op = ShowcaseFixtures.attributeUpdateOp(elementID: symID, name: "variableValue", value: fraction, in: root) {
+                ops.append(op)
+            }
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
     private func buildGraphicsEffectCardStyleOp(in root: FyreSubtreeNode) -> RenderOp? {
         let opacity = String(format: "%.2f", gfxOpacityPercent / 100.0)
         let degrees = String(format: "%.0f", gfxRotationDegrees)
         let blur = String(format: "%.1f", gfxBlurRadius)
+        #if os(watchOS)
+        let style = "padding(12).frame(maxWidth: .infinity).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 14)).foregroundStyle(.white).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
+        #elseif os(tvOS)
+        let style = "padding(28).frame(maxWidth: 380).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 24)).foregroundStyle(.white).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
+        #else
         let style = "padding(18).frame(maxWidth: 240).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 18)).foregroundStyle(.white).shadow(radius: 8, y: 4).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
+        #endif
         return ShowcaseFixtures.attributeUpdateOp(
             elementID: "gfx-fx-card",
             name: "style",
@@ -883,7 +1004,7 @@ public final class ShowcaseController {
         session: FyreTabSession
     ) async {
         session.clearDiagnostics()
-        let vml = ShowcaseFixtures.resiliencyLabVML(scenario: scenario)
+        let vml = ShowcaseFixtures.activeResiliencyLabVML(scenario: scenario)
         liveVMLOverrides[.resiliencyLab] = (scenario == "clean") ? nil : vml
         await loadAndMeasureVML(
             vml,
@@ -956,7 +1077,7 @@ public final class ShowcaseController {
         benchmarkSamplesMs.removeAll()
         benchmarkBurstCount = 0
         await loadAndMeasureVML(
-            ShowcaseFixtures.benchmarkVML,
+            ShowcaseFixtures.activeBenchmarkVML,
             into: tabID,
             session: session,
             url: ShowcaseRoute.benchmark.url,
