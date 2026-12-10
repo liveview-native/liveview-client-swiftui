@@ -32,9 +32,12 @@ struct FyrePreviewApp: App {
     var body: some Scene {
         WindowGroup("Fyre SwiftUI Preview") {
             PreviewRootView(controller: controller)
+                #if os(macOS)
+                .frame(minWidth: 840, minHeight: 560)
+                #endif
         }
         #if os(macOS)
-        .defaultSize(width: 1080, height: 760)
+        .defaultSize(width: 1120, height: 760)
         #endif
     }
 }
@@ -286,7 +289,7 @@ final class PreviewController {
                     kind: .alert(message: "Hello from LocalVMLMockHost alert()!")
                 )
             )
-            await updateDialogStatus("Last dialog: alert() (#\(requestID))", tabID: tabID, session: session, root: root)
+            await updateDialogStatus("alert() #\(requestID)", tabID: tabID, session: session, root: root)
 
         case "btn-dialog-confirm":
             let requestID = allocateDialogID()
@@ -297,7 +300,7 @@ final class PreviewController {
                     kind: .confirm(message: "Confirm native dialog action from VML?")
                 )
             )
-            await updateDialogStatus("Last dialog: confirm() (#\(requestID))", tabID: tabID, session: session, root: root)
+            await updateDialogStatus("confirm() #\(requestID)", tabID: tabID, session: session, root: root)
 
         case "btn-dialog-prompt":
             let requestID = allocateDialogID()
@@ -311,7 +314,7 @@ final class PreviewController {
                     )
                 )
             )
-            await updateDialogStatus("Last dialog: prompt() (#\(requestID))", tabID: tabID, session: session, root: root)
+            await updateDialogStatus("prompt() #\(requestID)", tabID: tabID, session: session, root: root)
 
         // Benchmark screen
         case "btn-benchmark-burst":
@@ -605,17 +608,29 @@ final class PreviewController {
     }
 }
 
-// MARK: - Root Shell View (macOS Sidebar + iOS Tab Picker)
+// MARK: - Root Shell View (macOS Sidebar + Native VML Inspector + iOS Tab Picker)
 
 private struct PreviewRootView: View {
     @Bindable var controller: PreviewController
+    @State private var showVMLInspector: Bool = false
 
     var body: some View {
         #if os(macOS)
         NavigationSplitView {
             sidebarContent
         } detail: {
-            PreviewRouteDetailView(route: controller.selectedRoute, controller: controller)
+            PreviewRouteDetailView(
+                route: controller.selectedRoute,
+                controller: controller,
+                showVMLInspector: $showVMLInspector
+            )
+            .inspector(isPresented: $showVMLInspector) {
+                VMLSourceInspectorView(
+                    route: controller.selectedRoute,
+                    session: controller.sessionsByRoute[controller.selectedRoute]
+                )
+                .inspectorColumnWidth(min: 320, ideal: 400, max: 560)
+            }
         }
         .task {
             await controller.ensureStartedAndOpen(controller.selectedRoute)
@@ -628,19 +643,25 @@ private struct PreviewRootView: View {
         #else
         TabView(selection: $controller.selectedRoute) {
             Tab(PreviewRoute.counter.title, systemImage: PreviewRoute.counter.systemImage, value: PreviewRoute.counter) {
-                PreviewRouteDetailView(route: .counter, controller: controller)
+                PreviewRouteDetailView(route: .counter, controller: controller, showVMLInspector: $showVMLInspector)
             }
             Tab(PreviewRoute.forms.title, systemImage: PreviewRoute.forms.systemImage, value: PreviewRoute.forms) {
-                PreviewRouteDetailView(route: .forms, controller: controller)
+                PreviewRouteDetailView(route: .forms, controller: controller, showVMLInspector: $showVMLInspector)
             }
             Tab(PreviewRoute.navigation.title, systemImage: PreviewRoute.navigation.systemImage, value: PreviewRoute.navigation) {
-                PreviewRouteDetailView(route: .navigation, controller: controller)
+                PreviewRouteDetailView(route: .navigation, controller: controller, showVMLInspector: $showVMLInspector)
             }
             Tab(PreviewRoute.benchmark.title, systemImage: PreviewRoute.benchmark.systemImage, value: PreviewRoute.benchmark) {
-                PreviewRouteDetailView(route: .benchmark, controller: controller)
+                PreviewRouteDetailView(route: .benchmark, controller: controller, showVMLInspector: $showVMLInspector)
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .sheet(isPresented: $showVMLInspector) {
+            VMLSourceInspectorView(
+                route: controller.selectedRoute,
+                session: controller.sessionsByRoute[controller.selectedRoute]
+            )
+        }
         .task {
             await controller.ensureStartedAndOpen(controller.selectedRoute)
         }
@@ -664,34 +685,60 @@ private struct PreviewRootView: View {
         )
     }
 
-    private var sidebarContent: some View {
-        List(PreviewRoute.allCases, selection: sidebarSelection) { route in
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(route.title)
-                        .font(.headline)
-                    Text(route.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .padding(.vertical, 2)
-            } icon: {
-                Image(systemName: route.systemImage)
-            }
-            .tag(route)
+    private func iconTint(for route: PreviewRoute) -> Color {
+        switch route {
+        case .counter: return .blue
+        case .forms: return .indigo
+        case .navigation: return .teal
+        case .benchmark: return .orange
         }
-        .navigationTitle("Fyre Preview")
-        .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 320)
+    }
+
+    private var sidebarContent: some View {
+        List(selection: sidebarSelection) {
+            Section("VML Demos") {
+                ForEach(PreviewRoute.allCases) { route in
+                    Label {
+                        Text(route.title)
+                    } icon: {
+                        Image(systemName: route.systemImage)
+                            .foregroundStyle(iconTint(for: route))
+                    }
+                    .tag(route)
+                }
+            }
+
+            Section("Runtime") {
+                LabeledContent("Host") {
+                    Text("LocalVMLMock")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("Views") {
+                    Text("\(controller.engine.registry.registeredViewCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("Modifiers") {
+                    Text("\(controller.engine.registry.registeredViewModifierNamesCount)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationTitle("Fyre")
+        .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)
     }
     #endif
 }
 
-// MARK: - Detail Container & Live Status Bar
+// MARK: - Detail Container, VML Inspector & Xcode-Style Status Bar
 
 private struct PreviewRouteDetailView: View {
     let route: PreviewRoute
     let controller: PreviewController
+    @Binding var showVMLInspector: Bool
 
     var body: some View {
         let session = controller.sessionsByRoute[route]
@@ -699,6 +746,9 @@ private struct PreviewRouteDetailView: View {
         VStack(spacing: 0) {
             contentArea(session: session)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                #if os(macOS)
+                .background(Color(nsColor: .windowBackgroundColor))
+                #endif
 
             Divider()
 
@@ -708,6 +758,10 @@ private struct PreviewRouteDetailView: View {
                 controller: controller
             )
         }
+        .navigationTitle(route.title)
+        #if os(macOS)
+        .navigationSubtitle(session?.navigation.path.last?.url.path ?? route.rawValue)
+        #endif
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 if let session, session.navigation.path.count > 0 {
@@ -730,7 +784,7 @@ private struct PreviewRouteDetailView: View {
                             )
                         }
                     } label: {
-                        Label("Run 200-Op Burst", systemImage: "bolt.fill")
+                        Label("Run Burst", systemImage: "bolt.fill")
                     }
                     .disabled(controller.isRunningBenchmark)
                 }
@@ -743,6 +797,15 @@ private struct PreviewRouteDetailView: View {
                     Label("Reload", systemImage: "arrow.clockwise")
                 }
                 .disabled(session == nil)
+            }
+
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    showVMLInspector.toggle()
+                } label: {
+                    Label("VML Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                .help("Toggle live VML source inspector")
             }
         }
     }
@@ -759,13 +822,77 @@ private struct PreviewRouteDetailView: View {
                 description: Text(error)
             )
         } else {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 ProgressView()
-                Text("Loading \(route.rawValue)...")
+                Text("Loading \(route.rawValue)…")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct VMLSourceInspectorView: View {
+    let route: PreviewRoute
+    let session: FyreTabSession?
+    @State private var copied: Bool = false
+
+    private var activeURL: URL? {
+        session?.navigation.activeSheet?.url
+            ?? session?.navigation.path.last?.url
+            ?? session?.navigation.rootEntry?.url
+    }
+
+    private var sourceText: String {
+        VMLFixtures.vmlSource(for: activeURL, fallback: route)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("VML Source")
+                        .font(.headline)
+                    Text(activeURL?.path ?? route.rawValue)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    copySource(sourceText)
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView([.vertical, .horizontal]) {
+                Text(sourceText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+            }
+        }
+    }
+
+    private func copySource(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #elseif canImport(UIKit)
+        UIPasteboard.general.string = text
+        #endif
     }
 }
 
@@ -782,64 +909,44 @@ private struct LiveStatusBar: View {
         let navPathCount = session?.navigation.path.count ?? 0
         let hasActiveSheet = session?.navigation.activeSheet != nil
 
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                statusMetric(
-                    label: "Route",
-                    value: route.rawValue,
-                    systemImage: "link"
-                )
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(session != nil ? Color.green : Color.orange)
+                    .frame(width: 7, height: 7)
+                Text("fyre://preview\(session?.navigation.path.last?.url.path ?? route.rawValue)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
 
-                Divider()
-                    .frame(height: 14)
+            Spacer(minLength: 16)
 
-                statusMetric(
-                    label: "Nodes",
-                    value: "\(nodeCount)",
-                    systemImage: "square.grid.2x2"
-                )
+            HStack(spacing: 12) {
+                statusReadout(label: "nodes", value: "\(nodeCount)")
+                statusDivider
+                statusReadout(label: "boxes", value: "\(trackedGeometryCount)")
 
-                statusMetric(
-                    label: "Geometry",
-                    value: "\(trackedGeometryCount)",
-                    systemImage: "viewfinder"
-                )
-
-                statusMetric(
-                    label: "Nav Path",
-                    value: hasActiveSheet ? "\(navPathCount) + sheet" : "\(navPathCount)",
-                    systemImage: "point.topleft.down.curvedto.point.bottomright.up"
-                )
-
-                Divider()
-                    .frame(height: 14)
-
-                statusMetric(
-                    label: "Commit",
-                    value: formatMilliseconds(controller.latestCommitLatencyMs),
-                    systemImage: "timer"
-                )
-
-                if route == .benchmark || !controller.benchmarkSamplesMs.isEmpty {
-                    Divider()
-                        .frame(height: 14)
-
-                    statusMetric(
-                        label: "p50",
-                        value: formatMilliseconds(controller.benchmarkP50Ms),
-                        systemImage: "chart.bar"
-                    )
-
-                    statusMetric(
-                        label: "p95",
-                        value: formatMilliseconds(controller.benchmarkP95Ms),
-                        systemImage: "chart.bar.fill"
+                if navPathCount > 0 || hasActiveSheet {
+                    statusDivider
+                    statusReadout(
+                        label: "stack",
+                        value: hasActiveSheet ? "\(navPathCount)+sheet" : "\(navPathCount)"
                     )
                 }
+
+                statusDivider
+                statusReadout(label: "commit", value: formatMilliseconds(controller.latestCommitLatencyMs))
+
+                if route == .benchmark || !controller.benchmarkSamplesMs.isEmpty {
+                    statusDivider
+                    statusReadout(label: "p50", value: formatMilliseconds(controller.benchmarkP50Ms))
+                    statusReadout(label: "p95", value: formatMilliseconds(controller.benchmarkP95Ms))
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
         .background(.bar)
         .onChange(of: lastSequence) { _, _ in
             refreshGeometryCount()
@@ -856,26 +963,28 @@ private struct LiveStatusBar: View {
         }
     }
 
+    private var statusDivider: some View {
+        Divider()
+            .frame(height: 11)
+    }
+
     private func refreshGeometryCount() {
         trackedGeometryCount = session?.geometry.trackedNodeCount ?? 0
     }
 
     private func formatMilliseconds(_ ms: Double?) -> String {
-        guard let ms else { return "-- ms" }
+        guard let ms else { return "--" }
         return String(format: "%.2f ms", ms)
     }
 
-    private func statusMetric(label: String, value: String, systemImage: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemImage)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    private func statusReadout(label: String, value: String) -> some View {
+        HStack(spacing: 4) {
             Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
             Text(value)
                 .font(.caption.monospacedDigit())
-                .fontWeight(.medium)
+                .foregroundStyle(.secondary)
         }
     }
 }

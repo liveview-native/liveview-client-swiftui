@@ -88,44 +88,81 @@ enum VMLFixtures {
         host.registerRoute(PreviewRoute.benchmark.rawValue, vml: benchmarkVML)
     }
 
+    /// Returns the raw VML source for a given preview URL or fallback route (for the VML inspector).
+    static func vmlSource(for url: URL?, fallback route: PreviewRoute) -> String {
+        switch url?.path ?? route.rawValue {
+        case PreviewRoute.counter.rawValue:
+            return counterVML
+        case PreviewRoute.forms.rawValue:
+            return formsVML
+        case PreviewRoute.navigation.rawValue:
+            return navigationRootVML
+        case detail1Path:
+            return detail1VML
+        case detail2Path:
+            return detail2VML
+        case navigationSheetPath:
+            return navigationSheetVML
+        case PreviewRoute.benchmark.rawValue:
+            return benchmarkVML
+        default:
+            return counterVML
+        }
+    }
+
     // MARK: - /counter
 
     static let counterVML: String = """
     <ScrollView>
-        <VStack spacing="20" style="padding(24)">
-            <VStack spacing="6">
-                <Text style="font(.title2).bold()">Counter</Text>
-                <Text style="font(.subheadline).foregroundStyle(.secondary)">Live RenderOp.setText mutations driven by LocalVMLMockHost</Text>
+        <VStack spacing="24" style="padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)">
+            <VStack alignment="leading" spacing="6" style="frame(maxWidth: .infinity, alignment: .leading)">
+                <Text style="font(.title).bold()">Counter</Text>
+                <Text style="font(.subheadline).foregroundStyle(.secondary)">Each tap sends a trusted activate event to LocalVMLMockHost and applies an atomic RenderOp.setText diff back to the live node.</Text>
             </VStack>
 
-            <GroupBox title="Atomic Counter State">
-                <VStack spacing="16" style="padding(16)">
-                    <Text id="counter-value" style="font(.largeTitle).bold().monospacedDigit()">0</Text>
-                    <Text id="counter-status" style="font(.caption).foregroundStyle(.secondary)">Ready - 0 interactions</Text>
-
-                    <HStack spacing="12">
-                        <Button id="btn-counter-decrement" style="buttonStyle(.bordered)">
-                            <Label systemImage="minus">
-                                <Text>Decrement</Text>
-                            </Label>
-                        </Button>
-                        <Button id="btn-counter-increment" style="buttonStyle(.borderedProminent)">
-                            <Label systemImage="plus">
-                                <Text>Increment</Text>
-                            </Label>
-                        </Button>
-                    </HStack>
-
-                    <HStack spacing="12">
-                        <Button id="btn-counter-add-ten" style="buttonStyle(.bordered)">
-                            <Text>+10 Step</Text>
-                        </Button>
-                        <Button id="btn-counter-reset" role="destructive" style="buttonStyle(.borderless)">
-                            <Text>Reset</Text>
-                        </Button>
-                    </HStack>
+            <VStack spacing="22" style="padding(32).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                <VStack spacing="6">
+                    <Text id="counter-value" style="font(Font.system(size: 64, weight: .semibold, design: .rounded)).monospacedDigit()">0</Text>
+                    <Text id="counter-status" style="font(.callout).foregroundStyle(.secondary)">Ready - 0 interactions</Text>
                 </VStack>
-            </GroupBox>
+
+                <HStack spacing="12">
+                    <Button id="btn-counter-decrement" style="buttonStyle(.bordered).controlSize(.large)">
+                        <Label systemImage="minus">
+                            <Text>Decrement</Text>
+                        </Label>
+                    </Button>
+                    <Button id="btn-counter-increment" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                        <Label systemImage="plus">
+                            <Text>Increment</Text>
+                        </Label>
+                    </Button>
+                </HStack>
+
+                <Divider />
+
+                <HStack spacing="16">
+                    <Button id="btn-counter-add-ten" style="buttonStyle(.bordered)">
+                        <Label systemImage="forward.fill">
+                            <Text>Add 10</Text>
+                        </Label>
+                    </Button>
+                    <Spacer />
+                    <Button id="btn-counter-reset" role="destructive" style="buttonStyle(.borderless)">
+                        <Label systemImage="arrow.counterclockwise">
+                            <Text>Reset</Text>
+                        </Label>
+                    </Button>
+                </HStack>
+            </VStack>
+
+            <HStack spacing="12" style="padding(16).frame(maxWidth: .infinity, alignment: .leading).background(.quinary, in: .rect(cornerRadius: 12, style: .continuous))">
+                <Image systemName="bolt.horizontal.circle.fill" style="font(.title3).foregroundStyle(.blue)" />
+                <VStack alignment="leading" spacing="2">
+                    <Text style="font(.subheadline).bold()">Single-node diffing</Text>
+                    <Text style="font(.caption).foregroundStyle(.secondary)">Only the two changed text nodes update per tap; the surrounding view hierarchy stays untouched.</Text>
+                </VStack>
+            </HStack>
         </VStack>
     </ScrollView>
     """
@@ -138,7 +175,7 @@ enum VMLFixtures {
     static let formsInitialColorHex = "#3B82F6"
 
     static let formsVML: String = """
-    <Form>
+    <Form style="formStyle(.grouped)">
         <Section>
             <Text template="header">Text Inputs</Text>
             <TextField id="form-textfield" value="\(formsInitialText)" prompt="Enter display name">
@@ -147,14 +184,14 @@ enum VMLFixtures {
             <SecureField id="form-securefield" value="" prompt="Enter passphrase">
                 <Text>Passphrase</Text>
             </SecureField>
-            <VStack alignment="leading" spacing="6">
-                <Text style="font(.caption).foregroundStyle(.secondary)">Notes (TextEditor)</Text>
-                <TextEditor id="form-texteditor" value="\(formsInitialEditorText)" style="frame(minHeight: 88)" />
+            <VStack alignment="leading" spacing="6" style="padding(.vertical, 4)">
+                <Text style="font(.subheadline).foregroundStyle(.secondary)">Notes</Text>
+                <TextEditor id="form-texteditor" value="\(formsInitialEditorText)" style="frame(minHeight: 84).padding(6).scrollContentBackground(.hidden).background(.quinary, in: .rect(cornerRadius: 8, style: .continuous))" />
             </VStack>
         </Section>
 
         <Section>
-            <Text template="header">Value &amp; Selection Controls</Text>
+            <Text template="header">Preferences &amp; Controls</Text>
             <Toggle id="form-toggle" isOn="true">
                 <Text>Live Sync Enabled</Text>
             </Toggle>
@@ -183,46 +220,54 @@ enum VMLFixtures {
         </Section>
 
         <Section>
-            <Text template="header">Live Synced Host Values</Text>
+            <Text template="header">Host State Mirror</Text>
             <LabeledContent>
-                <Text template="label">TextField</Text>
-                <Text id="sync-textfield" template="content" style="font(.caption).monospaced()">\(formsInitialText)</Text>
+                <Text template="label">Display Name</Text>
+                <Text id="sync-textfield" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">\(formsInitialText)</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">SecureField</Text>
-                <Text id="sync-securefield" template="content" style="font(.caption).monospaced()">0 chars</Text>
+                <Text template="label">Passphrase</Text>
+                <Text id="sync-securefield" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">0 chars</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">TextEditor</Text>
-                <Text id="sync-texteditor" template="content" style="font(.caption).monospaced()">\(formsInitialEditorText.count) chars</Text>
+                <Text template="label">Notes</Text>
+                <Text id="sync-texteditor" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">\(formsInitialEditorText.count) chars</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">Toggle</Text>
-                <Text id="sync-toggle" template="content" style="font(.caption).monospaced()">true</Text>
+                <Text template="label">Live Sync</Text>
+                <Text id="sync-toggle" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">true</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">Slider</Text>
-                <Text id="sync-slider" template="content" style="font(.caption).monospaced()">42</Text>
+                <Text template="label">Opacity</Text>
+                <Text id="sync-slider" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">42</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">Stepper</Text>
-                <Text id="sync-stepper" template="content" style="font(.caption).monospaced()">3</Text>
+                <Text template="label">Batch Size</Text>
+                <Text id="sync-stepper" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">3</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">Picker</Text>
-                <Text id="sync-picker" template="content" style="font(.caption).monospaced()">swiftui</Text>
+                <Text template="label">Render Target</Text>
+                <Text id="sync-picker" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">swiftui</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">DatePicker</Text>
-                <Text id="sync-datepicker" template="content" style="font(.caption).monospaced()">\(formsInitialDateISO)</Text>
+                <Text template="label">Target Release</Text>
+                <Text id="sync-datepicker" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">\(formsInitialDateISO)</Text>
             </LabeledContent>
             <LabeledContent>
-                <Text template="label">ColorPicker</Text>
-                <Text id="sync-colorpicker" template="content" style="font(.caption).monospaced()">\(formsInitialColorHex)</Text>
+                <Text template="label">Accent Color</Text>
+                <Text id="sync-colorpicker" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">\(formsInitialColorHex)</Text>
             </LabeledContent>
-            <Button id="btn-forms-reset" role="destructive" style="buttonStyle(.bordered)">
-                <Text>Reset All Controls</Text>
-            </Button>
+        </Section>
+
+        <Section>
+            <HStack>
+                <Spacer />
+                <Button id="btn-forms-reset" role="destructive" style="buttonStyle(.bordered)">
+                    <Label systemImage="arrow.counterclockwise">
+                        <Text>Reset All Controls</Text>
+                    </Label>
+                </Button>
+            </HStack>
         </Section>
     </Form>
     """
@@ -231,75 +276,100 @@ enum VMLFixtures {
 
     static let navigationRootVML: String = """
     <NavigationStack id="preview-nav" navigationTitle="Navigation &amp; Sheets">
-        <List style='navigationTitle("Navigation &amp; Sheets")'>
+        <Form style="formStyle(.grouped)">
             <Section>
                 <Text template="header">Push Stack &amp; Swipe-Back Snapshots</Text>
-                <Button id="btn-nav-detail-1" style="buttonStyle(.borderedProminent)">
-                    <Label systemImage="arrow.right.circle">
-                        <Text>Push Detail #1 (/detail/1)</Text>
-                    </Label>
+                <Button id="btn-nav-detail-1" style="buttonStyle(.plain)">
+                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)">
+                        <Image systemName="1.circle.fill" style="font(.title2).foregroundStyle(.blue)" />
+                        <VStack alignment="leading" spacing="2">
+                            <Text style="font(.body)">Detail Screen #1</Text>
+                            <Text style="font(.caption).foregroundStyle(.secondary)">Push /detail/1 onto NavigationCoordinator with frozen root snapshot</Text>
+                        </VStack>
+                        <Spacer />
+                        <Image systemName="chevron.right" style="font(.caption).bold().foregroundStyle(.tertiary)" />
+                    </HStack>
                 </Button>
-                <Button id="btn-nav-detail-2" style="buttonStyle(.bordered)">
-                    <Label systemImage="arrow.right.circle.fill">
-                        <Text>Push Detail #2 (/detail/2)</Text>
-                    </Label>
+                <Button id="btn-nav-detail-2" style="buttonStyle(.plain)">
+                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)">
+                        <Image systemName="2.circle.fill" style="font(.title2).foregroundStyle(.indigo)" />
+                        <VStack alignment="leading" spacing="2">
+                            <Text style="font(.body)">Detail Screen #2</Text>
+                            <Text style="font(.caption).foregroundStyle(.secondary)">Jump directly to /detail/2 and test popToRoot</Text>
+                        </VStack>
+                        <Spacer />
+                        <Image systemName="chevron.right" style="font(.caption).bold().foregroundStyle(.tertiary)" />
+                    </HStack>
                 </Button>
             </Section>
 
             <Section>
                 <Text template="header">Modal Presentation</Text>
-                <Button id="btn-nav-sheet" style="buttonStyle(.borderedProminent)">
-                    <Label systemImage="rectangle.bottomhalf.inset.filled">
-                        <Text>Present Modal Sheet (.sheet)</Text>
-                    </Label>
+                <Button id="btn-nav-sheet" style="buttonStyle(.plain)">
+                    <HStack spacing="12" style="padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)">
+                        <Image systemName="rectangle.bottomhalf.inset.filled" style="font(.title2).foregroundStyle(.teal)" />
+                        <VStack alignment="leading" spacing="2">
+                            <Text style="font(.body)">Present Native Sheet</Text>
+                            <Text style="font(.caption).foregroundStyle(.secondary)">Loads /navigation/sheet with presentationHint: .sheet</Text>
+                        </VStack>
+                        <Spacer />
+                        <Image systemName="chevron.right" style="font(.caption).bold().foregroundStyle(.tertiary)" />
+                    </HStack>
                 </Button>
             </Section>
 
             <Section>
-                <Text template="header">Native JS Dialogs</Text>
-                <Button id="btn-dialog-alert" style="buttonStyle(.bordered)">
-                    <Label systemImage="exclamationmark.bubble">
-                        <Text>Trigger alert()</Text>
-                    </Label>
-                </Button>
-                <Button id="btn-dialog-confirm" style="buttonStyle(.bordered)">
-                    <Label systemImage="questionmark.circle">
-                        <Text>Trigger confirm()</Text>
-                    </Label>
-                </Button>
-                <Button id="btn-dialog-prompt" style="buttonStyle(.bordered)">
-                    <Label systemImage="text.cursor">
-                        <Text>Trigger prompt()</Text>
-                    </Label>
-                </Button>
-                <Text id="nav-dialog-status" style="font(.caption).foregroundStyle(.secondary)">Last dialog: none</Text>
+                <Text template="header">Native Dialog Bridge</Text>
+                <HStack spacing="10" style="padding(.vertical, 4)">
+                    <Button id="btn-dialog-alert" style="buttonStyle(.bordered)">
+                        <Label systemImage="exclamationmark.bubble">
+                            <Text>alert()</Text>
+                        </Label>
+                    </Button>
+                    <Button id="btn-dialog-confirm" style="buttonStyle(.bordered)">
+                        <Label systemImage="questionmark.circle">
+                            <Text>confirm()</Text>
+                        </Label>
+                    </Button>
+                    <Button id="btn-dialog-prompt" style="buttonStyle(.bordered)">
+                        <Label systemImage="text.cursor">
+                            <Text>prompt()</Text>
+                        </Label>
+                    </Button>
+                </HStack>
+                <LabeledContent>
+                    <Text template="label">Last Response</Text>
+                    <Text id="nav-dialog-status" template="content" style="font(.callout).monospaced().foregroundStyle(.secondary)">none</Text>
+                </LabeledContent>
             </Section>
-        </List>
+        </Form>
     </NavigationStack>
     """
 
     static let detail1VML: String = """
     <NavigationStack id="preview-nav" navigationTitle="Detail #1">
         <ScrollView style='navigationTitle("Detail #1")'>
-            <VStack spacing="16" style="padding(24)">
-                <Image systemName="1.circle.fill" style="font(.largeTitle).foregroundStyle(.blue)" />
-                <Text style="font(.title).bold()">Detail Screen #1</Text>
-                <Text style="font(.body).foregroundStyle(.secondary)">Route /detail/1 pushed onto NavigationCoordinator. Swipe back or tap Back to transition smoothly over the frozen snapshot.</Text>
+            <VStack spacing="20" style="padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)">
+                <VStack spacing="12" style="padding(28).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                    <Image systemName="1.circle.fill" style="font(Font.system(size: 40)).foregroundStyle(.blue)" />
+                    <Text style="font(.title2).bold()">Detail Screen #1</Text>
+                    <Text style="font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)">Route /detail/1 pushed onto NavigationCoordinator. Use Back or swipe-back to animate smoothly over the frozen snapshot.</Text>
 
-                <HStack spacing="12">
-                    <Button id="btn-nav-detail-2" style="buttonStyle(.borderedProminent)">
-                        <Label systemImage="arrow.right.circle">
-                            <Text>Push Detail #2</Text>
-                        </Label>
-                    </Button>
-                    <Button id="btn-nav-sheet" style="buttonStyle(.bordered)">
-                        <Text>Open Sheet</Text>
-                    </Button>
-                </HStack>
+                    <HStack spacing="12" style="padding(.top, 8)">
+                        <Button id="btn-nav-detail-2" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                            <Label systemImage="arrow.right.circle">
+                                <Text>Push Detail #2</Text>
+                            </Label>
+                        </Button>
+                        <Button id="btn-nav-sheet" style="buttonStyle(.bordered).controlSize(.large)">
+                            <Text>Open Sheet</Text>
+                        </Button>
+                    </HStack>
 
-                <Button id="btn-nav-back" style="buttonStyle(.borderless)">
-                    <Text>Go Back to Root</Text>
-                </Button>
+                    <Button id="btn-nav-back" style="buttonStyle(.borderless).padding(.top, 4)">
+                        <Text>Back to Root</Text>
+                    </Button>
+                </VStack>
             </VStack>
         </ScrollView>
     </NavigationStack>
@@ -308,19 +378,21 @@ enum VMLFixtures {
     static let detail2VML: String = """
     <NavigationStack id="preview-nav" navigationTitle="Detail #2">
         <ScrollView style='navigationTitle("Detail #2")'>
-            <VStack spacing="16" style="padding(24)">
-                <Image systemName="2.circle.fill" style="font(.largeTitle).foregroundStyle(.purple)" />
-                <Text style="font(.title).bold()">Detail Screen #2</Text>
-                <Text style="font(.body).foregroundStyle(.secondary)">Route /detail/2 at stack depth 2. Pop one level via Back/swipe-back or return directly to root with presentationHint: .popToRoot.</Text>
+            <VStack spacing="20" style="padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)">
+                <VStack spacing="12" style="padding(28).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                    <Image systemName="2.circle.fill" style="font(Font.system(size: 40)).foregroundStyle(.indigo)" />
+                    <Text style="font(.title2).bold()">Detail Screen #2</Text>
+                    <Text style="font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)">Route /detail/2 at stack depth 2. Pop one level with Back, or clear the entire stack using presentationHint: .popToRoot.</Text>
 
-                <HStack spacing="12">
-                    <Button id="btn-nav-back" style="buttonStyle(.bordered)">
-                        <Text>Back to Detail #1</Text>
-                    </Button>
-                    <Button id="btn-nav-pop-root" style="buttonStyle(.borderedProminent)">
-                        <Text>Pop to Root</Text>
-                    </Button>
-                </HStack>
+                    <HStack spacing="12" style="padding(.top, 8)">
+                        <Button id="btn-nav-back" style="buttonStyle(.bordered).controlSize(.large)">
+                            <Text>Back to Detail #1</Text>
+                        </Button>
+                        <Button id="btn-nav-pop-root" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                            <Text>Pop to Root</Text>
+                        </Button>
+                    </HStack>
+                </VStack>
             </VStack>
         </ScrollView>
     </NavigationStack>
@@ -328,12 +400,12 @@ enum VMLFixtures {
 
     static let navigationSheetVML: String = """
     <NavigationStack id="preview-nav" navigationTitle="Modal Sheet">
-        <VStack spacing="16" style='padding(24).navigationTitle("Modal Sheet")'>
-            <Image systemName="sparkles" style="font(.largeTitle).foregroundStyle(.blue)" />
+        <VStack spacing="16" style='padding(32).frame(minWidth: 380).navigationTitle("Modal Sheet")'>
+            <Image systemName="rectangle.bottomhalf.inset.filled" style="font(Font.system(size: 36)).foregroundStyle(.teal)" />
             <Text style="font(.title2).bold()">Native Sheet Presentation</Text>
-            <Text style="font(.body).foregroundStyle(.secondary)">Loaded with LocalVMLMockHost.loadVML(..., presentationHint: .sheet). Swipe down or tap Dismiss to invoke goBack().</Text>
-            <Button id="btn-nav-dismiss-sheet" style="buttonStyle(.borderedProminent)">
-                <Text>Dismiss Sheet</Text>
+            <Text style="font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)">Presented via presentationHint: .sheet on LocalVMLMockHost. Dismissing invokes session.goBack() cleanly.</Text>
+            <Button id="btn-nav-dismiss-sheet" style="buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 6)">
+                <Text>Dismiss</Text>
             </Button>
         </VStack>
     </NavigationStack>
@@ -343,62 +415,68 @@ enum VMLFixtures {
 
     static let benchmarkVML: String = {
         var rows = ""
-        rows.reserveCapacity(benchmarkRowCount * 96)
+        rows.reserveCapacity(benchmarkRowCount * 220)
         for index in 0..<benchmarkRowCount {
             let formattedIndex = String(format: "%02d", index)
             rows += """
-                    <Text id="bench-cell-\(index)" style="font(.caption).monospaced()">Row #\(formattedIndex) - idle</Text>
+                        <HStack spacing="12" style="padding(.horizontal, 14).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading)">
+                            <Text style="font(.caption).monospaced().foregroundStyle(.secondary).frame(width: 32, alignment: .leading)">#\(formattedIndex)</Text>
+                            <Text id="bench-cell-\(index)" style="font(.callout).monospaced()">idle</Text>
+                            <Spacer />
+                        </HStack>
             """
-            rows += "\n"
+            if index < benchmarkRowCount - 1 {
+                rows += "\n                        <Divider />\n"
+            } else {
+                rows += "\n"
+            }
         }
 
         return """
-        <VStack spacing="16" style="padding(20)">
-            <VStack spacing="4">
-                <Text style="font(.title2).bold()">Live Burst Benchmark</Text>
-                <Text style="font(.subheadline).foregroundStyle(.secondary)">Emits atomic 200-op RenderCommit bursts timed with os.OSSignposter (dev.fyre.preview / benchmark)</Text>
-            </VStack>
-
-            <GroupBox title="Commit-to-Apply Latency HUD">
-                <HStack spacing="24" style="padding(12)">
-                    <VStack spacing="2">
-                        <Text style="font(.caption).foregroundStyle(.secondary)">Last</Text>
-                        <Text id="bench-hud-last" style="font(.title3).bold().monospacedDigit()">-- ms</Text>
-                    </VStack>
-                    <VStack spacing="2">
-                        <Text style="font(.caption).foregroundStyle(.secondary)">p50</Text>
-                        <Text id="bench-hud-p50" style="font(.title3).bold().monospacedDigit()">-- ms</Text>
-                    </VStack>
-                    <VStack spacing="2">
-                        <Text style="font(.caption).foregroundStyle(.secondary)">p95</Text>
-                        <Text id="bench-hud-p95" style="font(.title3).bold().monospacedDigit()">-- ms</Text>
-                    </VStack>
-                    <VStack spacing="2">
-                        <Text style="font(.caption).foregroundStyle(.secondary)">Bursts</Text>
-                        <Text id="bench-hud-runs" style="font(.title3).bold().monospacedDigit()">0</Text>
-                    </VStack>
+        <VStack alignment="leading" spacing="18" style="padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)">
+            <HStack alignment="center" spacing="12" style="frame(maxWidth: .infinity)">
+                <VStack alignment="leading" spacing="4">
+                    <Text style="font(.title).bold()">Live Burst Benchmark</Text>
+                    <Text style="font(.subheadline).foregroundStyle(.secondary)">200 atomic RenderOps per burst (100 text + 100 attribute diffs) timed with OSSignposter</Text>
+                </VStack>
+                <Spacer />
+                <HStack spacing="10">
+                    <Button id="btn-benchmark-burst" style="buttonStyle(.borderedProminent).controlSize(.large)">
+                        <Label systemImage="bolt.fill">
+                            <Text>Run Burst</Text>
+                        </Label>
+                    </Button>
+                    <Button id="btn-benchmark-series" style="buttonStyle(.bordered).controlSize(.large)">
+                        <Text>Run 10x</Text>
+                    </Button>
+                    <Button id="btn-benchmark-reset" role="destructive" style="buttonStyle(.borderless)">
+                        <Text>Reset</Text>
+                    </Button>
                 </HStack>
-            </GroupBox>
-
-            <HStack spacing="12">
-                <Button id="btn-benchmark-burst" style="buttonStyle(.borderedProminent)">
-                    <Label systemImage="bolt.fill">
-                        <Text>Run 200-Op Burst</Text>
-                    </Label>
-                </Button>
-                <Button id="btn-benchmark-series" style="buttonStyle(.bordered)">
-                    <Text>Run 10x Series</Text>
-                </Button>
-                <Button id="btn-benchmark-reset" role="destructive" style="buttonStyle(.borderless)">
-                    <Text>Reset</Text>
-                </Button>
             </HStack>
 
-            <Divider />
+            <HStack spacing="12" style="frame(maxWidth: .infinity)">
+                <VStack alignment="leading" spacing="4" style="padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 12, style: .continuous))">
+                    <Text style="font(.caption).foregroundStyle(.secondary)">Last Burst</Text>
+                    <Text id="bench-hud-last" style="font(.title2).bold().monospacedDigit()">-- ms</Text>
+                </VStack>
+                <VStack alignment="leading" spacing="4" style="padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 12, style: .continuous))">
+                    <Text style="font(.caption).foregroundStyle(.secondary)">p50 (budget &lt; 4 ms)</Text>
+                    <Text id="bench-hud-p50" style="font(.title2).bold().monospacedDigit()">-- ms</Text>
+                </VStack>
+                <VStack alignment="leading" spacing="4" style="padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 12, style: .continuous))">
+                    <Text style="font(.caption).foregroundStyle(.secondary)">p95 (budget &lt; 8 ms)</Text>
+                    <Text id="bench-hud-p95" style="font(.title2).bold().monospacedDigit()">-- ms</Text>
+                </VStack>
+                <VStack alignment="leading" spacing="4" style="padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 12, style: .continuous))">
+                    <Text style="font(.caption).foregroundStyle(.secondary)">Bursts Run</Text>
+                    <Text id="bench-hud-runs" style="font(.title2).bold().monospacedDigit()">0</Text>
+                </VStack>
+            </HStack>
 
-            <ScrollView>
-                <LazyVStack alignment="leading" spacing="4">
-        \(rows)        </LazyVStack>
+            <ScrollView style="background(.background, in: .rect(cornerRadius: 12, style: .continuous))">
+                <LazyVStack alignment="leading" spacing="0">
+        \(rows)                </LazyVStack>
             </ScrollView>
         </VStack>
         """
@@ -486,10 +564,9 @@ enum VMLFixtures {
             guard let element = indexed["bench-cell-\(row)"] else {
                 continue
             }
-            let formattedRow = String(format: "%02d", row)
             let token = (burstIndex &* 31 &+ row) % 1000
             let formattedToken = String(format: "%03d", token)
-            ops.append(textUpdateOp(for: element, text: "Row #\(formattedRow) - burst #\(burstIndex) - val \(formattedToken)"))
+            ops.append(textUpdateOp(for: element, text: "burst #\(burstIndex)   val \(formattedToken)"))
             ops.append(.setAttribute(nodeID: element.id, name: "data-burst", value: "\(burstIndex)"))
         }
 

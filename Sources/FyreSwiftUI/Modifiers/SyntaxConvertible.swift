@@ -60,9 +60,23 @@ extension Int: SyntaxConvertible {
 
 extension Double: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        // Handle negative numbers: -10.5 is parsed as PrefixOperatorExpr("-", FloatLiteralExpr)
+        // Handle .infinity / Double.infinity / CGFloat.infinity
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.declName.baseName.text == "infinity" {
+            let baseName = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
+            if baseName == nil || baseName == "Double" || baseName == "CGFloat" {
+                self = .infinity
+                return
+            }
+        }
+        // Handle negative numbers: -10.5 or -.infinity
         if let prefixExpr = syntax.as(PrefixOperatorExprSyntax.self),
            prefixExpr.operator.text == "-" {
+            if let memberAccess = prefixExpr.expression.as(MemberAccessExprSyntax.self),
+               memberAccess.declName.baseName.text == "infinity" {
+                self = -.infinity
+                return
+            }
             if let value = prefixExpr.expression.as(FloatLiteralExprSyntax.self)?.representedLiteralValue {
                 self = -value
                 return

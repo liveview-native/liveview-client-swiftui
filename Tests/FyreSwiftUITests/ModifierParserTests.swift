@@ -648,4 +648,48 @@ struct ModifierParserTests {
         #expect(chainedResult.modifiers.count == 60)
         #expect(chainedResult.allAsViewModifiers.modifiers.count == 60)
     }
+
+    @Test("Preview app VML style chains (including .infinity, formStyle, materials, shadows) all resolve cleanly")
+    func previewAppStyleChainsAllResolve() throws {
+        let parser = makeStandardParser()
+
+        // Verify .infinity parses in FrameModifier
+        let infFrame = try #require(
+            parser.parse("frame(maxWidth: .infinity, alignment: .leading)").modifiers.first?.viewModifier?.modifier as? FrameModifier
+        )
+        if case let .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(
+            _, _, maxWidth, _, _, _, alignment
+        ) = infFrame {
+            #expect(maxWidth == .infinity)
+            #expect(alignment == .leading)
+        } else {
+            Issue.record("Expected flexible FrameModifier with .infinity")
+        }
+
+        let previewChains = [
+            "padding(32).frame(maxWidth: 560).frame(maxWidth: .infinity)",
+            "padding(32).frame(maxWidth: .infinity).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)",
+            "font(Font.system(size: 64, weight: .semibold, design: .rounded)).monospacedDigit()",
+            "buttonStyle(.borderedProminent).controlSize(.large)",
+            "buttonStyle(.plain)",
+            "formStyle(.grouped)",
+            "frame(minHeight: 84).padding(6).background(.quinary, in: .rect(cornerRadius: 8, style: .continuous))",
+            "padding(.horizontal, 14).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading)",
+            "font(.body).foregroundStyle(.secondary).multilineTextAlignment(.center)",
+            "font(.caption).monospaced().foregroundStyle(.secondary).frame(width: 32, alignment: .leading)",
+            "padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)",
+            "padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 12, style: .continuous))",
+        ]
+
+        for chain in previewChains {
+            let parsed = parser.parse(chain)
+            #expect(!parsed.modifiers.isEmpty, "Empty parse for: \(chain)")
+            for mod in parsed.modifiers {
+                #expect(
+                    mod.viewModifier != nil || mod.textModifier != nil,
+                    "Modifier '\(mod.name)' failed to resolve in chain: \(chain)"
+                )
+            }
+        }
+    }
 }

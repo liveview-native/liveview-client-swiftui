@@ -13,6 +13,15 @@ extension EnvironmentValues {
 public struct NodeView: View {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "NodeView")
 
+    /// Structural SwiftUI container tags whose layout traits (such as `Section` inside
+    /// `Form`/`List`, `GridRow` inside `Grid`, or transparent `Group`) must not be wrapped
+    /// in layout-measuring geometry modifiers. Concrete child views inside them still report geometry.
+    private static let structuralContainerTags: Set<String> = [
+        "Section", "Group", "GridRow",
+        "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu",
+        "TableRow", "TableColumn",
+    ]
+
     public let node: FyreNode
 
     @Environment(FyreEngine.self) private var engine
@@ -44,33 +53,37 @@ public struct NodeView: View {
         case "head", "script", "style":
             EmptyView()
         default:
-            resolvedElementView
-                .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .global)
-                } action: { newFrame in
-                    let rect = FyreRect(
-                        x: Double(newFrame.origin.x),
-                        y: Double(newFrame.origin.y),
-                        width: Double(newFrame.size.width),
-                        height: Double(newFrame.size.height)
-                    )
-                    lastReportedFrame = rect
-                    session.geometry.updateNode(
-                        node.id,
-                        frame: rect,
-                        isRendered: true,
-                        renderedText: nil
-                    )
-                    session.notifyLayoutUpdated()
-                }
-                .onDisappear {
-                    session.geometry.updateNode(
-                        node.id,
-                        frame: lastReportedFrame,
-                        isRendered: false,
-                        renderedText: nil
-                    )
-                }
+            if Self.structuralContainerTags.contains(node.tagName) {
+                resolvedElementView
+            } else {
+                resolvedElementView
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .global)
+                    } action: { newFrame in
+                        let rect = FyreRect(
+                            x: Double(newFrame.origin.x),
+                            y: Double(newFrame.origin.y),
+                            width: Double(newFrame.size.width),
+                            height: Double(newFrame.size.height)
+                        )
+                        lastReportedFrame = rect
+                        session.geometry.updateNode(
+                            node.id,
+                            frame: rect,
+                            isRendered: true,
+                            renderedText: nil
+                        )
+                        session.notifyLayoutUpdated()
+                    }
+                    .onDisappear {
+                        session.geometry.updateNode(
+                            node.id,
+                            frame: lastReportedFrame,
+                            isRendered: false,
+                            renderedText: nil
+                        )
+                    }
+            }
         }
     }
 
