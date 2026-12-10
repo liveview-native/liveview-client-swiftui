@@ -32,6 +32,9 @@ public final class FyreEngine {
     /// Process-scoped custom font registry for bundled and downloaded `@font-face` fonts.
     public let fontRegistry: FyreFontRegistry
 
+    /// Coordinates `<input type="file">` requests with SwiftUI `.fileImporter` inside `FyreView`.
+    public let filePickerCoordinator: FyreFilePickerCoordinator
+
     /// Whether ``start()`` has successfully started the engine host.
     public private(set) var isStarted: Bool = false
 
@@ -90,7 +93,8 @@ public final class FyreEngine {
         host: any FyreEngineHost,
         registry: FyreElementRegistry = .standard(),
         imageLoader: FyreImageLoader? = nil,
-        fontRegistry: FyreFontRegistry = FyreFontRegistry()
+        fontRegistry: FyreFontRegistry = FyreFontRegistry(),
+        filePickerCoordinator: FyreFilePickerCoordinator = FyreFilePickerCoordinator()
     ) {
         self.host = host
         self.registry = registry
@@ -99,6 +103,7 @@ public final class FyreEngine {
             fetcher: host.imageResourceFetcher ?? FyreDefaultImageFetcher()
         )
         self.fontRegistry = fontRegistry
+        self.filePickerCoordinator = filePickerCoordinator
 
         let bridge = FyreHostDelegateBridge(engine: self)
         self.delegateBridge = bridge
@@ -164,6 +169,7 @@ public final class FyreEngine {
             if self.host.delegate == nil, let delegateBridge = self.delegateBridge {
                 self.host.delegate = delegateBridge
             }
+            self.filePickerCoordinator.resetForRestart()
 
             try await self.host.start()
 
@@ -401,6 +407,7 @@ public final class FyreEngine {
 
             self.modifierParser.clearCache()
             self.imageLoader.cancelAllAndClear()
+            self.filePickerCoordinator.cancelAll()
 
             #if DEBUG
             // Stop DevTools/MCP links strictly before shutting down the engine host (GH #202).

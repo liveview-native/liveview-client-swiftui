@@ -16,6 +16,18 @@ let package = Package(
             targets: ["FyreSwiftUI"]
         ),
         .library(
+            name: "FyreLocation",
+            targets: ["FyreLocation"]
+        ),
+        .library(
+            name: "FyreMotion",
+            targets: ["FyreMotion"]
+        ),
+        .library(
+            name: "FyreNotifications",
+            targets: ["FyreNotifications"]
+        ),
+        .library(
             name: "FyreShowcaseKit",
             targets: ["FyreShowcaseKit"]
         ),
@@ -32,6 +44,18 @@ let package = Package(
         ),
         .target(
             name: "FyreSwiftUI",
+            dependencies: ["FyreBridge"]
+        ),
+        .target(
+            name: "FyreLocation",
+            dependencies: ["FyreBridge"]
+        ),
+        .target(
+            name: "FyreMotion",
+            dependencies: ["FyreBridge"]
+        ),
+        .target(
+            name: "FyreNotifications",
             dependencies: ["FyreBridge"]
         ),
         .target(
@@ -57,6 +81,16 @@ let package = Package(
                 "FyreBridge",
                 "FyreSwiftUI",
                 "FyreShowcaseKit",
+            ]
+        ),
+        .testTarget(
+            name: "FyreCapabilitiesTests",
+            dependencies: [
+                "FyreBridge",
+                "FyreSwiftUI",
+                "FyreLocation",
+                "FyreMotion",
+                "FyreNotifications",
             ]
         ),
     ]

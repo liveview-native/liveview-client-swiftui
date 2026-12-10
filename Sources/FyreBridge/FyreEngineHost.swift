@@ -1,5 +1,17 @@
 import Foundation
 
+/// Canonical capability identifiers registered in ``FyreElementRegistry`` and routed
+/// through Crane's optional Host Capability VTable (`crane_host_capabilities_t`).
+public enum FyreCapabilityID {
+    public static let clipboard = "fyre.clipboard"
+    public static let filePicker = "fyre.filePicker"
+    public static let share = "fyre.share"
+    public static let haptics = "fyre.haptics"
+    public static let geolocation = "fyre.geolocation"
+    public static let motion = "fyre.motion"
+    public static let notifications = "fyre.notifications"
+}
+
 /// Base protocol for host-provided native capabilities exposed to the engine.
 public protocol FyreCapabilityProvider: Sendable {
     var capabilityID: String { get }
@@ -64,6 +76,49 @@ public protocol FyreNotificationCapability: FyreCapabilityProvider {
 /// Tactile haptics feedback capability.
 public protocol FyreHapticsCapability: FyreCapabilityProvider {
     func trigger(kind: String) async
+}
+
+/// Instantaneous device motion & orientation sample returned by ``FyreMotionCapability``.
+public struct FyreDeviceMotionSnapshot: Sendable, Equatable {
+    public let accelerationX: Double
+    public let accelerationY: Double
+    public let accelerationZ: Double
+    public let rotationRateAlpha: Double
+    public let rotationRateBeta: Double
+    public let rotationRateGamma: Double
+    public let attitudeRoll: Double
+    public let attitudePitch: Double
+    public let attitudeYaw: Double
+    public let timestamp: Double
+
+    public init(
+        accelerationX: Double = 0,
+        accelerationY: Double = 0,
+        accelerationZ: Double = 0,
+        rotationRateAlpha: Double = 0,
+        rotationRateBeta: Double = 0,
+        rotationRateGamma: Double = 0,
+        attitudeRoll: Double = 0,
+        attitudePitch: Double = 0,
+        attitudeYaw: Double = 0,
+        timestamp: Double = 0
+    ) {
+        self.accelerationX = accelerationX
+        self.accelerationY = accelerationY
+        self.accelerationZ = accelerationZ
+        self.rotationRateAlpha = rotationRateAlpha
+        self.rotationRateBeta = rotationRateBeta
+        self.rotationRateGamma = rotationRateGamma
+        self.attitudeRoll = attitudeRoll
+        self.attitudePitch = attitudePitch
+        self.attitudeYaw = attitudeYaw
+        self.timestamp = timestamp
+    }
+}
+
+/// Device motion & orientation capability (`DeviceMotionEvent` / `DeviceOrientationEvent`).
+public protocol FyreMotionCapability: FyreCapabilityProvider {
+    func requestCurrentMotion() async -> FyreDeviceMotionSnapshot?
 }
 
 /// Raw image payload fetched by a ``FyreImageResourceFetcher``.

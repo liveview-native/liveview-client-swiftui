@@ -289,6 +289,7 @@ public struct FyreView: View {
                     && session.navigation.activeFullScreenCover == nil
             )
         )
+        .modifier(FyreFilePickerPresenter(coordinator: engine.filePickerCoordinator))
         #if DEBUG
         .overlay {
             FyreNodeHighlightOverlay(session: session)
