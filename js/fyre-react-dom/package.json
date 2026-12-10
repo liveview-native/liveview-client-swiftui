@@ -1,0 +1,35 @@
+{
+  "name": "fyre-react-dom",
+  "version": "0.1.0",
+  "description": "Lightweight React reconciler for Fyre/Crane case-sensitive VML DOM with string SwiftUI style=\"...\" modifier chains.",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./client": {
+      "types": "./src/index.d.ts",
+      "import": "./src/client.js"
+    },
+    "./elements": {
+      "types": "./src/index.d.ts",
+      "import": "./src/elements.js"
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "react-reconciler": "^0.29.2"
+  },
+  "peerDependencies": {
+    "react": "^18.2.0"
+  },
+  "devDependencies": {
+    "react": "^18.3.1"
+  },
+  "license": "MIT"
+}
