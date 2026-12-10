@@ -22,9 +22,6 @@ public enum AccessibilityModifier: @unchecked Sendable {
     case accessibilityWithSwiftString(identifier: Any)
     #endif
     #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-    case accessibilityWithSwiftAnyHashable(selectionIdentifier: Any)
-    #endif
-    #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
     case accessibilityWithSwiftDouble(sortPriority: Any)
     #endif
     #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
@@ -110,11 +107,6 @@ extension AccessibilityModifier: RuntimeViewModifier {
                 throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "identifier", reason: "expected String")
             }
             self = .accessibilityWithSwiftString(identifier: identifier)
-        case "selectionIdentifier":
-            guard let selectionIdentifier = Swift.AnyHashable(syntax: expr) else {
-                throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "selectionIdentifier", reason: "expected AnyHashable")
-            }
-            self = .accessibilityWithSwiftAnyHashable(selectionIdentifier: selectionIdentifier)
         case "sortPriority":
             guard let sortPriority = Swift.Double(finiteSyntax: expr) else {
                 throw ModifierParseError.invalidArgumentValue(modifier: "AccessibilityModifier", argument: "sortPriority", reason: "sortPriority must be a finite number")
@@ -221,18 +213,6 @@ extension AccessibilityModifier: RuntimeViewModifier {
             if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
                 if let identifier = identifierAny as? Swift.String {
         _content.accessibility(identifier: identifier)
-    } else {
-        _content
-    }
-            } else {
-                _content
-            }
-        #endif
-        #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        case .accessibilityWithSwiftAnyHashable(selectionIdentifier: let selectionIdentifierAny):
-            if #available(iOS 13.0, macOS 10.15, tvOS 13.0, visionOS 1.0, watchOS 6, *) {
-                if let selectionIdentifier = selectionIdentifierAny as? Swift.AnyHashable {
-        _content.accessibility(selectionIdentifier: selectionIdentifier)
     } else {
         _content
     }

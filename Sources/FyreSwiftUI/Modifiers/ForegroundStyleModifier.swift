@@ -78,35 +78,21 @@ extension ForegroundStyleModifier: RuntimeViewModifier {
 }
 
 extension ForegroundStyleModifier: RuntimeTextModifier {
+    public var supportsDirectTextApplication: Bool {
+        if case .foregroundStyleWithAnyShapeStyle = self {
+            return true
+        }
+        return false
+    }
+
     public func textBody(content: SwiftUI.Text) -> SwiftUI.Text {
         switch self {
         case .foregroundStyleWithAnyShapeStyle(let value0):
             return content.foregroundStyle(value0)
-        case .foregroundStyleWithAnyShapeStyleAnyShapeStyle(let value0, _):
-            // SwiftUI.Text only provides a single-style foregroundStyle(_:) overload;
-            // emit a diagnostic instead of silently discarding the secondary style.
-            FyreDiagnostics.emit(
-                severity: .warning,
-                category: .modifier,
-                code: "FYRE-MOD-003",
-                message: "SwiftUI.Text only supports a single-argument foregroundStyle(_:); applying primary style and ignoring secondary style.",
-                hint: "Move multi-style .foregroundStyle(primary, secondary) after a View modifier (e.g. .padding(0)) so it applies at the View level.",
-                dedupeKey: "mod-text-foregroundStyle-2",
-                deferSessionRecord: true
-            )
-            return content.foregroundStyle(value0)
-        case .foregroundStyleWithAnyShapeStyleAnyShapeStyleAnyShapeStyle(let value0, _, _):
-            // SwiftUI.Text only provides a single-style foregroundStyle(_:) overload;
-            // emit a diagnostic instead of silently discarding secondary/tertiary styles.
-            FyreDiagnostics.emit(
-                severity: .warning,
-                category: .modifier,
-                code: "FYRE-MOD-003",
-                message: "SwiftUI.Text only supports a single-argument foregroundStyle(_:); applying primary style and ignoring secondary/tertiary styles.",
-                hint: "Move multi-style .foregroundStyle(primary, secondary, tertiary) after a View modifier (e.g. .padding(0)) so it applies at the View level.",
-                dedupeKey: "mod-text-foregroundStyle-3",
-                deferSessionRecord: true
-            )
+        case .foregroundStyleWithAnyShapeStyleAnyShapeStyle(let value0, _),
+             .foregroundStyleWithAnyShapeStyleAnyShapeStyleAnyShapeStyle(let value0, _, _):
+            // Routed through View.foregroundStyle(_:_:) / (_:_:_:) by applyToText(_:)
+            // because supportsDirectTextApplication is false for multi-style variants.
             return content.foregroundStyle(value0)
         }
     }

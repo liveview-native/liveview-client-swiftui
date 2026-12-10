@@ -75,7 +75,9 @@ extension FyreElementRegistry {
         registerViewModifier(ContainerShapeModifier.self)
         registerViewModifier(ContentShapeModifier.self)
         registerViewModifier(ContentTransitionModifier.self)
+        #if !os(watchOS)
         registerViewModifier(ContextMenuModifier.self)
+        #endif
         registerViewModifier(ContrastModifier.self)
         registerViewModifier(ControlGroupStyleModifier.self)
         registerViewModifier(ControlSizeModifier.self)
@@ -485,7 +487,6 @@ extension FyreElementRegistry {
         #endif
 
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
-        registerViewModifier(ActionSheetModifier.self)
         registerViewModifier(IndexViewStyleModifier.self)
         registerViewModifier(NavigationBarHiddenModifier.self)
         registerViewModifier(NavigationBarTitleDisplayModeModifier.self)
@@ -511,7 +512,6 @@ extension FyreElementRegistry {
         registerViewModifier(FileDialogBrowserOptionsModifier.self)
         registerViewModifier(HandlesExternalEventsModifier.self)
         registerViewModifier(HorizontalRadioGroupLayoutModifier.self)
-        registerViewModifier(MenuButtonStyleModifier.self)
         registerViewModifier(ModifierKeyAlternateModifier.self)
         registerViewModifier(OnCommandModifier.self)
         registerViewModifier(OnDeleteCommandModifier.self)

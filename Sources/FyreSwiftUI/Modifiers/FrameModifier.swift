@@ -114,7 +114,7 @@ extension FrameModifier: RuntimeViewModifier {
                 alignment: alignment
             )
         case .frame:
-            _content.frame()
+            _content
         case .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(minWidth: let minWidth, idealWidth: let idealWidth, maxWidth: let maxWidth, minHeight: let minHeight, idealHeight: let idealHeight, maxHeight: let maxHeight, alignment: let alignment):
             let w = Self.sanitizeFlexibleAxis(min: minWidth, ideal: idealWidth, max: maxWidth)
             let h = Self.sanitizeFlexibleAxis(min: minHeight, ideal: idealHeight, max: maxHeight)

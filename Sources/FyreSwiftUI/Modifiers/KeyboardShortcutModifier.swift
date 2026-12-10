@@ -161,8 +161,6 @@ extension EventModifiers: SyntaxConvertible {
             return .capsLock
         case "numericPad":
             return .numericPad
-        case "function":
-            return .function
         case "all":
             return .all
         default:

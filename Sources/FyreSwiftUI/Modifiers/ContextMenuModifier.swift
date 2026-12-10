@@ -1,3 +1,4 @@
+#if !os(watchOS)
 import SwiftUI
 
 /// Modifier for adding context menus to views.
@@ -109,18 +110,12 @@ private struct ContextMenuModifierBody<Content: View>: View {
                     propagated(menuItems)
                 }
             case .menuItemsWithPreview(let menuItems, let preview):
-                #if !os(watchOS)
                 content.contextMenu(
                     menuItems: { propagated(menuItems) },
                     preview: { propagated(preview) }
                 )
-                #else
-                let _ = preview
-                content.contextMenu {
-                    propagated(menuItems)
-                }
-                #endif
             }
         }
     }
 }
+#endif

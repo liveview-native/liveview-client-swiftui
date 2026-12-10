@@ -550,7 +550,7 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         deferSessionRecord: true
                     )
                 }
-            } else if let textMod = modifier.textModifier {
+            } else if let textMod = modifier.textModifier, textMod.supportsDirectTextApplication {
                 result = textMod.textBody(content: result)
             } else if let viewMod = modifier.viewModifier {
                 barrierReached = true

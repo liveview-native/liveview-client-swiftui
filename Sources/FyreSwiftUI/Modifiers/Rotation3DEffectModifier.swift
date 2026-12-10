@@ -97,7 +97,12 @@ extension Rotation3DEffectModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .rotation3DEffect(let value0, axis: let axis, anchor: let anchor, anchorZ: let anchorZ, perspective: let perspective):
+            #if os(visionOS)
+            let _ = (anchorZ, perspective)
+            _content.rotation3DEffect(value0, axis: axis, anchor: UnitPoint3D(x: anchor.x, y: anchor.y, z: 0.5))
+            #else
             _content.rotation3DEffect(value0, axis: axis, anchor: anchor, anchorZ: anchorZ, perspective: perspective)
+            #endif
         }
     }
 }

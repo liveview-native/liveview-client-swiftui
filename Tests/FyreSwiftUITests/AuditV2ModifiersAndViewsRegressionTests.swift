@@ -587,11 +587,13 @@ struct AuditV2ModifiersAndViewsRegressionTests {
         // 3. Presentation modifiers (contextMenu, inspector, sheet, popover, fullScreenCover) parse & render cleanly
         // inside a VStack (where fyreStackAxis is .vertical) with session/node environment propagated.
         var presentationStyles = [
-            "contextMenu(menuItems: slotContent)",
             "sheet(isPresented: $showSheet, content: slotContent)",
             "popover(isPresented: $showPopover, content: slotContent)",
             "fullScreenCover(isPresented: $showCover, content: slotContent)",
         ]
+        #if !os(watchOS)
+        presentationStyles.append("contextMenu(menuItems: slotContent)")
+        #endif
         #if os(iOS) || os(macOS)
         presentationStyles.append("inspector(isPresented: $showInspector, content: slotContent)")
         #endif
@@ -1312,12 +1314,14 @@ struct AuditV2ModifiersAndViewsRegressionTests {
             ("onAppear", "onAppear(perform: appearEvent)", [:]),
             ("refreshable", "refreshable(action: refreshEvent)", [:]),
             ("fullScreenCover", "fullScreenCover(isPresented: $showCover, content: slot)", ["showCover": "false"]),
-            ("contextMenu", "contextMenu(menuItems: slot)", [:]),
             ("navigationDestination", "navigationDestination(for: String.self, destination: slot)", [:]),
             ("matchedGeometryEffect", #"matchedGeometryEffect(id: "heroCard", in: heroNS)"#, [:]),
             ("transition", "transition(.opacity)", [:]),
             ("focusable", "focusable(true)", [:]),
         ]
+        #if !os(watchOS)
+        cases.append(("contextMenu", "contextMenu(menuItems: slot)", [:]))
+        #endif
         #if os(iOS) || os(macOS) || os(visionOS)
         cases.append(("badge", #"badge("New")"#, [:]))
         #endif
@@ -1415,5 +1419,95 @@ struct AuditV2ModifiersAndViewsRegressionTests {
         let elapsed = start.duration(to: clock.now)
         #expect(totalEvaluations == modifierNames.count * 10)
         #expect(elapsed < .seconds(30), "All-modifier fuzz sweep took too long (\(elapsed))")
+    }
+
+    // MARK: - #1594 & #1596: Multi-Arg foregroundStyle on <Text> + Deprecated Wrapper Cleanup
+
+    @Test("#1594: 1-arg foregroundStyle applies directly to Text while 2-arg and 3-arg fall through to View.foregroundStyle with zero warnings")
+    func issue1594_multiArgForegroundStyleOnTextFallsThroughToViewModifier() async throws {
+        let parser = makeStandardParser()
+
+        // 1-arg foregroundStyle applies directly on SwiftUI.Text without tripping the view barrier.
+        let singleStyle = parser.parse("bold().foregroundStyle(.red).italic()")
+        #expect(!singleStyle.hasIssues)
+        let singleEvents = await captureDiagnostics {
+            let (_, remaining) = singleStyle.applyToText(SwiftUI.Text("Primary"))
+            #expect(remaining.modifiers.isEmpty)
+        }
+        #expect(singleEvents.isEmpty)
+
+        // 2-arg foregroundStyle falls through cleanly to View.foregroundStyle(_:_:) with zero warnings.
+        let twoArgStyle = parser.parse("bold().foregroundStyle(.red, .blue).padding(4)")
+        #expect(!twoArgStyle.hasIssues)
+        let twoArgEvents = await captureDiagnostics {
+            let (_, remaining) = twoArgStyle.applyToText(SwiftUI.Text("Two-Tone"))
+            #expect(remaining.modifiers.count == 2)
+            #expect(remaining.modifiers[0].modifier is ForegroundStyleModifier)
+            #expect(remaining.modifiers[1].modifier is PaddingModifier)
+        }
+        #expect(twoArgEvents.isEmpty)
+
+        // 3-arg foregroundStyle falls through cleanly to View.foregroundStyle(_:_:_:) with zero warnings.
+        let threeArgStyle = parser.parse("foregroundStyle(.red, .green, .blue)")
+        #expect(!threeArgStyle.hasIssues)
+        let threeArgEvents = await captureDiagnostics {
+            let (_, remaining) = threeArgStyle.applyToText(SwiftUI.Text("Tri-Tone"))
+            #expect(remaining.modifiers.count == 1)
+            #expect(remaining.modifiers[0].modifier is ForegroundStyleModifier)
+        }
+        #expect(threeArgEvents.isEmpty)
+
+        // Rendering <Text style="bold().foregroundStyle(.red, .blue)"> produces a valid image with zero diagnostics.
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+        let textNode = FyreNode(
+            id: 95_001,
+            kind: .element,
+            tagName: "Text",
+            attributes: [
+                "verbatim": "Hierarchical",
+                "style": "bold().foregroundStyle(.red, .blue)",
+            ]
+        )
+        let renderEvents = await captureDiagnostics {
+            let renderer = ImageRenderer(
+                content: NodeView(node: textNode)
+                    .environment(engine)
+                    .environment(engine.modifierParser)
+                    .environment(session)
+                    .environment(\.fyreContext, FyreRenderContext(session: session, engine: engine, node: textNode))
+                    .frame(width: 200, height: 60)
+            )
+            #expect(renderer.cgImage != nil)
+        }
+        #expect(renderEvents.isEmpty)
+        await engine.shutdown()
+    }
+
+    @Test("#1596: Deprecated wrapper cleanup preserves 0-arg frame() and rejects removed pre-floor APIs cleanly")
+    func issue1596_deprecatedWrapperCleanupBehavior() throws {
+        let parser = makeStandardParser()
+
+        // 0-arg frame() parses and resolves cleanly without calling deprecated View.frame().
+        let emptyFrame = parser.parse("frame()")
+        #expect(!emptyFrame.hasIssues)
+        #expect(emptyFrame.modifiers.first?.viewModifier?.modifier is FrameModifier)
+
+        // Deprecated accessibility(selectionIdentifier:) is rejected with FYRE-MOD-002.
+        let selID = parser.parse(#"accessibility(selectionIdentifier: "sel")"#)
+        #expect(selID.modifiers.first?.viewModifier == nil)
+        #expect(selID.modifiers.first?.issue?.code == "FYRE-MOD-002")
+
+        // Deprecated EventModifiers.function is rejected cleanly.
+        #if os(iOS) || os(macOS)
+        let fnExpr = try #require(ModifierSyntaxParser.parseExpression(".function"))
+        #expect(EventModifiers(syntax: fnExpr) == nil)
+        #endif
+
+        // Deprecated actionSheet and menuButtonStyle are no longer registered.
+        let registry = FyreElementRegistry.standard()
+        #expect(!registry.hasAnyModifier(named: "actionSheet"))
+        #expect(!registry.hasAnyModifier(named: "menuButtonStyle"))
     }
 }
