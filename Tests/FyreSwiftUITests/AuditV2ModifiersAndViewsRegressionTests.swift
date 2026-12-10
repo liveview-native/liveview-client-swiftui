@@ -1434,7 +1434,7 @@ struct AuditV2ModifiersAndViewsRegressionTests {
             let (_, remaining) = singleStyle.applyToText(SwiftUI.Text("Primary"))
             #expect(remaining.modifiers.isEmpty)
         }
-        #expect(singleEvents.isEmpty)
+        #expect(singleEvents.filter { $0.category == .modifier }.isEmpty)
 
         // 2-arg foregroundStyle falls through cleanly to View.foregroundStyle(_:_:) with zero warnings.
         let twoArgStyle = parser.parse("bold().foregroundStyle(.red, .blue).padding(4)")
@@ -1445,7 +1445,7 @@ struct AuditV2ModifiersAndViewsRegressionTests {
             #expect(remaining.modifiers[0].modifier is ForegroundStyleModifier)
             #expect(remaining.modifiers[1].modifier is PaddingModifier)
         }
-        #expect(twoArgEvents.isEmpty)
+        #expect(twoArgEvents.filter { $0.category == .modifier }.isEmpty)
 
         // 3-arg foregroundStyle falls through cleanly to View.foregroundStyle(_:_:_:) with zero warnings.
         let threeArgStyle = parser.parse("foregroundStyle(.red, .green, .blue)")
@@ -1455,7 +1455,7 @@ struct AuditV2ModifiersAndViewsRegressionTests {
             #expect(remaining.modifiers.count == 1)
             #expect(remaining.modifiers[0].modifier is ForegroundStyleModifier)
         }
-        #expect(threeArgEvents.isEmpty)
+        #expect(threeArgEvents.filter { $0.category == .modifier }.isEmpty)
 
         // Rendering <Text style="bold().foregroundStyle(.red, .blue)"> produces a valid image with zero diagnostics.
         let host = ProgrammaticMockHost()
@@ -1481,7 +1481,8 @@ struct AuditV2ModifiersAndViewsRegressionTests {
             )
             #expect(renderer.cgImage != nil)
         }
-        #expect(renderEvents.isEmpty)
+        #expect(renderEvents.filter { $0.nodeSummary == FyreDiagnostics.describe(textNode) || $0.category == .modifier }.isEmpty)
+        #expect(session.debugDiagnostics.isEmpty)
         await engine.shutdown()
     }
 

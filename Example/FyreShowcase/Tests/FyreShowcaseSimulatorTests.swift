@@ -1,6 +1,9 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #elseif canImport(UIKit)
@@ -713,4 +716,66 @@ struct FyreShowcaseSimulatorTests {
         }
     }
     #endif
+
+    @Test("Phase 2 FyreImageLoader, FyreFontRegistry, and DX hooks operate cleanly on every Apple platform")
+    func phase2MediaAndDXCrossPlatformSmoke() async throws {
+        // Platform-adaptive cache ceiling (16 entries on watchOS, 64 elsewhere).
+        let config = FyreImageLoaderConfiguration.default
+        #if os(watchOS)
+        #expect(config.maxEntries == 16)
+        #expect(config.maxMemoryBytes == 16 * 1024 * 1024)
+        #else
+        #expect(config.maxEntries == 64)
+        #expect(config.maxMemoryBytes == 64 * 1024 * 1024)
+        #endif
+
+        // Synthesize and decode an in-memory PNG via ImageIO on the target simulator OS.
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 16,
+            height: 16,
+            bitsPerComponent: 8,
+            bytesPerRow: 16 * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ))
+        ctx.setFillColor(red: 0.2, green: 0.6, blue: 1.0, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let cgImage = try #require(ctx.makeImage())
+        let pngData = NSMutableData()
+        let dest = try #require(CGImageDestinationCreateWithData(pngData, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let decoded = try FyreImageLoader.decodeImage(from: pngData as Data, maxPixelDimension: 128)
+        #expect(decoded.pixelWidth == 16)
+        #expect(decoded.pixelHeight == 16)
+
+        // CoreText font registry rejects invalid payloads cleanly without crashing.
+        let fontRegistry = FyreFontRegistry()
+        #expect(throws: FyreFontRegistrationError.invalidFontData) {
+            _ = try fontRegistry.registerFont(data: Data("bad-font".utf8))
+        }
+
+        // DevTools safe teardown & highlight overlay state.
+        #expect(FyreLoggers.subsystem == "dev.fyre.crane")
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host)
+        #if DEBUG
+        engine.devToolsOptions = FyreDevToolsOptions(enabled: true, host: "127.0.0.1", port: 9555)
+        #endif
+        let session = try await engine.openTab()
+        #if DEBUG
+        #expect(engine.activeDevToolsInfo?.port == 9555)
+        session.setHighlightedNode(7, label: "<Text#7>")
+        #expect(session.highlightedNodeID == 7)
+        #endif
+        await engine.shutdown()
+        #if DEBUG
+        #expect(host.devToolsStopCount == 1)
+        #expect(host.lifecycleTrace.last == .hostShutdown)
+        #endif
+    }
 }

@@ -33,6 +33,9 @@ public enum FyreDiagnosticCategory: String, Sendable, CaseIterable {
     case bridge
     case commit
     case event
+    case console
+    case network
+    case media
     case general
 }
 
@@ -310,7 +313,23 @@ public enum FyreDiagnostics {
         if let existing = loggers[category] {
             return existing
         }
-        let created = Logger(subsystem: "dev.fyre.swiftui", category: category.rawValue)
+        let created: Logger
+        switch category {
+        case .console:
+            created = FyreLoggers.console
+        case .network:
+            created = FyreLoggers.network
+        case .modifier:
+            created = FyreLoggers.modifiers
+        case .navigation, .presentation:
+            created = FyreLoggers.navigation
+        case .media:
+            created = FyreLoggers.media
+        case .view, .tag, .attribute, .commit:
+            created = FyreLoggers.dom
+        default:
+            created = Logger(subsystem: FyreLoggers.subsystem, category: category.rawValue)
+        }
         loggers[category] = created
         return created
     }

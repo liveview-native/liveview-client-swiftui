@@ -9,8 +9,9 @@ import FyreBridge
 @Observable
 @MainActor
 public final class FyreEngine {
-    private static let logger = Logger(subsystem: "FyreSwiftUI", category: "Engine")
-    private static let consoleLogger = Logger(subsystem: "FyreSwiftUI", category: "Console")
+    #if DEBUG
+    private static let maxConsoleDiagnostics = 20
+    #endif
 
     private struct WeakSessionBox {
         weak var value: FyreTabSession?
@@ -25,8 +26,32 @@ public final class FyreEngine {
     /// Shared parser for `style="..."` SwiftUI modifier chains backed by ``registry``.
     public let modifierParser: ModifierParser
 
+    /// Bounded, off-main-actor image loader shared across all tabs of this engine.
+    public let imageLoader: FyreImageLoader
+
+    /// Process-scoped custom font registry for bundled and downloaded `@font-face` fonts.
+    public let fontRegistry: FyreFontRegistry
+
     /// Whether ``start()`` has successfully started the engine host.
     public private(set) var isStarted: Bool = false
+
+    #if DEBUG
+    /// Optional DevTools / MCP server configuration started automatically on ``start()``
+    /// and stopped strictly before `host.shutdown()` on ``shutdown()``.
+    public var devToolsOptions: FyreDevToolsOptions?
+
+    /// Active DevTools / MCP connection endpoints when the server is running.
+    public private(set) var activeDevToolsInfo: FyreDevToolsInfo?
+
+    /// Recent `.error` console messages emitted by the engine, surfaced in the debug HUD.
+    public private(set) var consoleDiagnostics: [FyreDebugDiagnostic] = []
+
+    /// Monotonically incremented whenever ``consoleDiagnostics`` receives a new entry.
+    public private(set) var consoleDiagnosticsRevision: UInt64 = 0
+
+    @ObservationIgnored
+    private var devToolsActiveOnHost: Bool = false
+    #endif
 
     @ObservationIgnored
     private var sessions: [FyreTabID: WeakSessionBox] = [:]
@@ -63,11 +88,17 @@ public final class FyreEngine {
 
     public init(
         host: any FyreEngineHost,
-        registry: FyreElementRegistry = .standard()
+        registry: FyreElementRegistry = .standard(),
+        imageLoader: FyreImageLoader? = nil,
+        fontRegistry: FyreFontRegistry = FyreFontRegistry()
     ) {
         self.host = host
         self.registry = registry
         self.modifierParser = ModifierParser(registry: registry)
+        self.imageLoader = imageLoader ?? FyreImageLoader(
+            fetcher: host.imageResourceFetcher ?? FyreDefaultImageFetcher()
+        )
+        self.fontRegistry = fontRegistry
 
         let bridge = FyreHostDelegateBridge(engine: self)
         self.delegateBridge = bridge
@@ -153,6 +184,35 @@ public final class FyreEngine {
             guard self.shutdownEpoch == epoch else {
                 throw CancellationError()
             }
+
+            #if DEBUG
+            if let options = self.devToolsOptions, options.enabled {
+                do {
+                    let info = try await self.host.startDevTools(options)
+                    if Task.isCancelled || self.shutdownEpoch != epoch {
+                        if info != nil {
+                            await self.host.stopDevTools()
+                        }
+                        throw CancellationError()
+                    }
+                    if let info {
+                        self.devToolsActiveOnHost = true
+                        self.activeDevToolsInfo = info
+                        Self.logDevToolsEndpoints(info)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .bridge,
+                        code: "FYRE-DEVTOOLS-001",
+                        message: "Failed to start DevTools server on \(options.host):\(options.port): \(error.localizedDescription)",
+                        hint: "Choose a different port or set port: 0 for an ephemeral DevTools port."
+                    )
+                }
+            }
+            #endif
 
             self.isStarted = true
         }
@@ -340,6 +400,17 @@ public final class FyreEngine {
             }
 
             self.modifierParser.clearCache()
+            self.imageLoader.cancelAllAndClear()
+
+            #if DEBUG
+            // Stop DevTools/MCP links strictly before shutting down the engine host (GH #202).
+            if self.devToolsActiveOnHost || self.activeDevToolsInfo != nil {
+                await self.host.stopDevTools()
+                self.activeDevToolsInfo = nil
+                self.devToolsActiveOnHost = false
+            }
+            #endif
+
             await self.host.shutdown()
             self.isStarted = false
         }
@@ -353,6 +424,58 @@ public final class FyreEngine {
         await task.value
     }
 
+    // MARK: - Development Tooling (DEBUG only)
+
+    #if DEBUG
+    /// Starts the host's DevTools / MCP server on demand and logs its connection endpoints
+    /// through Apple's unified logger (`dev.fyre.crane` / `devtools`).
+    @discardableResult
+    public func startDevTools(_ options: FyreDevToolsOptions = .standard) async throws -> FyreDevToolsInfo? {
+        guard options.enabled else {
+            await stopDevTools()
+            return nil
+        }
+        if !isStarted {
+            try await start()
+        }
+        let info = try await host.startDevTools(options)
+        if let info {
+            devToolsActiveOnHost = true
+            activeDevToolsInfo = info
+            Self.logDevToolsEndpoints(info)
+        }
+        return info
+    }
+
+    /// Stops any active DevTools / MCP server cleanly.
+    public func stopDevTools() async {
+        guard devToolsActiveOnHost || activeDevToolsInfo != nil else { return }
+        await host.stopDevTools()
+        activeDevToolsInfo = nil
+        devToolsActiveOnHost = false
+        FyreLoggers.devtools.info("Stopped Fyre DevTools server")
+    }
+
+    /// Clears engine-level console error diagnostics surfaced in the debug HUD.
+    public func clearConsoleDiagnostics() {
+        consoleDiagnostics.removeAll()
+    }
+
+    private static func logDevToolsEndpoints(_ info: FyreDevToolsInfo) {
+        if let inspectorURL = info.inspectorURL {
+            FyreLoggers.devtools.info("Fyre DevTools inspector listening at \(inspectorURL.absoluteString, privacy: .public)")
+        } else if info.port > 0 {
+            FyreLoggers.devtools.info("Fyre DevTools server listening on port \(info.port, privacy: .public)")
+        }
+        if let frontendURL = info.frontendURL {
+            FyreLoggers.devtools.info("Fyre DevTools targets endpoint: \(frontendURL.absoluteString, privacy: .public)")
+        }
+        if let mcpURL = info.mcpURL {
+            FyreLoggers.devtools.info("Fyre MCP server listening at \(mcpURL.absoluteString, privacy: .public)")
+        }
+    }
+    #endif
+
     // MARK: - Environment & Memory Pressure
 
     /// Synchronizes user appearance and accessibility preferences with the host in strict FIFO order.
@@ -363,10 +486,11 @@ public final class FyreEngine {
         }
     }
 
-    /// Responds to system memory pressure by clearing modifier caches, evicting
+    /// Responds to system memory pressure by clearing modifier and image caches, evicting
     /// all frozen navigation snapshots, shrinking node stores, and notifying the host in strict order.
     public func handleMemoryPressure(_ level: FyreMemoryPressureLevel) {
         modifierParser.clearCache()
+        imageLoader.clearCache()
         pruneDeadSessions()
         for box in sessions.values {
             box.value?.handleMemoryPressure()
@@ -470,7 +594,7 @@ public final class FyreEngine {
         if inFlightOpenTabs > 0 {
             pendingEventsByTab[tabID, default: []].append(event)
         } else {
-            Self.logger.debug("Ignoring host event for unknown or closed tab \(tabID)")
+            FyreLoggers.engine.debug("Ignoring host event for unknown or closed tab \(tabID)")
             if case .dialog(let request) = event {
                 let host = self.host
                 let requestID = request.id
@@ -499,13 +623,34 @@ public final class FyreEngine {
     private func logConsoleMessage(level: FyreConsoleLevel, message: String) {
         switch level {
         case .debug:
-            Self.consoleLogger.debug("\(message, privacy: .public)")
+            FyreLoggers.console.debug("\(message, privacy: .public)")
         case .log, .info:
-            Self.consoleLogger.info("\(message, privacy: .public)")
+            FyreLoggers.console.info("\(message, privacy: .public)")
         case .warning:
-            Self.consoleLogger.warning("\(message, privacy: .public)")
+            FyreLoggers.console.warning("\(message, privacy: .public)")
         case .error:
-            Self.consoleLogger.error("\(message, privacy: .public)")
+            FyreDiagnostics.emit(
+                severity: .error,
+                category: .console,
+                code: "FYRE-CONSOLE-001",
+                message: message,
+                hint: "Inspect the JS/VML console or attach Chrome DevTools for the full stack trace."
+            )
+            #if DEBUG
+            consoleDiagnosticsRevision &+= 1
+            consoleDiagnostics.append(
+                FyreDebugDiagnostic(
+                    severity: .error,
+                    code: "FYRE-CONSOLE-001",
+                    category: FyreDiagnosticCategory.console.rawValue,
+                    message: message,
+                    hint: "Inspect the JS/VML console or attach Chrome DevTools for the full stack trace."
+                )
+            )
+            if consoleDiagnostics.count > Self.maxConsoleDiagnostics {
+                consoleDiagnostics.removeFirst(consoleDiagnostics.count - Self.maxConsoleDiagnostics)
+            }
+            #endif
         }
     }
 }

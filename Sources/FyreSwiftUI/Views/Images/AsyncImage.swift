@@ -36,12 +36,18 @@ struct AsyncImage: View {
         self.node = node
     }
 
+    private static let detachedImageLoader = FyreImageLoader()
+
     private var activeModifierParser: ModifierParser? {
         modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
+    }
+
+    private var activeImageLoader: FyreImageLoader {
+        activeSession?.engine.imageLoader ?? Self.detachedImageLoader
     }
 
     private static func resolveSingleURL(_ trimmed: String, baseURL: URL?) -> URL? {
@@ -267,10 +273,10 @@ struct AsyncImage: View {
                 return nil
             }()
 
-            SwiftUI.AsyncImage(
+            FyreManagedAsyncImage(
                 url: targetURL,
                 scale: scale,
-                transaction: SwiftUI.Transaction()
+                loader: activeImageLoader
             ) { phase in
                 SwiftUI.Group {
                     switch phase {
@@ -310,6 +316,81 @@ struct AsyncImage: View {
                 .environment(\.asyncImagePhase, phase)
             }
         }
+    }
+}
+
+/// Bridges ``FyreImageLoader`` (off-main-actor `ImageIO` decoding, request coalescing,
+/// and memory-pressure-evictable LRU caching) into SwiftUI's `AsyncImagePhase` view contract.
+@MainActor
+private struct FyreManagedAsyncImage<Content: View>: View {
+    private struct LoadKey: Equatable {
+        let url: URL?
+        let scale: CGFloat
+    }
+
+    let url: URL?
+    let scale: CGFloat
+    let loader: FyreImageLoader
+    let content: (AsyncImagePhase) -> Content
+
+    @State private var loadedURL: URL?
+    @State private var loadedScale: CGFloat?
+    @State private var phase: AsyncImagePhase = .empty
+
+    init(
+        url: URL?,
+        scale: CGFloat,
+        loader: FyreImageLoader,
+        @ViewBuilder content: @escaping (AsyncImagePhase) -> Content
+    ) {
+        self.url = url
+        self.scale = scale
+        self.loader = loader
+        self.content = content
+    }
+
+    private var effectivePhase: AsyncImagePhase {
+        guard let url else {
+            return .empty
+        }
+        if loadedURL == url, loadedScale == scale {
+            return phase
+        }
+        if let cached = loader.cachedImage(for: url) {
+            return .success(cached.swiftUIImage(scale: scale))
+        }
+        return .empty
+    }
+
+    var body: some View {
+        content(effectivePhase)
+            .task(id: LoadKey(url: url, scale: scale)) {
+                guard let url else {
+                    loadedURL = nil
+                    loadedScale = nil
+                    phase = .empty
+                    return
+                }
+                if let cached = loader.cachedImage(for: url) {
+                    loadedURL = url
+                    loadedScale = scale
+                    phase = .success(cached.swiftUIImage(scale: scale))
+                    return
+                }
+                loadedURL = url
+                loadedScale = scale
+                phase = .empty
+                do {
+                    let decoded = try await loader.loadImage(from: url)
+                    guard !Task.isCancelled else { return }
+                    phase = .success(decoded.swiftUIImage(scale: scale))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    phase = .failure(error)
+                }
+            }
     }
 }
 

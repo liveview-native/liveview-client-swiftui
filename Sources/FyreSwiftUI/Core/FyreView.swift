@@ -64,8 +64,6 @@ private final class OwnedSessionBox {
 /// and native modal dialogs with the engine.
 @MainActor
 public struct FyreView: View {
-    private static let logger = Logger(subsystem: "FyreSwiftUI", category: "FyreView")
-
     private struct OpenTaskID: Hashable {
         let url: URL?
         let retryNonce: UInt64
@@ -209,6 +207,9 @@ public struct FyreView: View {
             )
         )
         #if DEBUG
+        .overlay {
+            FyreNodeHighlightOverlay(session: session)
+        }
         .overlay(alignment: .bottom) {
             FyreDiagnosticsOverlay(session: session)
         }
@@ -251,7 +252,7 @@ public struct FyreView: View {
         } catch {
             guard openGeneration == generation else { return }
             let description = error.localizedDescription
-            Self.logger.error("Failed to open tab: \(description, privacy: .public)")
+            FyreLoggers.navigation.error("Failed to open tab: \(description, privacy: .public)")
             startupError = description
         }
     }
@@ -472,28 +473,148 @@ struct FyreDialogPresenter: ViewModifier {
 }
 
 #if DEBUG
-/// Isolated debug diagnostics pill and detail popover so diagnostic emissions
-/// never re-evaluate `FyreView.body`.
+/// Renders a non-hit-testing Chrome DevTools-style bounding box and dimension callout
+/// for `session.highlightedNodeID` using the live `GeometrySnapshot`.
 @MainActor
-private struct FyreDiagnosticsOverlay: View {
+private struct FyreNodeHighlightOverlay: View {
     let session: FyreTabSession
-    @State private var showDiagnosticsPopover: Bool = false
 
     var body: some View {
-        if !session.debugDiagnostics.isEmpty {
-            diagnosticPill
+        // Observe revision so geometry changes while highlighted redraw the box immediately.
+        let _ = session.geometryRevision
+        if let nodeID = session.highlightedNodeID,
+           let frame = session.geometry.layoutBox(for: nodeID),
+           frame.width > 0 || frame.height > 0
+        {
+            let rect = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
+            let labelText = resolvedLabel(for: nodeID, rect: rect)
+            let viewport = session.geometry.viewport()
+            let calloutY = rect.minY >= 28 ? rect.minY - 14 : rect.maxY + 14
+            let calloutX = clampedCalloutX(for: rect, viewportWidth: viewport.width)
+
+            SwiftUI.ZStack(alignment: .topLeading) {
+                SwiftUI.Rectangle()
+                    .fill(SwiftUI.Color.blue.opacity(0.20))
+                    .overlay(
+                        SwiftUI.Rectangle()
+                            .strokeBorder(
+                                SwiftUI.Color.blue.opacity(0.90),
+                                style: StrokeStyle(lineWidth: 1.5, dash: [4, 2])
+                            )
+                    )
+                    .frame(width: max(2, rect.width), height: max(2, rect.height))
+                    .offset(x: rect.minX, y: rect.minY)
+
+                SwiftUI.Text(labelText)
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(SwiftUI.Color.blue.opacity(0.92), in: SwiftUI.RoundedRectangle(cornerRadius: 4))
+                    .position(x: calloutX, y: max(12, calloutY))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func resolvedLabel(for nodeID: FyreNodeID, rect: CGRect) -> String {
+        let dims = "\(Int(rect.width.rounded()))×\(Int(rect.height.rounded()))"
+        if let custom = session.highlightLabel, !custom.isEmpty {
+            return "\(custom) \(dims)"
+        }
+        if let node = session.store.node(for: nodeID) {
+            return "\(FyreDiagnostics.describe(node)) \(dims)"
+        }
+        return "#\(nodeID) \(dims)"
+    }
+
+    private func clampedCalloutX(for rect: CGRect, viewportWidth: Double) -> CGFloat {
+        let mid = rect.midX
+        guard viewportWidth > 120 else { return max(60, mid) }
+        return min(max(60, mid), CGFloat(viewportWidth) - 60)
+    }
+}
+
+/// Isolated debug diagnostics pill and filterable detail drawer so diagnostic emissions
+/// never re-evaluate `FyreView.body`. Compiled out completely in Release builds.
+@MainActor
+private struct FyreDiagnosticsOverlay: View {
+    private enum Filter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case errors = "Errors"
+        case markup = "VML"
+        case navigation = "Nav"
+        case runtime = "Console"
+
+        var id: String { rawValue }
+
+        func matches(_ diag: FyreDebugDiagnostic) -> Bool {
+            switch self {
+            case .all:
+                return true
+            case .errors:
+                return diag.severity == .error
+            case .markup:
+                return ["view", "tag", "modifier", "attribute"].contains(diag.category)
+            case .navigation:
+                return ["navigation", "presentation"].contains(diag.category)
+            case .runtime:
+                return ["console", "network", "bridge", "commit", "event", "media"].contains(diag.category)
+            }
+        }
+    }
+
+    let session: FyreTabSession
+
+    @State private var showDiagnosticsDrawer: Bool = false
+    @State private var selectedFilter: Filter = .all
+    @State private var dismissedSessionRevision: UInt64?
+    @State private var dismissedConsoleRevision: UInt64?
+
+    private var combinedDiagnostics: [FyreDebugDiagnostic] {
+        let sessionDiags = session.debugDiagnostics
+        let consoleDiags = session.engine.consoleDiagnostics
+        if consoleDiags.isEmpty {
+            return sessionDiags
+        }
+        if sessionDiags.isEmpty {
+            return consoleDiags
+        }
+        return (sessionDiags + consoleDiags).sorted { $0.timestamp < $1.timestamp }
+    }
+
+    private var filteredDiagnostics: [FyreDebugDiagnostic] {
+        combinedDiagnostics.filter { selectedFilter.matches($0) }
+    }
+
+    private var isDismissedForCurrentRevision: Bool {
+        dismissedSessionRevision == session.diagnosticsRevision
+            && dismissedConsoleRevision == session.engine.consoleDiagnosticsRevision
+    }
+
+    var body: some View {
+        let items = combinedDiagnostics
+        if !items.isEmpty, !isDismissedForCurrentRevision {
+            diagnosticPill(items: items)
                 .padding(.bottom, 12)
                 .padding(.horizontal, 16)
         }
     }
 
     @ViewBuilder
-    private var diagnosticPill: some View {
-        let latest = session.debugDiagnostics.last
-        let hasError = session.debugDiagnostics.contains { $0.severity == .error }
+    private func diagnosticPill(items: [FyreDebugDiagnostic]) -> some View {
+        let latest = items.last
+        let errorCount = items.reduce(into: 0) { count, item in
+            if item.severity == .error { count += 1 }
+        }
+        let warningCount = items.count - errorCount
+        let hasError = errorCount > 0
+
         SwiftUI.HStack(spacing: 8) {
             SwiftUI.Button {
-                showDiagnosticsPopover.toggle()
+                showDiagnosticsDrawer.toggle()
             } label: {
                 SwiftUI.HStack(spacing: 8) {
                     SwiftUI.Image(
@@ -502,32 +623,40 @@ private struct FyreDiagnosticsOverlay: View {
                     .foregroundStyle(hasError ? .red : .yellow)
                     SwiftUI.Text(
                         latest.map { "[\($0.code ?? $0.category)] \($0.message)" }
-                            ?? "\(session.debugDiagnostics.count) diagnostics"
+                            ?? "\(items.count) diagnostics"
                     )
                     .font(.caption)
                     .lineLimit(2)
                     .foregroundStyle(.primary)
-                    if session.debugDiagnostics.count > 1 {
-                        SwiftUI.Text("(\(session.debugDiagnostics.count))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    SwiftUI.HStack(spacing: 4) {
+                        if errorCount > 0 {
+                            SwiftUI.Text("\(errorCount)E")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.red)
+                        }
+                        if warningCount > 0 {
+                            SwiftUI.Text("\(warningCount)W")
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
                     }
                 }
             }
             .buttonStyle(.plain)
             #if os(tvOS) || os(watchOS)
-            .sheet(isPresented: $showDiagnosticsPopover) {
-                diagnosticListPopover
+            .sheet(isPresented: $showDiagnosticsDrawer) {
+                diagnosticListDrawer(items: items)
             }
             #else
-            .popover(isPresented: $showDiagnosticsPopover) {
-                diagnosticListPopover
+            .popover(isPresented: $showDiagnosticsDrawer) {
+                diagnosticListDrawer(items: items)
             }
             #endif
 
             SwiftUI.Button {
-                showDiagnosticsPopover = false
-                session.clearDiagnostics()
+                showDiagnosticsDrawer = false
+                dismissedSessionRevision = session.diagnosticsRevision
+                dismissedConsoleRevision = session.engine.consoleDiagnosticsRevision
             } label: {
                 SwiftUI.Image(systemName: "xmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -542,65 +671,126 @@ private struct FyreDiagnosticsOverlay: View {
     }
 
     @ViewBuilder
-    private var diagnosticListPopover: some View {
+    private func diagnosticListDrawer(items: [FyreDebugDiagnostic]) -> some View {
+        let filtered = filteredDiagnostics
         SwiftUI.VStack(alignment: .leading, spacing: 0) {
             SwiftUI.HStack {
-                SwiftUI.Text("Fyre Diagnostics (\(session.debugDiagnostics.count))")
+                SwiftUI.Text("Fyre Diagnostics (\(items.count))")
                     .font(.headline)
                 SwiftUI.Spacer()
                 SwiftUI.Button("Clear") {
-                    showDiagnosticsPopover = false
+                    showDiagnosticsDrawer = false
+                    dismissedSessionRevision = nil
+                    dismissedConsoleRevision = nil
                     session.clearDiagnostics()
+                    session.engine.clearConsoleDiagnostics()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
             }
             .padding(12)
 
+            if let devTools = session.engine.activeDevToolsInfo {
+                devToolsStatusRow(devTools)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+            }
+
+            SwiftUI.ScrollView(.horizontal, showsIndicators: false) {
+                SwiftUI.HStack(spacing: 6) {
+                    ForEach(Filter.allCases) { filter in
+                        let isSelected = selectedFilter == filter
+                        SwiftUI.Button(filter.rawValue) {
+                            selectedFilter = filter
+                        }
+                        .font(.caption2.weight(isSelected ? .semibold : .regular))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            isSelected ? SwiftUI.Color.accentColor.opacity(0.22) : SwiftUI.Color.secondary.opacity(0.12),
+                            in: SwiftUI.Capsule()
+                        )
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
+
             SwiftUI.Divider()
 
             SwiftUI.ScrollView {
-                SwiftUI.VStack(alignment: .leading, spacing: 10) {
-                    ForEach(session.debugDiagnostics.reversed()) { diag in
-                        SwiftUI.VStack(alignment: .leading, spacing: 4) {
-                            SwiftUI.HStack(spacing: 6) {
-                                SwiftUI.Image(
-                                    systemName: diag.severity == .error
-                                        ? "xmark.octagon.fill"
-                                        : "exclamationmark.triangle.fill"
-                                )
-                                .foregroundStyle(diag.severity == .error ? .red : .orange)
-                                SwiftUI.Text(diag.code ?? diag.category.uppercased())
-                                    .font(.caption.monospaced().bold())
-                                SwiftUI.Text(diag.category)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            SwiftUI.Text(diag.message)
-                                .font(.caption)
-                                #if os(iOS) || os(macOS) || os(visionOS)
-                                .textSelection(.enabled)
-                                #endif
-                            if let hint = diag.hint, !hint.isEmpty {
-                                SwiftUI.Text("Hint: \(hint)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                if filtered.isEmpty {
+                    SwiftUI.Text("No diagnostics in '\(selectedFilter.rawValue)'.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(20)
+                } else {
+                    SwiftUI.VStack(alignment: .leading, spacing: 10) {
+                        ForEach(filtered.reversed()) { diag in
+                            SwiftUI.VStack(alignment: .leading, spacing: 4) {
+                                SwiftUI.HStack(spacing: 6) {
+                                    SwiftUI.Image(
+                                        systemName: diag.severity == .error
+                                            ? "xmark.octagon.fill"
+                                            : "exclamationmark.triangle.fill"
+                                    )
+                                    .foregroundStyle(diag.severity == .error ? .red : .orange)
+                                    SwiftUI.Text(diag.code ?? diag.category.uppercased())
+                                        .font(.caption.monospaced().bold())
+                                    SwiftUI.Text(diag.category)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                SwiftUI.Text(diag.message)
+                                    .font(.caption)
                                     #if os(iOS) || os(macOS) || os(visionOS)
                                     .textSelection(.enabled)
                                     #endif
+                                if let hint = diag.hint, !hint.isEmpty {
+                                    SwiftUI.Text("Hint: \(hint)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        #if os(iOS) || os(macOS) || os(visionOS)
+                                        .textSelection(.enabled)
+                                        #endif
+                                }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.quinary, in: SwiftUI.RoundedRectangle(cornerRadius: 8))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .background(.quinary, in: SwiftUI.RoundedRectangle(cornerRadius: 8))
                     }
+                    .padding(12)
                 }
-                .padding(12)
             }
         }
         #if !os(watchOS)
-        .frame(minWidth: 380, maxWidth: 480, minHeight: 220, maxHeight: 380)
+        .frame(minWidth: 400, maxWidth: 500, minHeight: 240, maxHeight: 420)
         #endif
+    }
+
+    @ViewBuilder
+    private func devToolsStatusRow(_ info: FyreDevToolsInfo) -> some View {
+        SwiftUI.HStack(spacing: 6) {
+            SwiftUI.Circle()
+                .fill(SwiftUI.Color.green)
+                .frame(width: 7, height: 7)
+            SwiftUI.Text(
+                info.inspectorURL?.absoluteString ?? "DevTools port \(info.port)"
+            )
+            .font(.caption2.monospaced())
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .foregroundStyle(.secondary)
+            #if os(iOS) || os(macOS) || os(visionOS)
+            .textSelection(.enabled)
+            #endif
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.quinary, in: SwiftUI.RoundedRectangle(cornerRadius: 6))
     }
 }
 #endif

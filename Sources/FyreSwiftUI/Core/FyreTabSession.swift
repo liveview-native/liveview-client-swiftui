@@ -38,7 +38,6 @@ public struct FyreDebugDiagnostic: Identifiable, Sendable, Equatable {
 @Observable
 @MainActor
 public final class FyreTabSession: Identifiable {
-    private static let logger = Logger(subsystem: "FyreSwiftUI", category: "TabSession")
     private static let maxDiagnostics = 20
     private static let maxHistoryTraversalSteps = 1_024
 
@@ -70,6 +69,22 @@ public final class FyreTabSession: Identifiable {
 
     /// Bounded ring of recent diagnostic messages (capped at 20 entries).
     public var debugDiagnostics: [FyreDebugDiagnostic] = []
+
+    /// Monotonically incremented whenever a new diagnostic is recorded, enabling
+    /// dismissible overlays to resurface reliably even after the 20-entry ring wraps.
+    public private(set) var diagnosticsRevision: UInt64 = 0
+
+    #if DEBUG
+    /// Node currently highlighted by DevTools `Overlay.highlightNode` inspection, if any.
+    public private(set) var highlightedNodeID: FyreNodeID?
+
+    /// Optional custom label displayed in the DevTools highlight callout pill.
+    public private(set) var highlightLabel: String?
+
+    /// Incremented on geometry flushes ONLY while ``highlightedNodeID`` is active
+    /// so the DevTools highlight overlay tracks layout updates with zero overhead when off.
+    public private(set) var geometryRevision: UInt64 = 0
+    #endif
 
     /// Description of the most recent navigation failure, cleared on successful navigation.
     public var lastNavigationError: String?
@@ -243,6 +258,14 @@ public final class FyreTabSession: Identifiable {
         if pendingFocusNodeID != nil {
             pendingFocusNodeID = nil
         }
+        #if DEBUG
+        if highlightedNodeID != nil {
+            highlightedNodeID = nil
+        }
+        if highlightLabel != nil {
+            highlightLabel = nil
+        }
+        #endif
         fyreViewMountCount = 0
         mountedModalCounts.removeAll()
         mountedDestinationCounts.removeAll()
@@ -323,6 +346,12 @@ public final class FyreTabSession: Identifiable {
             if isFreshReset {
                 pendingGeometryUpdates.removeAll(keepingCapacity: true)
                 lastHoverStateByNode.removeAll(keepingCapacity: true)
+                #if DEBUG
+                if highlightedNodeID != nil {
+                    highlightedNodeID = nil
+                    highlightLabel = nil
+                }
+                #endif
             }
             if wasAwaitingResync {
                 awaitingResyncReset = false
@@ -999,6 +1028,11 @@ public final class FyreTabSession: Identifiable {
 
         guard !batch.isEmpty else { return }
         geometry.updateNodes(batch)
+        #if DEBUG
+        if highlightedNodeID != nil {
+            geometryRevision &+= 1
+        }
+        #endif
         notifyLayoutUpdated()
     }
 
@@ -1020,6 +1054,20 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
+    // MARK: - DevTools Node Highlighting (DEBUG only)
+
+    #if DEBUG
+    /// Highlights (or clears when `nil`) a node in the live `FyreView` overlay using
+    /// its current `GeometrySnapshot` bounding box (mirrors CDP `Overlay.highlightNode`).
+    public func setHighlightedNode(_ nodeID: FyreNodeID?, label: String? = nil) {
+        highlightedNodeID = nodeID
+        highlightLabel = nodeID == nil ? nil : label
+        if nodeID != nil {
+            geometryRevision &+= 1
+        }
+    }
+    #endif
+
     // MARK: - Diagnostics
 
     /// Records a diagnostic entry (capped at 20 entries) and optionally logs it via `os.Logger`.
@@ -1034,13 +1082,14 @@ public final class FyreTabSession: Identifiable {
         if logToOSLog {
             switch severity {
             case .info:
-                Self.logger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
+                FyreLoggers.dom.info("[\(category, privacy: .public)] \(message, privacy: .public)")
             case .warning:
-                Self.logger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
+                FyreLoggers.dom.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
             case .error:
-                Self.logger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
+                FyreLoggers.dom.error("[\(category, privacy: .public)] \(message, privacy: .public)")
             }
         }
+        diagnosticsRevision &+= 1
         debugDiagnostics.append(
             FyreDebugDiagnostic(
                 severity: severity,

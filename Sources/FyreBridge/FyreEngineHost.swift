@@ -66,6 +66,74 @@ public protocol FyreHapticsCapability: FyreCapabilityProvider {
     func trigger(kind: String) async
 }
 
+/// Raw image payload fetched by a ``FyreImageResourceFetcher``.
+public struct FyreImageFetchResponse: Sendable, Equatable {
+    public let data: Data
+    public let mimeType: String?
+    public let statusCode: Int?
+
+    public init(data: Data, mimeType: String? = nil, statusCode: Int? = nil) {
+        self.data = data
+        self.mimeType = mimeType
+        self.statusCode = statusCode
+    }
+}
+
+/// Fetches raw image bytes for `<AsyncImage>` and native media surfaces.
+///
+/// Hosts backed by Crane can provide an implementation wired to the browser profile's
+/// authenticated network stack (cookies, TLS trust store, proxies); otherwise
+/// `FyreSwiftUI` falls back to its built-in `URLSession` fetcher.
+public protocol FyreImageResourceFetcher: Sendable {
+    func fetchImageData(from url: URL, maxBytes: Int) async throws -> FyreImageFetchResponse
+}
+
+/// Configuration for starting an embedded DevTools / MCP server in development builds.
+public struct FyreDevToolsOptions: Sendable, Equatable {
+    public var enabled: Bool
+    public var host: String
+    public var port: UInt16
+    public var enableMCP: Bool
+    public var mcpPort: UInt16
+
+    public static let disabled = FyreDevToolsOptions(enabled: false)
+    public static let standard = FyreDevToolsOptions()
+
+    public init(
+        enabled: Bool = true,
+        host: String = "127.0.0.1",
+        port: UInt16 = 9222,
+        enableMCP: Bool = false,
+        mcpPort: UInt16 = 0
+    ) {
+        self.enabled = enabled
+        self.host = host
+        self.port = port
+        self.enableMCP = enableMCP
+        self.mcpPort = mcpPort
+    }
+}
+
+/// Active connection endpoints returned when a host starts its DevTools / MCP server.
+public struct FyreDevToolsInfo: Sendable, Equatable {
+    public let inspectorURL: URL?
+    public let frontendURL: URL?
+    public let mcpURL: URL?
+    public let port: UInt16
+
+    public init(
+        inspectorURL: URL? = nil,
+        frontendURL: URL? = nil,
+        mcpURL: URL? = nil,
+        port: UInt16 = 0
+    ) {
+        self.inspectorURL = inspectorURL
+        self.frontendURL = frontendURL
+        self.mcpURL = mcpURL
+        self.port = port
+    }
+}
+
 /// Receives asynchronous render, navigation, dialog, and console events from a ``FyreEngineHost``.
 public protocol FyreHostDelegate: AnyObject, Sendable {
     func hostDidEmitCommit(_ commit: RenderCommit)
@@ -79,8 +147,17 @@ public protocol FyreHostDelegate: AnyObject, Sendable {
 public protocol FyreEngineHost: AnyObject, Sendable {
     var delegate: (any FyreHostDelegate)? { get set }
 
+    /// Optional host-supplied image resource fetcher (e.g. Crane's cookie-aware network stack).
+    var imageResourceFetcher: (any FyreImageResourceFetcher)? { get }
+
     func start() async throws
     func shutdown() async
+
+    /// Starts the host's DevTools / MCP server (if supported by the host) and returns its endpoints.
+    func startDevTools(_ options: FyreDevToolsOptions) async throws -> FyreDevToolsInfo?
+
+    /// Stops any active DevTools / MCP server cleanly before ``shutdown()``.
+    func stopDevTools() async
 
     func createTab(initialURL: URL?, geometry: GeometrySnapshot) async throws -> FyreTabID
     func closeTab(_ tabID: FyreTabID) async
@@ -108,6 +185,12 @@ public protocol FyreEngineHost: AnyObject, Sendable {
 }
 
 public extension FyreEngineHost {
+    var imageResourceFetcher: (any FyreImageResourceFetcher)? { nil }
+
+    func startDevTools(_ options: FyreDevToolsOptions) async throws -> FyreDevToolsInfo? { nil }
+
+    func stopDevTools() async {}
+
     /// Traverses session history by `delta` steps (negative for back, positive for forward).
     ///
     /// Hosts that support atomic multi-step traversal should override this method.

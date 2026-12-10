@@ -174,8 +174,18 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    public enum LifecycleEvent: Sendable, Equatable {
+        case hostStart
+        case devToolsStart(FyreDevToolsOptions)
+        case devToolsStop
+        case hostShutdown
+    }
+
     private struct State: Sendable {
         weak var delegate: (any FyreHostDelegate)?
+        var customImageResourceFetcher: (any FyreImageResourceFetcher)?
+        var stubDevToolsInfo: FyreDevToolsInfo?
+        var stubDevToolsStartError: (any Error)?
         var isStarted: Bool = false
         var isShutdown: Bool = false
         var nextTabID: FyreTabID = 1
@@ -191,6 +201,9 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         var recordedInputs: [RecordedInput] = []
         var recordedNavigations: [RecordedNavigation] = []
         var recordedDialogResponses: [RecordedDialogResponse] = []
+        var recordedDevToolsStarts: [FyreDevToolsOptions] = []
+        var devToolsStopCount: Int = 0
+        var lifecycleTrace: [LifecycleEvent] = []
         var resyncRequestCount: Int = 0
         var layoutUpdateCount: Int = 0
         var preferencesHistory: [FyreUserPreferences] = []
@@ -219,10 +232,62 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    public var imageResourceFetcher: (any FyreImageResourceFetcher)? {
+        get {
+            state.withLock { $0.customImageResourceFetcher }
+        }
+        set {
+            state.withLock { $0.customImageResourceFetcher = newValue }
+        }
+    }
+
+    public func setStubDevToolsInfo(_ info: FyreDevToolsInfo?) {
+        state.withLock { $0.stubDevToolsInfo = info }
+    }
+
+    public func setStubDevToolsStartError(_ error: (any Error)?) {
+        state.withLock { $0.stubDevToolsStartError = error }
+    }
+
     public func start() async throws {
         state.withLock { state in
             state.isStarted = true
             state.isShutdown = false
+            state.lifecycleTrace.append(.hostStart)
+        }
+    }
+
+    public func startDevTools(_ options: FyreDevToolsOptions) async throws -> FyreDevToolsInfo? {
+        try state.withLock { state in
+            guard !state.isShutdown else {
+                throw ProgrammaticMockHostError.hostShutDown
+            }
+            state.recordedDevToolsStarts.append(options)
+            state.lifecycleTrace.append(.devToolsStart(options))
+            if let error = state.stubDevToolsStartError {
+                throw error
+            }
+            if let stub = state.stubDevToolsInfo {
+                return stub
+            }
+            let effectivePort: UInt16 = options.port == 0 ? 9222 : options.port
+            let inspectorURL = URL(string: "ws://\(options.host):\(effectivePort)/devtools/browser/mock")
+            let mcpURL: URL? = options.enableMCP
+                ? URL(string: "http://\(options.host):\(options.mcpPort == 0 ? 9223 : options.mcpPort)/mcp")
+                : nil
+            return FyreDevToolsInfo(
+                inspectorURL: inspectorURL,
+                frontendURL: URL(string: "http://\(options.host):\(effectivePort)/json"),
+                mcpURL: mcpURL,
+                port: effectivePort
+            )
+        }
+    }
+
+    public func stopDevTools() async {
+        state.withLock { state in
+            state.devToolsStopCount += 1
+            state.lifecycleTrace.append(.devToolsStop)
         }
     }
 
@@ -234,6 +299,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         ) = state.withLock { state in
             state.isStarted = false
             state.isShutdown = true
+            state.lifecycleTrace.append(.hostShutdown)
             state.openTabs.removeAll()
             state.openTabSet.removeAll()
             state.initialURLs.removeAll()
@@ -429,6 +495,18 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         state.withLock { $0.recordedDialogResponses }
     }
 
+    public var recordedDevToolsStarts: [FyreDevToolsOptions] {
+        state.withLock { $0.recordedDevToolsStarts }
+    }
+
+    public var devToolsStopCount: Int {
+        state.withLock { $0.devToolsStopCount }
+    }
+
+    public var lifecycleTrace: [LifecycleEvent] {
+        state.withLock { $0.lifecycleTrace }
+    }
+
     public var resyncRequestCount: Int {
         state.withLock { $0.resyncRequestCount }
     }
@@ -573,6 +651,9 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.recordedInputs.removeAll()
             state.recordedNavigations.removeAll()
             state.recordedDialogResponses.removeAll()
+            state.recordedDevToolsStarts.removeAll()
+            state.devToolsStopCount = 0
+            state.lifecycleTrace.removeAll()
             state.resyncRequestCount = 0
             state.layoutUpdateCount = 0
             state.preferencesHistory.removeAll()
