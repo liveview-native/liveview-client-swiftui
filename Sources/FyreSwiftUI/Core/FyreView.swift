@@ -17,6 +17,9 @@ public struct FyreView: View {
     @State private var ownedSession: FyreTabSession?
     @State private var startupError: String?
     @State private var promptInputText: String = ""
+    #if DEBUG
+    @State private var showDiagnosticsPopover: Bool = false
+    #endif
 
     @Namespace private var fyreNamespace
 
@@ -102,7 +105,11 @@ public struct FyreView: View {
             }
             .onAppear {
                 syncPreferences()
+                session.noteFyreViewMounted(true)
                 session.setVisibility(scenePhase == .active)
+            }
+            .onDisappear {
+                session.noteFyreViewMounted(false)
             }
             .onChange(of: colorScheme) { _, _ in
                 syncPreferences()
@@ -298,17 +305,37 @@ public struct FyreView: View {
     @ViewBuilder
     private func diagnosticPill(for session: FyreTabSession) -> some View {
         let latest = session.debugDiagnostics.last
+        let hasError = session.debugDiagnostics.contains { $0.severity == .error }
         SwiftUI.HStack(spacing: 8) {
-            SwiftUI.Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.yellow)
-            SwiftUI.Text(
-                latest.map { "[\($0.category)] \($0.message)" }
-                    ?? "\(session.debugDiagnostics.count) diagnostics"
-            )
-            .font(.caption)
-            .lineLimit(2)
-            .foregroundStyle(.primary)
             SwiftUI.Button {
+                showDiagnosticsPopover.toggle()
+            } label: {
+                SwiftUI.HStack(spacing: 8) {
+                    SwiftUI.Image(
+                        systemName: hasError ? "xmark.octagon.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(hasError ? .red : .yellow)
+                    SwiftUI.Text(
+                        latest.map { "[\($0.code ?? $0.category)] \($0.message)" }
+                            ?? "\(session.debugDiagnostics.count) diagnostics"
+                    )
+                    .font(.caption)
+                    .lineLimit(2)
+                    .foregroundStyle(.primary)
+                    if session.debugDiagnostics.count > 1 {
+                        SwiftUI.Text("(\(session.debugDiagnostics.count))")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showDiagnosticsPopover) {
+                diagnosticListPopover(for: session)
+            }
+
+            SwiftUI.Button {
+                showDiagnosticsPopover = false
                 session.clearDiagnostics()
             } label: {
                 SwiftUI.Image(systemName: "xmark.circle.fill")
@@ -321,6 +348,62 @@ public struct FyreView: View {
         .padding(.vertical, 8)
         .background(.ultraThinMaterial, in: SwiftUI.Capsule())
         .shadow(radius: 4)
+    }
+
+    @ViewBuilder
+    private func diagnosticListPopover(for session: FyreTabSession) -> some View {
+        SwiftUI.VStack(alignment: .leading, spacing: 0) {
+            SwiftUI.HStack {
+                SwiftUI.Text("Fyre Diagnostics (\(session.debugDiagnostics.count))")
+                    .font(.headline)
+                SwiftUI.Spacer()
+                SwiftUI.Button("Clear") {
+                    showDiagnosticsPopover = false
+                    session.clearDiagnostics()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(12)
+
+            SwiftUI.Divider()
+
+            SwiftUI.ScrollView {
+                SwiftUI.VStack(alignment: .leading, spacing: 10) {
+                    ForEach(session.debugDiagnostics.reversed()) { diag in
+                        SwiftUI.VStack(alignment: .leading, spacing: 4) {
+                            SwiftUI.HStack(spacing: 6) {
+                                SwiftUI.Image(
+                                    systemName: diag.severity == .error
+                                        ? "xmark.octagon.fill"
+                                        : "exclamationmark.triangle.fill"
+                                )
+                                .foregroundStyle(diag.severity == .error ? .red : .orange)
+                                SwiftUI.Text(diag.code ?? diag.category.uppercased())
+                                    .font(.caption.monospaced().bold())
+                                SwiftUI.Text(diag.category)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            SwiftUI.Text(diag.message)
+                                .font(.caption)
+                                .textSelection(.enabled)
+                            if let hint = diag.hint, !hint.isEmpty {
+                                SwiftUI.Text("Hint: \(hint)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(.quinary, in: SwiftUI.RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .frame(minWidth: 380, maxWidth: 480, minHeight: 220, maxHeight: 380)
     }
     #endif
 }

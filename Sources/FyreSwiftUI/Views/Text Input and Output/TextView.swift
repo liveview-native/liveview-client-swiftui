@@ -23,6 +23,7 @@ struct TextView: View {
     let node: FyreNode
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     private let isNested: Bool
 
@@ -86,6 +87,7 @@ struct TextView: View {
         let baseText = buildText(using: modifierParser)
         if let style = node.style, !style.isEmpty, let modifierParser {
             let parsed = modifierParser.parse(style)
+            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
             let (modifiedText, viewModifiers) = parsed.applyToText(baseText)
             modifiedText.modifier(viewModifiers)
         } else {

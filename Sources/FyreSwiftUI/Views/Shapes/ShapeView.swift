@@ -19,6 +19,7 @@ struct ShapeView: View {
     let node: FyreNode
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     var body: some View {
         switch node.tagName {
@@ -42,7 +43,9 @@ struct ShapeView: View {
     @ViewBuilder
     private func render<S: SwiftUI.Shape>(_ shape: S) -> some View {
         if let style = node.style, !style.isEmpty, let modifierParser {
-            modifierParser.parse(style).applyToShape(shape)
+            let parsed = modifierParser.parse(style)
+            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
+            parsed.applyToShape(shape)
         } else {
             shape
         }

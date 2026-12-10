@@ -74,7 +74,15 @@ public struct FyreRenderContext: @unchecked Sendable {
     @MainActor
     public func activate(_ nodeID: FyreNodeID) {
         guard let session else {
-            Self.logger.debug("Ignored activate(\(nodeID)) in detached FyreRenderContext")
+            FyreDiagnostics.emit(
+                severity: .error,
+                category: .environment,
+                code: "FYRE-ENV-001",
+                message: "Ignored activate(\(nodeID)) in detached FyreRenderContext (no active FyreTabSession).",
+                hint: "Host this view inside FyreView or attach .fyreSessionEnvironment(session).",
+                node: node,
+                dedupeKey: "detached-activate:\(nodeID)"
+            )
             return
         }
         session.activate(nodeID)
@@ -83,7 +91,15 @@ public struct FyreRenderContext: @unchecked Sendable {
     @MainActor
     public func editControl(_ nodeID: FyreNodeID, state: FyreControlState) {
         guard let session else {
-            Self.logger.debug("Ignored editControl(\(nodeID)) in detached FyreRenderContext")
+            FyreDiagnostics.emit(
+                severity: .error,
+                category: .environment,
+                code: "FYRE-ENV-001",
+                message: "Ignored editControl(\(nodeID)) in detached FyreRenderContext (no active FyreTabSession).",
+                hint: "Host this view inside FyreView or attach .fyreSessionEnvironment(session).",
+                node: node,
+                dedupeKey: "detached-edit:\(nodeID)"
+            )
             return
         }
         session.editControl(nodeID, state: state)

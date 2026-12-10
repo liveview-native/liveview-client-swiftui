@@ -239,15 +239,40 @@ public enum AnyRuntimeViewModifierError: Error, LocalizedError {
 
 // MARK: - Parsed Modifier
 
+/// Describes why a modifier call in `style="..."` could not be resolved.
+public struct ModifierResolutionIssue: Sendable, Equatable {
+    public let code: String
+    public let name: String
+    public let rawSyntax: String
+    public let message: String
+    public let hint: String
+
+    public init(
+        code: String,
+        name: String,
+        rawSyntax: String,
+        message: String,
+        hint: String
+    ) {
+        self.code = code
+        self.name = name
+        self.rawSyntax = rawSyntax
+        self.message = message
+        self.hint = hint
+    }
+}
+
 /// A single parsed modifier with all possible context-specific representations.
 /// Each view type tries its context-specific version first, then falls back
 /// to the generic view modifier.
 public struct ParsedModifier: @unchecked Sendable {
     public let name: String
+    public let rawSyntax: String
     public let textModifier: AnyRuntimeTextModifier?
     public let imageModifier: AnyRuntimeImageModifier?
     public let shapeModifier: AnyRuntimeShapeModifier?
     public let viewModifier: AnyRuntimeViewModifier?
+    public let issue: ModifierResolutionIssue?
 
     @MainActor
     public init(_ node: FunctionCallExprSyntax, registry: FyreElementRegistry) {
@@ -260,19 +285,52 @@ public struct ParsedModifier: @unchecked Sendable {
             modifierName = ""
         }
         self.name = modifierName
+        let callSnippet = "\(modifierName)(\(node.arguments.trimmedDescription))"
+        self.rawSyntax = callSnippet
 
-        let textMod = registry.resolveTextModifier(named: modifierName, syntax: node)
-        let imageMod = registry.resolveImageModifier(named: modifierName, syntax: node)
-        let shapeMod = registry.resolveShapeModifier(named: modifierName, syntax: node)
-        let viewMod = registry.resolveViewModifier(named: modifierName, syntax: node)
+        let textResult = registry.resolveTextModifierWithDiagnostic(named: modifierName, syntax: node)
+        let imageResult = registry.resolveImageModifierWithDiagnostic(named: modifierName, syntax: node)
+        let shapeResult = registry.resolveShapeModifierWithDiagnostic(named: modifierName, syntax: node)
+        let viewResult = registry.resolveViewModifierWithDiagnostic(named: modifierName, syntax: node)
 
-        self.textModifier = textMod
-        self.imageModifier = imageMod
-        self.shapeModifier = shapeMod
-        self.viewModifier = viewMod
+        self.textModifier = textResult.modifier
+        self.imageModifier = imageResult.modifier
+        self.shapeModifier = shapeResult.modifier
+        self.viewModifier = viewResult.modifier
 
-        if textMod == nil && imageMod == nil && shapeMod == nil && viewMod == nil && !modifierName.isEmpty {
-            modifierLogger.warning("No matching modifier for '\(modifierName)'")
+        if textResult.modifier == nil
+            && imageResult.modifier == nil
+            && shapeResult.modifier == nil
+            && viewResult.modifier == nil
+            && !modifierName.isEmpty
+        {
+            let resolvedIssue: ModifierResolutionIssue
+            if registry.hasAnyModifier(named: modifierName) {
+                let underlyingError = viewResult.lastError
+                    ?? textResult.lastError
+                    ?? imageResult.lastError
+                    ?? shapeResult.lastError
+                let reason = underlyingError?.localizedDescription ?? "arguments did not match any supported overload"
+                resolvedIssue = ModifierResolutionIssue(
+                    code: "FYRE-MOD-002",
+                    name: modifierName,
+                    rawSyntax: callSnippet,
+                    message: "Invalid arguments for modifier '\(callSnippet)': \(reason) — skipped.",
+                    hint: "Check the SwiftUI parameter labels and value types for '.\(modifierName)(...)'."
+                )
+            } else {
+                resolvedIssue = ModifierResolutionIssue(
+                    code: "FYRE-MOD-001",
+                    name: modifierName,
+                    rawSyntax: callSnippet,
+                    message: "Unsupported or unknown modifier '\(callSnippet)' — skipped.",
+                    hint: "Verify spelling, check whether '.\(modifierName)' is available on this OS/platform, or register a custom modifier on FyreElementRegistry."
+                )
+            }
+            self.issue = resolvedIssue
+            modifierLogger.warning("\(resolvedIssue.message, privacy: .public)")
+        } else {
+            self.issue = nil
         }
     }
 }
@@ -291,19 +349,14 @@ public struct ParsedModifierCollection: @unchecked Sendable {
         self.modifiers = modifiers
     }
 
+    /// Structured resolution issues for modifiers that were unknown or had invalid arguments.
+    public var issues: [ModifierResolutionIssue] {
+        modifiers.compactMap(\.issue)
+    }
+
     /// Names of parsed modifiers that failed to resolve in any modifier domain.
     public var unresolvedModifierNames: [String] {
-        modifiers.compactMap { modifier in
-            guard !modifier.name.isEmpty,
-                  modifier.textModifier == nil,
-                  modifier.imageModifier == nil,
-                  modifier.shapeModifier == nil,
-                  modifier.viewModifier == nil
-            else {
-                return nil
-            }
-            return modifier.name
-        }
+        issues.map(\.name)
     }
 
     /// All modifiers that have `RuntimeViewModifier` conformance.
@@ -327,6 +380,15 @@ public struct ParsedModifierCollection: @unchecked Sendable {
             if barrierReached {
                 if let viewMod = modifier.viewModifier {
                     remainingViewModifiers.append(viewMod)
+                } else if modifier.textModifier != nil {
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .modifier,
+                        code: "FYRE-MOD-003",
+                        message: "Text-only modifier '\(modifier.rawSyntax)' cannot be applied after a View modifier — skipped.",
+                        hint: "Move '.\(modifier.name)(...)' before any generic View modifiers (like .padding or .background) in style=\"...\".",
+                        dedupeKey: "mod-text-order:\(modifier.rawSyntax)"
+                    )
                 }
             } else if let textMod = modifier.textModifier {
                 result = textMod.textBody(content: result)
@@ -334,8 +396,15 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                 barrierReached = true
                 if let viewMod = modifier.viewModifier {
                     remainingViewModifiers.append(viewMod)
-                } else {
-                    modifierLogger.warning("Modifier '\(modifier.name)' has no Text or View conformance")
+                } else if modifier.issue == nil {
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .modifier,
+                        code: "FYRE-MOD-003",
+                        message: "Modifier '\(modifier.rawSyntax)' is not supported on <Text> — skipped.",
+                        hint: "This modifier applies only to another element type (such as Image or Shape).",
+                        dedupeKey: "mod-text-compat:\(modifier.rawSyntax)"
+                    )
                 }
             }
         }
@@ -357,6 +426,15 @@ public struct ParsedModifierCollection: @unchecked Sendable {
             if barrierReached {
                 if let viewMod = modifier.viewModifier {
                     remainingViewModifiers.append(viewMod)
+                } else if modifier.imageModifier != nil {
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .modifier,
+                        code: "FYRE-MOD-003",
+                        message: "Image-only modifier '\(modifier.rawSyntax)' cannot be applied after a View modifier — skipped.",
+                        hint: "Move '.\(modifier.name)(...)' (such as .resizable()) before generic View modifiers like .frame() or .padding().",
+                        dedupeKey: "mod-image-order:\(modifier.rawSyntax)"
+                    )
                 }
             } else if let imageMod = modifier.imageModifier {
                 result = imageMod.imageBody(content: result)
@@ -364,8 +442,15 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                 barrierReached = true
                 if let viewMod = modifier.viewModifier {
                     remainingViewModifiers.append(viewMod)
-                } else {
-                    modifierLogger.warning("Modifier '\(modifier.name)' has no Image or View conformance")
+                } else if modifier.issue == nil {
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .modifier,
+                        code: "FYRE-MOD-003",
+                        message: "Modifier '\(modifier.rawSyntax)' is not supported on <Image> — skipped.",
+                        hint: "This modifier applies only to another element type (such as Text or Shape).",
+                        dedupeKey: "mod-image-compat:\(modifier.rawSyntax)"
+                    )
                 }
             }
         }
@@ -388,9 +473,23 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                 if let viewMod = modifier.viewModifier {
                     resultView = AnyView(currentView.modifier(viewMod))
                 } else if modifier.shapeModifier != nil {
-                    modifierLogger.warning("Shape modifier '\(modifier.name)' cannot be applied after a view-returning shape modifier")
-                } else {
-                    modifierLogger.warning("Modifier '\(modifier.name)' has no Shape or View conformance")
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .modifier,
+                        code: "FYRE-MOD-003",
+                        message: "Shape modifier '\(modifier.rawSyntax)' cannot be applied after a view-returning modifier (such as .fill or .stroke) — skipped.",
+                        hint: "Move '.\(modifier.name)(...)' before .fill(), .stroke(), or generic View modifiers.",
+                        dedupeKey: "mod-shape-order:\(modifier.rawSyntax)"
+                    )
+                } else if modifier.issue == nil {
+                    FyreDiagnostics.emit(
+                        severity: .warning,
+                        category: .modifier,
+                        code: "FYRE-MOD-003",
+                        message: "Modifier '\(modifier.rawSyntax)' is not supported on Shape elements — skipped.",
+                        hint: "This modifier applies only to another element type (such as Text or Image).",
+                        dedupeKey: "mod-shape-compat:\(modifier.rawSyntax)"
+                    )
                 }
             } else if let shapeMod = modifier.shapeModifier {
                 let result = shapeMod.shapeBody(content: currentShape)
@@ -402,8 +501,15 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                 }
             } else if let viewMod = modifier.viewModifier {
                 resultView = AnyView(AnyView(currentShape).modifier(viewMod))
-            } else {
-                modifierLogger.warning("Modifier '\(modifier.name)' has no Shape or View conformance")
+            } else if modifier.issue == nil {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .modifier,
+                    code: "FYRE-MOD-003",
+                    message: "Modifier '\(modifier.rawSyntax)' is not supported on Shape elements — skipped.",
+                    hint: "This modifier applies only to another element type (such as Text or Image).",
+                    dedupeKey: "mod-shape-compat:\(modifier.rawSyntax)"
+                )
             }
         }
 

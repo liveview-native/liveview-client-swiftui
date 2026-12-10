@@ -10,10 +10,20 @@ extension FyreNode {
     /// Parses a finite `Double` attribute (rejecting `NaN`, `+infinity`, and `-infinity`).
     public func finiteDouble(for name: String) -> Double? {
         guard let raw = attributeValue(for: name)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty,
-              let parsed = Double(raw),
-              parsed.isFinite
+              !raw.isEmpty
         else {
+            return nil
+        }
+        guard let parsed = Double(raw), parsed.isFinite else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored invalid numeric attribute \(name)=\"\(raw)\" (expected a finite number).",
+                hint: "Provide a finite decimal number for '\(name)' instead of '\(raw)'.",
+                node: self,
+                dedupeKey: "attr-num:\(id):\(name):\(raw)"
+            )
             return nil
         }
         return parsed
@@ -26,7 +36,19 @@ extension FyreNode {
 
     /// Parses a finite non-negative `CGFloat` attribute (`>= 0`).
     public func nonNegativeCGFloat(for name: String) -> CGFloat? {
-        guard let value = finiteDouble(for: name), value >= 0 else {
+        guard let value = finiteDouble(for: name) else {
+            return nil
+        }
+        guard value >= 0 else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored negative attribute \(name)=\"\(value)\" (must be >= 0).",
+                hint: "Provide a non-negative value (>= 0) for '\(name)'.",
+                node: self,
+                dedupeKey: "attr-nonneg:\(id):\(name):\(value)"
+            )
             return nil
         }
         return CGFloat(value)
@@ -34,7 +56,19 @@ extension FyreNode {
 
     /// Parses a finite positive `Double` attribute (`> 0`).
     public func positiveDouble(for name: String) -> Double? {
-        guard let value = finiteDouble(for: name), value > 0 else {
+        guard let value = finiteDouble(for: name) else {
+            return nil
+        }
+        guard value > 0 else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-positive attribute \(name)=\"\(value)\" (must be > 0).",
+                hint: "Provide a positive value (> 0) for '\(name)'.",
+                node: self,
+                dedupeKey: "attr-pos:\(id):\(name):\(value)"
+            )
             return nil
         }
         return value
@@ -69,10 +103,30 @@ extension FyreNode {
 
         let lower = rawMin.isFinite ? rawMin : defaultMin
         let upper = rawMax.isFinite ? rawMax : defaultMax
+        if lower > upper {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Normalized inverted range \(minAttribute)=\(lower) > \(maxAttribute)=\(upper) to \(upper)...\(lower).",
+                hint: "Ensure '\(minAttribute)' is less than or equal to '\(maxAttribute)'.",
+                node: self,
+                dedupeKey: "attr-range-inv:\(id):\(minAttribute):\(lower):\(upper)"
+            )
+        }
         let orderedLower = min(lower, upper)
         let orderedUpper = max(lower, upper)
 
         guard (orderedUpper - orderedLower).isFinite else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Range \(orderedLower)...\(orderedUpper) exceeded finite Double span — fell back to \(defaultMin)...\(defaultMax).",
+                hint: "Reduce the span between '\(minAttribute)' and '\(maxAttribute)'.",
+                node: self,
+                dedupeKey: "attr-range-span:\(id):\(minAttribute)"
+            )
             return min(defaultMin, defaultMax)...max(defaultMin, defaultMax)
         }
         return orderedLower...orderedUpper

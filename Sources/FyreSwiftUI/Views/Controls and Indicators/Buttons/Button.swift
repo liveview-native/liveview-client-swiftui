@@ -21,7 +21,19 @@ struct Button: View {
 
     var body: some View {
         SwiftUI.Button(role: role) {
-            session?.activate(node.id)
+            if let session {
+                session.activate(node.id)
+            } else {
+                FyreDiagnostics.emit(
+                    severity: .error,
+                    category: .environment,
+                    code: "FYRE-ENV-001",
+                    message: "Button tap ignored because FyreTabSession is missing from SwiftUI environment.",
+                    hint: "Host this view inside FyreView or propagate .fyreSessionEnvironment(session) across modal/navigation boundaries.",
+                    node: node,
+                    dedupeKey: "btn-no-session:\(node.id)"
+                )
+            }
         } label: {
             node.childrenViews()
         }

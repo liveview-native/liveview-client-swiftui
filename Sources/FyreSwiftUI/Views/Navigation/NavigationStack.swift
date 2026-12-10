@@ -34,6 +34,15 @@ struct NavigationStack: View {
             )
         } else {
             // Resilient fallback if rendered outside a FyreTabSession environment.
+            let _ = FyreDiagnostics.emit(
+                severity: .warning,
+                category: .environment,
+                code: "FYRE-ENV-001",
+                message: "<NavigationStack> rendered without FyreTabSession in SwiftUI environment — falling back to static children.",
+                hint: "Host this view inside FyreView or attach .fyreSessionEnvironment(session).",
+                node: node,
+                dedupeKey: "navstack-no-session:\(node.id)"
+            )
             node.childrenViews()
         }
     }
@@ -173,6 +182,12 @@ private struct NavigationDestinationContentView: View {
 
             #if os(macOS)
             destinationContent
+                .onAppear {
+                    session.noteDestinationMounted(entryID: entry.id)
+                }
+                .onDisappear {
+                    session.noteDestinationUnmounted(entryID: entry.id)
+                }
                 .sheet(item: sheetBinding) { modalEntry in
                     FyreNavigationModalContentView(
                         entry: modalEntry,
@@ -189,6 +204,12 @@ private struct NavigationDestinationContentView: View {
                 )
             #else
             destinationContent
+                .onAppear {
+                    session.noteDestinationMounted(entryID: entry.id)
+                }
+                .onDisappear {
+                    session.noteDestinationUnmounted(entryID: entry.id)
+                }
                 .sheet(item: sheetBinding) { modalEntry in
                     FyreNavigationModalContentView(
                         entry: modalEntry,
@@ -221,10 +242,18 @@ struct FyreNavigationModalContentView: View {
                 session.navigation.activeSheet?.id == entry.id
                 || session.navigation.activeFullScreenCover?.id == entry.id
             if isTop && isStillPresented, let root = session.store.root {
-                if let stackNode = NavigationStackLookup.find(in: root, preferredID: nil) {
-                    stackNode.childrenViews()
-                } else {
-                    NodeView(node: root)
+                SwiftUI.Group {
+                    if let stackNode = NavigationStackLookup.find(in: root, preferredID: nil) {
+                        stackNode.childrenViews()
+                    } else {
+                        NodeView(node: root)
+                    }
+                }
+                .onAppear {
+                    session.noteModalMounted(entryID: entry.id)
+                }
+                .onDisappear {
+                    session.noteModalUnmounted(entryID: entry.id)
                 }
             } else if let snapshot = session.navigation.snapshot(for: entry.id) {
                 FrozenNavigationSnapshotView(snapshot: snapshot, preferredStackID: nil)

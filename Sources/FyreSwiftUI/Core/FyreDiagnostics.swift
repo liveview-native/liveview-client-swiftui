@@ -1,0 +1,267 @@
+import Foundation
+import os
+
+/// Severity level for a Fyre runtime diagnostic event.
+public enum FyreDiagnosticSeverity: String, Sendable, Comparable, CaseIterable {
+    case info
+    case warning
+    case error
+
+    private var rank: Int {
+        switch self {
+        case .info: return 0
+        case .warning: return 1
+        case .error: return 2
+        }
+    }
+
+    public static func < (lhs: FyreDiagnosticSeverity, rhs: FyreDiagnosticSeverity) -> Bool {
+        lhs.rank < rhs.rank
+    }
+}
+
+/// Functional subsystem category for a Fyre runtime diagnostic event.
+public enum FyreDiagnosticCategory: String, Sendable, CaseIterable {
+    case view
+    case tag
+    case modifier
+    case attribute
+    case navigation
+    case presentation
+    case environment
+    case platform
+    case bridge
+    case commit
+    case event
+    case general
+}
+
+/// A structured, developer-actionable runtime diagnostic emitted whenever Fyre
+/// degrades gracefully instead of crashing (unsupported tag, misparsed modifier,
+/// malformed attribute, missing environment, or stalled SwiftUI navigation/presentation).
+public struct FyreDiagnosticEvent: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let timestamp: Date
+    public let severity: FyreDiagnosticSeverity
+    public let category: FyreDiagnosticCategory
+    public let code: String
+    public let nodeSummary: String?
+    public let message: String
+    public let hint: String?
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        severity: FyreDiagnosticSeverity,
+        category: FyreDiagnosticCategory,
+        code: String,
+        nodeSummary: String? = nil,
+        message: String,
+        hint: String? = nil
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.severity = severity
+        self.category = category
+        self.code = code
+        self.nodeSummary = nodeSummary
+        self.message = message
+        self.hint = hint
+    }
+
+    /// Single-line summary suitable for compact banners and pills.
+    public var compactDescription: String {
+        if let nodeSummary {
+            return "[\(code)] \(nodeSummary): \(message)"
+        }
+        return "[\(code)] \(message)"
+    }
+
+    /// Multi-line developer-friendly console message including the fix hint.
+    public var formattedConsoleLine: String {
+        let level = severity.rawValue.uppercased()
+        var line = "[Fyre \(level)][\(code)][\(category.rawValue)]"
+        if let nodeSummary {
+            line += " \(nodeSummary):"
+        }
+        line += " \(message)"
+        if let hint, !hint.isEmpty {
+            line += "\n  Hint: \(hint)"
+        }
+        return line
+    }
+}
+
+/// Central runtime diagnostics hub for `FyreSwiftUI`.
+///
+/// Whenever `FyreSwiftUI` encounters unsupported markup, invalid modifier syntax,
+/// malformed numeric attributes, missing SwiftUI environment objects, or stalled
+/// native navigation/sheet transitions, it degrades safely AND reports a structured
+/// ``FyreDiagnosticEvent`` through this hub so developers immediately see **what**
+/// went wrong, **where** in the VML tree it occurred, and **how** to fix it.
+@MainActor
+public enum FyreDiagnostics {
+    private static let maxDedupeKeys = 256
+
+    /// Minimum severity emitted to logs and `stderr`.
+    #if DEBUG
+    public static var minimumSeverity: FyreDiagnosticSeverity = .warning
+    #else
+    public static var minimumSeverity: FyreDiagnosticSeverity = .error
+    #endif
+
+    /// Whether formatted diagnostics are mirrored directly to `stderr` so developers
+    /// running via `swift run` or terminal shells immediately see actionable errors
+    /// without opening Console.app. Defaults to `true` in `DEBUG` builds.
+    #if DEBUG
+    public static var mirrorToStderr: Bool = true
+    #else
+    public static var mirrorToStderr: Bool = false
+    #endif
+
+    /// Optional observer callback invoked for every emitted event (used by host apps,
+    /// DevTools console forwarding, and automated tests).
+    public static var onEvent: (@MainActor (FyreDiagnosticEvent) -> Void)?
+
+    private static var seenDedupeKeys: Set<String> = []
+    private static var dedupeOrder: [String] = []
+    private static var loggers: [FyreDiagnosticCategory: Logger] = [:]
+
+    /// Clears the deduplication ring (useful between test runs or hot reloads).
+    public static func resetDeduplication() {
+        seenDedupeKeys.removeAll(keepingCapacity: false)
+        dedupeOrder.removeAll(keepingCapacity: false)
+    }
+
+    /// Formats a concise node identifier such as `<Button#42 id="btn-save">`.
+    public static func describe(_ node: FyreNode) -> String {
+        switch node.kind {
+        case .element:
+            if let elementID = node.attributeValue(for: "id"), !elementID.isEmpty {
+                return "<\(node.tagName)#\(node.id) id=\"\(elementID)\">"
+            }
+            return "<\(node.tagName)#\(node.id)>"
+        case .text:
+            return "#text(\(node.id))"
+        case .template:
+            return "<template#\(node.id)>"
+        default:
+            return "\(node.kind)#\(node.id)"
+        }
+    }
+
+    /// Emits a structured runtime diagnostic to `os.Logger`, `stderr` (when enabled),
+    /// ``onEvent``, and optionally schedules it onto `session.debugDiagnostics`.
+    ///
+    /// Pass `dedupeKey` when emitting from SwiftUI `View.body` or attribute getters so
+    /// repeated re-renders of the same malformed node emit once rather than flooding logs.
+    public static func emit(
+        severity: FyreDiagnosticSeverity,
+        category: FyreDiagnosticCategory,
+        code: String,
+        message: String,
+        hint: String? = nil,
+        node: FyreNode? = nil,
+        session: FyreTabSession? = nil,
+        dedupeKey: String? = nil,
+        deferSessionRecord: Bool = false
+    ) {
+        guard severity >= minimumSeverity else { return }
+
+        if let dedupeKey {
+            guard recordDedupeKey(dedupeKey) else { return }
+        }
+
+        let event = FyreDiagnosticEvent(
+            severity: severity,
+            category: category,
+            code: code,
+            nodeSummary: node.map(describe),
+            message: message,
+            hint: hint
+        )
+
+        let logger = logger(for: category)
+        let consoleLine = event.formattedConsoleLine
+        switch severity {
+        case .info:
+            logger.info("\(consoleLine, privacy: .public)")
+        case .warning:
+            logger.warning("\(consoleLine, privacy: .public)")
+        case .error:
+            logger.error("\(consoleLine, privacy: .public)")
+        }
+
+        if mirrorToStderr {
+            if let data = (consoleLine + "\n").data(using: .utf8) {
+                FileHandle.standardError.write(data)
+            }
+        }
+
+        onEvent?(event)
+
+        if let session {
+            if deferSessionRecord {
+                session.scheduleDiagnostic(
+                    event.compactDescription,
+                    category: category.rawValue,
+                    severity: severity,
+                    code: code,
+                    hint: hint
+                )
+            } else {
+                session.recordDiagnostic(
+                    event.compactDescription,
+                    category: category.rawValue,
+                    severity: severity,
+                    code: code,
+                    hint: hint
+                )
+            }
+        }
+    }
+
+    /// Emits diagnostics for every unresolved or misparsed modifier in `parsed` on `node`.
+    public static func reportModifierIssues(
+        _ parsed: ParsedModifierCollection,
+        style: String,
+        on node: FyreNode,
+        session: FyreTabSession?
+    ) {
+        for issue in parsed.issues {
+            let dedupeKey = "mod:\(node.id):\(issue.code):\(issue.name):\(issue.rawSyntax)"
+            emit(
+                severity: .warning,
+                category: .modifier,
+                code: issue.code,
+                message: issue.message,
+                hint: issue.hint,
+                node: node,
+                session: session,
+                dedupeKey: dedupeKey,
+                deferSessionRecord: true
+            )
+        }
+    }
+
+    private static func recordDedupeKey(_ key: String) -> Bool {
+        guard seenDedupeKeys.insert(key).inserted else {
+            return false
+        }
+        dedupeOrder.append(key)
+        if dedupeOrder.count > maxDedupeKeys {
+            let evicted = dedupeOrder.removeFirst()
+            seenDedupeKeys.remove(evicted)
+        }
+        return true
+    }
+
+    private static func logger(for category: FyreDiagnosticCategory) -> Logger {
+        if let existing = loggers[category] {
+            return existing
+        }
+        let created = Logger(subsystem: "dev.fyre.swiftui", category: category.rawValue)
+        loggers[category] = created
+        return created
+    }
+}

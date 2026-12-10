@@ -857,3 +857,187 @@ struct ResiliencyTests {
     }
     #endif
 }
+
+@Suite("FyreDiagnostics & Presentation Watchdog Tests", .serialized)
+@MainActor
+struct FyreDiagnosticsTests {
+
+    @Test("Emits actionable FYRE-TAG-002 casing suggestion and FYRE-TAG-001 for unknown tags")
+    func unknownAndMiscasedTagsEmitActionableDiagnostics() async throws {
+        FyreDiagnostics.resetDeduplication()
+        let prevStderr = FyreDiagnostics.mirrorToStderr
+        FyreDiagnostics.mirrorToStderr = false
+        var events: [FyreDiagnosticEvent] = []
+        FyreDiagnostics.onEvent = { events.append($0) }
+        defer {
+            FyreDiagnostics.onEvent = nil
+            FyreDiagnostics.mirrorToStderr = prevStderr
+            FyreDiagnostics.resetDeduplication()
+        }
+
+        let host = LocalVMLMockHost()
+        host.registerRoute("/diag-tags", vml: """
+        <VStack>
+            <vstack id="bad-case"><Text>Oops lowercase</Text></vstack>
+            <NonExistentWidget id="bad-tag"><Text>Unknown</Text></NonExistentWidget>
+        </VStack>
+        """)
+        let engine = FyreEngine(host: host, registry: .standard())
+        let url = try #require(URL(string: "https://fyre.local/diag-tags"))
+        let session = try await engine.openTab(url: url)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let renderer = ImageRenderer(content: FyreView(session: session).frame(width: 400, height: 300))
+        #expect(renderer.cgImage != nil)
+
+        let caseEvent = try #require(events.first { $0.code == "FYRE-TAG-002" && $0.message.contains("vstack") })
+        #expect(caseEvent.message.contains("Did you mean '<VStack>'?"))
+        #expect(caseEvent.nodeSummary?.contains("bad-case") == true)
+
+        let unknownEvent = try #require(events.first { $0.code == "FYRE-TAG-001" && $0.message.contains("NonExistentWidget") })
+        #expect(unknownEvent.message.contains("NonExistentWidget"))
+        #expect(unknownEvent.hint?.contains("registerView") == true)
+
+        await engine.shutdown()
+    }
+
+    @Test("Distinguishes unknown modifiers (FYRE-MOD-001), bad arguments (FYRE-MOD-002), and ordering mismatches (FYRE-MOD-003)")
+    func modifierResolutionDiagnosticsCoverUnknownBadArgsAndOrdering() async throws {
+        FyreDiagnostics.resetDeduplication()
+        let prevStderr = FyreDiagnostics.mirrorToStderr
+        FyreDiagnostics.mirrorToStderr = false
+        var events: [FyreDiagnosticEvent] = []
+        FyreDiagnostics.onEvent = { events.append($0) }
+        defer {
+            FyreDiagnostics.onEvent = nil
+            FyreDiagnostics.mirrorToStderr = prevStderr
+            FyreDiagnostics.resetDeduplication()
+        }
+
+        let host = LocalVMLMockHost()
+        host.registerRoute("/diag-mods", vml: """
+        <VStack>
+            <Text id="t1" style="madeUpModifier(42).opacity(notAnArg: true).bold()">Hello</Text>
+            <Image id="img1" systemName="star" style="padding(8).resizable()" />
+        </VStack>
+        """)
+        let engine = FyreEngine(host: host, registry: .standard())
+        let url = try #require(URL(string: "https://fyre.local/diag-mods"))
+        let session = try await engine.openTab(url: url)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let renderer = ImageRenderer(content: FyreView(session: session).frame(width: 400, height: 300))
+        #expect(renderer.cgImage != nil)
+
+        #expect(events.contains { $0.code == "FYRE-MOD-001" && $0.message.contains("madeUpModifier") })
+        #expect(events.contains { $0.code == "FYRE-MOD-002" && $0.message.contains("opacity") })
+        #expect(events.contains { $0.code == "FYRE-MOD-003" && $0.message.contains("resizable") })
+
+        await engine.shutdown()
+    }
+
+    @Test("Malformed attributes (FYRE-ATTR-001), missing slots (FYRE-TAG-003), and detached contexts (FYRE-ENV-001) emit diagnostics with deduplication")
+    func attributeSlotDetachedAndDeduplicationDiagnostics() {
+        FyreDiagnostics.resetDeduplication()
+        let prevStderr = FyreDiagnostics.mirrorToStderr
+        FyreDiagnostics.mirrorToStderr = false
+        var events: [FyreDiagnosticEvent] = []
+        FyreDiagnostics.onEvent = { events.append($0) }
+        defer {
+            FyreDiagnostics.onEvent = nil
+            FyreDiagnostics.mirrorToStderr = prevStderr
+            FyreDiagnostics.resetDeduplication()
+        }
+
+        let node = FyreNode(
+            id: 77,
+            kind: .element,
+            tagName: "Slider",
+            attributes: ["value": "NaN", "spacing": "-8", "min": "100", "max": "10"]
+        )
+        _ = node.finiteDouble(for: "value")
+        _ = node.finiteDouble(for: "value") // duplicate — must dedupe!
+        _ = node.nonNegativeCGFloat(for: "spacing")
+        _ = node.safeClosedRange(minAttribute: "min", maxAttribute: "max")
+
+        let nanEvents = events.filter { $0.code == "FYRE-ATTR-001" && $0.message.contains("value=\"NaN\"") }
+        #expect(nanEvents.count == 1)
+        #expect(events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("negative") })
+        #expect(events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("inverted range") })
+
+        // Missing template slot via ViewReference
+        let slotRenderer = ImageRenderer(
+            content: ViewReference(reference: "missingHeader")
+                .environment(node)
+                .frame(width: 200, height: 100)
+        )
+        #expect(slotRenderer.cgImage != nil)
+        #expect(events.contains { $0.code == "FYRE-TAG-003" && $0.message.contains("missingHeader") })
+
+        // Detached activation
+        FyreRenderContext.detached.activate(77)
+        #expect(events.contains { $0.code == "FYRE-ENV-001" && $0.severity == .error })
+    }
+
+    @Test("Presentation & pop watchdogs flag stalled SwiftUI sheets (FYRE-NAV-001) and stuck destinations (FYRE-NAV-002)")
+    func navigationWatchdogsFlagStalledSheetAndPopTransitions() async throws {
+        FyreDiagnostics.resetDeduplication()
+        let prevStderr = FyreDiagnostics.mirrorToStderr
+        FyreDiagnostics.mirrorToStderr = false
+        var events: [FyreDiagnosticEvent] = []
+        FyreDiagnostics.onEvent = { events.append($0) }
+        defer {
+            FyreDiagnostics.onEvent = nil
+            FyreDiagnostics.mirrorToStderr = prevStderr
+            FyreDiagnostics.resetDeduplication()
+        }
+
+        let host = LocalVMLMockHost()
+        host.registerRoute("/root", vml: "<NavigationStack><VStack><Text>Root</Text></VStack></NavigationStack>")
+        let engine = FyreEngine(host: host, registry: .standard())
+        let rootURL = try #require(URL(string: "https://fyre.local/root"))
+        let detailURL = try #require(URL(string: "https://fyre.local/detail"))
+        let sheetURL = try #require(URL(string: "https://fyre.local/sheet"))
+
+        let session = try await engine.openTab(url: rootURL)
+        session.presentationWatchdogDelay = .milliseconds(40)
+        session.noteFyreViewMounted(true)
+
+        // 1. Trigger a sheet that never mounts -> FYRE-NAV-001 error fires.
+        _ = host.loadVML(
+            "<VStack><Text>Modal</Text></VStack>",
+            into: session.id,
+            url: sheetURL,
+            presentationHint: .sheet
+        )
+        let sawSheetStall = await waitUntil {
+            events.contains { $0.code == "FYRE-NAV-001" && $0.severity == .error }
+        }
+        #expect(sawSheetStall == true)
+
+        // 2. Push Detail #1, simulate it mounted in SwiftUI, then popToRoot WITHOUT unmounting -> FYRE-NAV-002 error fires.
+        _ = host.loadVML(
+            "<NavigationStack><VStack><Text>Detail</Text></VStack></NavigationStack>",
+            into: session.id,
+            url: detailURL,
+            presentationHint: .push
+        )
+        #expect(await waitUntil { session.navigation.path.count == 1 } == true)
+        let pushedEntryID = try #require(session.navigation.path.last?.id)
+        session.noteDestinationMounted(entryID: pushedEntryID)
+
+        _ = host.loadVML(
+            "<NavigationStack><VStack><Text>Root</Text></VStack></NavigationStack>",
+            into: session.id,
+            url: rootURL,
+            presentationHint: .popToRoot
+        )
+        let sawPopStall = await waitUntil {
+            events.contains { $0.code == "FYRE-NAV-002" && $0.severity == .error }
+        }
+        #expect(sawPopStall == true)
+
+        session.noteFyreViewMounted(false)
+        await engine.shutdown()
+    }
+}

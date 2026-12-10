@@ -142,10 +142,16 @@ public struct NodeView: View {
         let boundContext = nodeContext
         if let registry = activeEngine?.registry,
            let rendered = registry.renderView(for: node, onError: { error in
-               reportDiagnosticOnce(
-                   key: "view-error:\(node.id):\(node.tagName)",
-                   message: "<\(node.tagName)> failed to render: \(error.localizedDescription)",
-                   category: "view"
+               FyreDiagnostics.emit(
+                   severity: .error,
+                   category: .view,
+                   code: "FYRE-VIEW-001",
+                   message: "View builder for '<\(node.tagName)>' threw an error: \(error.localizedDescription) — falling back to rendering children.",
+                   hint: "Inspect the registered view builder for '<\(node.tagName)>' and validate required attributes before throwing.",
+                   node: node,
+                   session: activeSession,
+                   dedupeKey: "view-error:\(node.id):\(node.tagName)",
+                   deferSessionRecord: true
                )
            })
         {
@@ -155,7 +161,7 @@ public struct NodeView: View {
                let parser = activeModifierParser
             {
                 let parsed = parser.parse(style)
-                let _ = reportUnresolvedModifiers(parsed, for: style)
+                let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
                 rendered
                     .environment(node)
                     .environment(\.fyreContext, boundContext)
@@ -172,12 +178,55 @@ public struct NodeView: View {
 
     @ViewBuilder
     private func unknownElementFallback(boundContext: FyreRenderContext) -> some View {
-        let _ = Self.logger.debug("Unknown element tag '\(node.tagName, privacy: .public)'; rendering children fallback")
+        let _ = emitUnknownTagDiagnostic()
         SwiftUI.Group {
             node.childrenViews()
         }
         .environment(node)
         .environment(\.fyreContext, boundContext)
+    }
+
+    private func emitUnknownTagDiagnostic() {
+        guard let registry = activeEngine?.registry else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .environment,
+                code: "FYRE-ENV-001",
+                message: "Cannot resolve '<\(node.tagName)>' because FyreEngine is missing from SwiftUI environment — rendering children fallback.",
+                hint: "Host this view inside FyreView or attach .fyreSessionEnvironment(session).",
+                node: node,
+                session: activeSession,
+                dedupeKey: "missing-engine:\(node.id):\(node.tagName)",
+                deferSessionRecord: true
+            )
+            return
+        }
+
+        if let suggestion = registry.suggestedViewTag(for: node.tagName) {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .tag,
+                code: "FYRE-TAG-002",
+                message: "Unsupported tag '<\(node.tagName)>' (VML tags are strictly case-sensitive). Did you mean '<\(suggestion)>'? Rendering children fallback.",
+                hint: "Rename '<\(node.tagName)>' to '<\(suggestion)>' in your VML template.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "tag-case:\(node.id):\(node.tagName)",
+                deferSessionRecord: true
+            )
+        } else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .tag,
+                code: "FYRE-TAG-001",
+                message: "Unsupported element '<\(node.tagName)>' is not registered in FyreElementRegistry — rendering children fallback.",
+                hint: "Check spelling, verify OS/platform support, or register it via engine.registry.registerView(\"\(node.tagName)\") { ... }.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "tag-unknown:\(node.id):\(node.tagName)",
+                deferSessionRecord: true
+            )
+        }
     }
 
     @ViewBuilder
@@ -214,26 +263,6 @@ public struct NodeView: View {
                     }
             }
         }
-    }
-
-    private func reportUnresolvedModifiers(_ parsed: ParsedModifierCollection, for style: String) {
-        let unresolved = parsed.unresolvedModifierNames
-        guard !unresolved.isEmpty else { return }
-        let joined = unresolved.joined(separator: ", ")
-        reportDiagnosticOnce(
-            key: "style:\(node.id):\(style)",
-            message: "Skipped unsupported modifier(s) on <\(node.tagName)>: \(joined)",
-            category: "modifier"
-        )
-    }
-
-    private func reportDiagnosticOnce(key: String, message: String, category: String) {
-        guard stateBox.reportedDiagnostics.insert(key).inserted else { return }
-        if stateBox.reportedDiagnostics.count > 64 {
-            stateBox.reportedDiagnostics.removeAll(keepingCapacity: true)
-            stateBox.reportedDiagnostics.insert(key)
-        }
-        activeSession?.scheduleDiagnostic(message, category: category)
     }
 
     private static func sanitizedRect(from frame: CGRect) -> FyreRect? {

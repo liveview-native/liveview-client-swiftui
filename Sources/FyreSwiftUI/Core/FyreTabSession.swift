@@ -7,19 +7,28 @@ import FyreBridge
 public struct FyreDebugDiagnostic: Identifiable, Sendable, Equatable {
     public let id: UUID
     public let timestamp: Date
+    public let severity: FyreDiagnosticSeverity
+    public let code: String?
     public let category: String
     public let message: String
+    public let hint: String?
 
     public init(
         id: UUID = UUID(),
         timestamp: Date = Date(),
+        severity: FyreDiagnosticSeverity = .warning,
+        code: String? = nil,
         category: String,
-        message: String
+        message: String,
+        hint: String? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
+        self.severity = severity
+        self.code = code
         self.category = category
         self.message = message
+        self.hint = hint
     }
 }
 
@@ -51,6 +60,22 @@ public final class FyreTabSession: Identifiable {
 
     @ObservationIgnored
     private var pendingOutgoingSnapshot: FyreNodeSnapshot?
+
+    /// Watchdog delay before flagging a SwiftUI sheet or pop transition that never materialized.
+    @ObservationIgnored
+    public var presentationWatchdogDelay: Duration = .milliseconds(750)
+
+    @ObservationIgnored
+    private var isMountedInFyreView: Bool = false
+
+    @ObservationIgnored
+    private var mountedModalIDs: Set<String> = []
+
+    @ObservationIgnored
+    private var mountedDestinationIDs: Set<String> = []
+
+    @ObservationIgnored
+    private var watchdogTasks: [String: Task<Void, Never>] = [:]
 
     public init(
         id: FyreTabID,
@@ -93,9 +118,13 @@ public final class FyreTabSession: Identifiable {
         let result = store.apply(commit)
         if case .sequenceGap(let expected, let received) = result {
             pendingOutgoingSnapshot = nil
-            recordDiagnostic(
-                "RenderCommit sequence gap: expected \(expected), received \(received)",
-                category: "commit"
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .commit,
+                code: "FYRE-BRIDGE-001",
+                message: "RenderCommit sequence gap: expected \(expected), received \(received) — requesting full document resync.",
+                hint: "Check that host commits are delivered strictly in order without dropping frames.",
+                session: self
             )
             let host = engine.host
             let tabID = id
@@ -107,12 +136,14 @@ public final class FyreTabSession: Identifiable {
 
     func receiveNavigation(_ event: FyreNavigationEvent) {
         lastNavigationError = nil
+        let previousPathEntries = navigation.path
         if let preResetSnapshot = pendingOutgoingSnapshot {
             pendingOutgoingSnapshot = nil
             navigation.handleNavigationEvent(event, outgoingSnapshot: preResetSnapshot)
         } else {
             navigation.handleNavigationEvent(event, currentRoot: store.root)
         }
+        scheduleNavigationWatchdogs(previousPathEntries: previousPathEntries)
     }
 
     func receiveDialog(_ request: FyreDialogRequest) {
@@ -121,10 +152,103 @@ public final class FyreTabSession: Identifiable {
 
     func receiveNavigationFailure(url: URL, errorDescription: String) {
         lastNavigationError = errorDescription
-        recordDiagnostic(
-            "Navigation failed for \(url.absoluteString): \(errorDescription)",
-            category: "navigation"
+        FyreDiagnostics.emit(
+            severity: .error,
+            category: .navigation,
+            code: "FYRE-NAV-003",
+            message: "Navigation failed for '\(url.absoluteString)': \(errorDescription)",
+            hint: "Verify the route is registered/reachable and returns well-formed VML markup.",
+            session: self
         )
+    }
+
+    // MARK: - Presentation & Navigation Watchdog Hooks
+
+    func noteFyreViewMounted(_ mounted: Bool) {
+        isMountedInFyreView = mounted
+        if !mounted {
+            cancelAllWatchdogs()
+        }
+    }
+
+    func noteModalMounted(entryID: String) {
+        mountedModalIDs.insert(entryID)
+        watchdogTasks.removeValue(forKey: "modal:\(entryID)")?.cancel()
+    }
+
+    func noteModalUnmounted(entryID: String) {
+        mountedModalIDs.remove(entryID)
+    }
+
+    func noteDestinationMounted(entryID: String) {
+        mountedDestinationIDs.insert(entryID)
+    }
+
+    func noteDestinationUnmounted(entryID: String) {
+        mountedDestinationIDs.remove(entryID)
+        watchdogTasks.removeValue(forKey: "pop:\(entryID)")?.cancel()
+    }
+
+    private func cancelAllWatchdogs() {
+        for task in watchdogTasks.values {
+            task.cancel()
+        }
+        watchdogTasks.removeAll()
+    }
+
+    private func scheduleNavigationWatchdogs(previousPathEntries: [NavigationCoordinator.StackEntry]) {
+        guard isMountedInFyreView else { return }
+
+        // 1. Verify requested modal sheet / full-screen cover actually mounts in SwiftUI.
+        if let modalEntry = navigation.activeFullScreenCover ?? navigation.activeSheet {
+            let modalKind = (navigation.activeFullScreenCover != nil) ? "fullScreenCover" : "sheet"
+            let key = "modal:\(modalEntry.id)"
+            watchdogTasks[key]?.cancel()
+            let delay = presentationWatchdogDelay
+            watchdogTasks[key] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, self.isMountedInFyreView else { return }
+                self.watchdogTasks.removeValue(forKey: key)
+                let stillRequested =
+                    self.navigation.activeSheet?.id == modalEntry.id
+                    || self.navigation.activeFullScreenCover?.id == modalEntry.id
+                guard stillRequested, !self.mountedModalIDs.contains(modalEntry.id) else { return }
+                FyreDiagnostics.emit(
+                    severity: .error,
+                    category: .presentation,
+                    code: "FYRE-NAV-001",
+                    message: "Requested \(modalKind) '\(modalEntry.url.path)' was never presented by SwiftUI.",
+                    hint: "Ensure FyreView is hosted in a visible window and no ancestor modifier (such as .inspector(...) inside NavigationSplitView detail or a colliding .sheet) is blocking presentation.",
+                    session: self,
+                    dedupeKey: "watchdog-modal:\(modalEntry.id)"
+                )
+            }
+        }
+
+        // 2. Verify popped NavigationStack destinations actually unmount in SwiftUI.
+        let currentPathIDs = Set(navigation.path.map(\.id))
+        for entry in previousPathEntries where !currentPathIDs.contains(entry.id) {
+            guard mountedDestinationIDs.contains(entry.id) else { continue }
+            let key = "pop:\(entry.id)"
+            watchdogTasks[key]?.cancel()
+            let delay = presentationWatchdogDelay
+            watchdogTasks[key] = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self, self.isMountedInFyreView else { return }
+                self.watchdogTasks.removeValue(forKey: key)
+                let stillPopped = !self.navigation.path.contains { $0.id == entry.id }
+                guard stillPopped, self.mountedDestinationIDs.contains(entry.id) else { return }
+                FyreDiagnostics.emit(
+                    severity: .error,
+                    category: .navigation,
+                    code: "FYRE-NAV-002",
+                    message: "NavigationStack destination '\(entry.url.path)' remained mounted after pop/popToRoot (coordinator path count = \(self.navigation.path.count)).",
+                    hint: "On macOS, ensure .inspector(...) is attached outside NavigationSplitView (not inside its detail column) and avoid nesting conflicting NavigationStacks.",
+                    session: self,
+                    dedupeKey: "watchdog-pop:\(entry.id)"
+                )
+            }
+        }
     }
 
     // MARK: - Non-Blocking Input & Control Dispatch
@@ -190,9 +314,14 @@ public final class FyreTabSession: Identifiable {
         detail: [String: Any]
     ) {
         guard JSONSerialization.isValidJSONObject(detail) else {
-            let message = "Invalid JSON detail payload for custom event '\(name)'"
-            Self.logger.error("\(message, privacy: .public)")
-            recordDiagnostic(message, category: "event")
+            FyreDiagnostics.emit(
+                severity: .error,
+                category: .event,
+                code: "FYRE-EVT-001",
+                message: "Invalid JSON detail payload for custom event '\(name)' — event dropped.",
+                hint: "Ensure all values in custom event detail dictionaries are JSON-serializable (String, Number, Bool, Array, Dictionary, NSNull).",
+                session: self
+            )
             return
         }
 
@@ -201,9 +330,14 @@ public final class FyreTabSession: Identifiable {
             let json = String(decoding: data, as: UTF8.self)
             dispatchCustomEvent(nodeID, name: name, detailJSON: json)
         } catch {
-            let message = "Failed to serialize custom event '\(name)': \(error.localizedDescription)"
-            Self.logger.error("\(message, privacy: .public)")
-            recordDiagnostic(message, category: "event")
+            FyreDiagnostics.emit(
+                severity: .error,
+                category: .event,
+                code: "FYRE-EVT-001",
+                message: "Failed to serialize custom event '\(name)': \(error.localizedDescription)",
+                hint: "Verify that custom event detail values are finite numbers and valid JSON types.",
+                session: self
+            )
         }
     }
 
@@ -331,10 +465,22 @@ public final class FyreTabSession: Identifiable {
     // MARK: - Diagnostics
 
     /// Records a diagnostic entry (capped at 20 entries) and logs it via `os.Logger`.
-    public func recordDiagnostic(_ message: String, category: String = "general") {
+    public func recordDiagnostic(
+        _ message: String,
+        category: String = "general",
+        severity: FyreDiagnosticSeverity = .warning,
+        code: String? = nil,
+        hint: String? = nil
+    ) {
         Self.logger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
         debugDiagnostics.append(
-            FyreDebugDiagnostic(category: category, message: message)
+            FyreDebugDiagnostic(
+                severity: severity,
+                code: code,
+                category: category,
+                message: message,
+                hint: hint
+            )
         )
         if debugDiagnostics.count > Self.maxDiagnostics {
             debugDiagnostics.removeFirst(debugDiagnostics.count - Self.maxDiagnostics)
@@ -351,11 +497,23 @@ public final class FyreTabSession: Identifiable {
         lastNavigationError = nil
     }
 
-    /// Schedules ``recordDiagnostic(_:category:)`` asynchronously on the main actor so
+    /// Schedules ``recordDiagnostic(_:category:severity:code:hint:)`` asynchronously on the main actor so
     /// callers inside a SwiftUI `View.body` never mutate `@Observable` state during a view update.
-    public func scheduleDiagnostic(_ message: String, category: String = "resiliency") {
+    public func scheduleDiagnostic(
+        _ message: String,
+        category: String = "resiliency",
+        severity: FyreDiagnosticSeverity = .warning,
+        code: String? = nil,
+        hint: String? = nil
+    ) {
         Task { @MainActor [weak self] in
-            self?.recordDiagnostic(message, category: category)
+            self?.recordDiagnostic(
+                message,
+                category: category,
+                severity: severity,
+                code: code,
+                hint: hint
+            )
         }
     }
 

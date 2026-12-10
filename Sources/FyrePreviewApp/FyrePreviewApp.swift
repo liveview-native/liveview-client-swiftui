@@ -222,9 +222,18 @@ final class PreviewController {
 
         switch event {
         case let .activate(nodeID):
-            guard let element = VMLFixtures.findNode(withID: nodeID, in: root),
-                  let elementID = element.attributes["id"]
-            else {
+            guard let element = VMLFixtures.findNode(withID: nodeID, in: root) else {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .event,
+                    code: "FYRE-EVT-002",
+                    message: "Activation event targeted stale or unknown node #\(nodeID) not found in the active document.",
+                    hint: "Ensure the tapped control belongs to the currently active VML document.",
+                    session: session
+                )
+                return
+            }
+            guard let elementID = element.attributes["id"] else {
                 return
             }
             await handleActivation(elementID: elementID, tabID: tabID, session: session, root: root)

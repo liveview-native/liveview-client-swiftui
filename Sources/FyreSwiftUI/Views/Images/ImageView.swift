@@ -22,6 +22,7 @@ struct ImageView: View {
     private let source: Source
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
 
     init(node: FyreNode) {
         self.source = .node(node)
@@ -61,6 +62,7 @@ struct ImageView: View {
             case let .node(node):
                 if let style = node.style, !style.isEmpty, let modifierParser {
                     let parsed = modifierParser.parse(style)
+                    let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
                     let (modifiedImage, viewModifiers) = parsed.applyToImage(baseImage)
                     modifiedImage.modifier(viewModifiers)
                 } else {
