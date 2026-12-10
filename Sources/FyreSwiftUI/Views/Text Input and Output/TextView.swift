@@ -20,21 +20,35 @@ import FyreBridge
 /// * `currencyCode`
 /// * `nameStyle` (`abbreviated`, `long`, `medium`, `short`)
 struct TextView: View {
+    static let maxNestingDepth = 64
+
     let node: FyreNode
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
 
     private let isNested: Bool
+    private let depth: Int
 
     init(node: FyreNode) {
         self.node = node
         self.isNested = false
+        self.depth = 0
     }
 
-    private init(node: FyreNode, isNested: Bool) {
+    private init(node: FyreNode, isNested: Bool, depth: Int) {
         self.node = node
         self.isNested = isNested
+        self.depth = depth
+    }
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
     }
 
     private var content: String? {
@@ -54,13 +68,13 @@ struct TextView: View {
     }
 
     private var dateStart: Date? {
-        let raw = node.attributeValue(for: "date:start") ?? node.attributeValue(for: "dateStart")
-        return raw.flatMap(FyreDateParsing.parseISO8601DateTime)
+        node.attributeValue(for: "date:start").flatMap(FyreDateParsing.parseISO8601DateTime)
+            ?? node.attributeValue(for: "dateStart").flatMap(FyreDateParsing.parseISO8601DateTime)
     }
 
     private var dateEnd: Date? {
-        let raw = node.attributeValue(for: "date:end") ?? node.attributeValue(for: "dateEnd")
-        return raw.flatMap(FyreDateParsing.parseISO8601DateTime)
+        node.attributeValue(for: "date:end").flatMap(FyreDateParsing.parseISO8601DateTime)
+            ?? node.attributeValue(for: "dateEnd").flatMap(FyreDateParsing.parseISO8601DateTime)
     }
 
     private var value: String? {
@@ -72,7 +86,11 @@ struct TextView: View {
     }
 
     private var currencyCode: String? {
-        node.attributeValue(for: "currencyCode")
+        guard let raw = node.attributeValue(for: "currencyCode")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     private var nameStyle: PersonNameComponents.FormatStyle.Style {
@@ -84,10 +102,12 @@ struct TextView: View {
     }
 
     var body: some View {
-        let baseText = buildText(using: modifierParser)
-        if let style = node.style, !style.isEmpty, let modifierParser {
-            let parsed = modifierParser.parse(style)
-            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
+        let parser = activeModifierParser
+        let resolvedSession = activeSession
+        let baseText = buildText(using: parser, session: resolvedSession)
+        if let style = node.style, !style.isEmpty, let parser {
+            let parsed = parser.parse(style)
+            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: resolvedSession)
             let (modifiedText, viewModifiers) = parsed.applyToText(baseText)
             modifiedText.modifier(viewModifiers)
         } else {
@@ -98,13 +118,14 @@ struct TextView: View {
     /// Returns the text content with text-specific modifiers applied, preserving `SwiftUI.Text`
     /// for inline nested composition.
     var textContent: SwiftUI.Text {
-        textContent(using: nil)
+        textContent(using: nil, session: nil)
     }
 
-    func textContent(using parser: ModifierParser?) -> SwiftUI.Text {
-        let baseText = buildText(using: parser)
+    func textContent(using parser: ModifierParser?, session: FyreTabSession? = nil) -> SwiftUI.Text {
+        let baseText = buildText(using: parser, session: session)
         if let style = node.style, !style.isEmpty {
             let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+            FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
             let (modifiedText, _) = parsed.applyToText(baseText)
             return modifiedText
         } else {
@@ -112,17 +133,67 @@ struct TextView: View {
         }
     }
 
-    private func buildText(using parser: ModifierParser?) -> SwiftUI.Text {
+    /// Constructs an inline `<Link>` `AttributedString` directly without Markdown interpolation,
+    /// safely preserving URLs containing `)` and literal Markdown metacharacters in the link text.
+    @MainActor
+    static func inlineLinkAttributedString(
+        for child: FyreNode,
+        baseURL: URL?
+    ) -> AttributedString {
+        let normalizedLabel = Self.normalizeTextSegment(
+            child.textContent,
+            isFirst: true,
+            isLast: true,
+            isNested: true
+        )
+        var attributed = AttributedString(normalizedLabel)
+        let resolvedURL = FyreControlHelpers.resolveURL(
+            child.attributeValue(for: "destination"),
+            relativeTo: baseURL
+        ) ?? FyreControlHelpers.resolveURL(
+            child.attributeValue(for: "href"),
+            relativeTo: baseURL
+        )
+        if let resolvedURL {
+            attributed.link = resolvedURL
+        }
+        return attributed
+    }
+
+    private func buildText(using parser: ModifierParser?, session: FyreTabSession?) -> SwiftUI.Text {
         if let content {
             return SwiftUI.Text(content)
         } else if let verbatim {
             return SwiftUI.Text(verbatim: verbatim)
         } else if let date {
             return SwiftUI.Text(date, style: dateStyle)
-        } else if let dateStart, let dateEnd, dateStart <= dateEnd {
-            return SwiftUI.Text(dateStart...dateEnd)
+        } else if let dateStart, let dateEnd {
+            let lower: Date
+            let upper: Date
+            if dateStart <= dateEnd {
+                lower = dateStart
+                upper = dateEnd
+            } else {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Normalized inverted date range on <Text> (dateStart > dateEnd).",
+                    hint: "Ensure 'date:start'/'dateStart' is less than or equal to 'date:end'/'dateEnd'.",
+                    node: node,
+                    session: session,
+                    dedupeKey: "text-daterange:\(node.id):\(dateStart.timeIntervalSinceReferenceDate):\(dateEnd.timeIntervalSinceReferenceDate)",
+                    deferSessionRecord: true
+                )
+                lower = dateEnd
+                upper = dateStart
+            }
+            return SwiftUI.Text(lower...upper)
         } else if let markdown {
-            if let attributed = try? AttributedString(markdown: markdown) {
+            let options = AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+            if let attributed = try? AttributedString(markdown: markdown, options: options) {
                 return SwiftUI.Text(attributed)
             }
             return SwiftUI.Text(verbatim: markdown)
@@ -157,6 +228,7 @@ struct TextView: View {
                 return SwiftUI.Text(innerText)
             case "currency":
                 if let code = currencyCode,
+                   !code.isEmpty,
                    let number = FyreNumberParsing.parseDouble(innerText) {
                     return SwiftUI.Text(number, format: .currency(code: code))
                 }
@@ -170,9 +242,10 @@ struct TextView: View {
                 return SwiftUI.Text(innerText)
             }
         } else {
-            let children = node.nonTemplateChildren()
+            let children = node.nonTemplateChildren().filter { $0.kind != .comment }
             var parts: [SwiftUI.Text] = []
             parts.reserveCapacity(children.count)
+            let baseURL = FyreControlHelpers.activeURL(for: session)
 
             for (index, child) in children.enumerated() {
                 let isFirst = (index == 0)
@@ -182,24 +255,51 @@ struct TextView: View {
                 case .element:
                     switch child.tagName {
                     case "Text":
-                        parts.append(TextView(node: child, isNested: true).textContent(using: parser))
-                    case "Link":
-                        let linkLabel = child.textContent.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let destination = child.attributeValue(for: "destination")
-                            ?? child.attributeValue(for: "href")
-                            ?? ""
-                        if !destination.isEmpty,
-                           let attributed = try? AttributedString(markdown: "[\(linkLabel)](\(destination))") {
-                            parts.append(SwiftUI.Text(attributed))
+                        if depth < Self.maxNestingDepth {
+                            parts.append(
+                                TextView(node: child, isNested: true, depth: depth + 1)
+                                    .textContent(using: parser, session: session)
+                            )
                         } else {
-                            parts.append(SwiftUI.Text(verbatim: linkLabel))
+                            FyreDiagnostics.emit(
+                                severity: .warning,
+                                category: .view,
+                                code: "FYRE-VIEW-002",
+                                message: "Nested <Text> exceeded maximum depth (\(Self.maxNestingDepth)) — flattening remaining text.",
+                                hint: "Reduce deeply nested <Text> elements.",
+                                node: child,
+                                session: session,
+                                dedupeKey: "text-depth:\(child.id)",
+                                deferSessionRecord: true
+                            )
+                            parts.append(SwiftUI.Text(verbatim: child.textContent))
                         }
+                    case "Link":
+                        let attributed = Self.inlineLinkAttributedString(for: child, baseURL: baseURL)
+                        var linkText = SwiftUI.Text(attributed)
+                        if let linkStyle = child.style, !linkStyle.isEmpty {
+                            let parsed = parser?.parse(linkStyle) ?? ModifierParser.parseStatic(linkStyle)
+                            FyreDiagnostics.reportModifierIssues(parsed, style: linkStyle, on: child, session: session)
+                            let (modifiedText, _) = parsed.applyToText(linkText)
+                            linkText = modifiedText
+                        }
+                        parts.append(linkText)
                     case "Image":
                         if let image = ImageView(node: child).imageContent(using: parser) {
                             parts.append(SwiftUI.Text("\(image)"))
                         }
                     default:
-                        break
+                        FyreDiagnostics.emit(
+                            severity: .warning,
+                            category: .view,
+                            code: "FYRE-VIEW-002",
+                            message: "Unsupported child element '<\(child.tagName)>' inside <Text> — only <Text>, <Link>, and <Image> can be composed inline.",
+                            hint: "Move '<\(child.tagName)>' outside <Text> or wrap siblings in an <HStack>.",
+                            node: child,
+                            session: session,
+                            dedupeKey: "text-child:\(node.id):\(child.id):\(child.tagName)",
+                            deferSessionRecord: true
+                        )
                     }
                 case .text:
                     let normalized = Self.normalizeTextSegment(
@@ -273,9 +373,10 @@ struct TextView: View {
 /// * `relative`
 /// * `offset`
 /// * `timer`
-struct DateStyleParseStrategy: ParseStrategy {
+struct DateStyleParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> SwiftUI.Text.DateStyle {
-        let normalized = value.hasPrefix(".") ? String(value.dropFirst()) : value
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
         switch normalized {
         case "time":
             return .time
@@ -293,9 +394,10 @@ struct DateStyleParseStrategy: ParseStrategy {
     }
 }
 
-struct PersonNameComponentsFormatStyleStyleParseStrategy: ParseStrategy {
+struct PersonNameComponentsFormatStyleStyleParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> PersonNameComponents.FormatStyle.Style {
-        let normalized = value.hasPrefix(".") ? String(value.dropFirst()) : value
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
         switch normalized {
         case "abbreviated":
             return .abbreviated

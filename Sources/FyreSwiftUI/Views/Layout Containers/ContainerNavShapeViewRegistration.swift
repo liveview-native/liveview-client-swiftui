@@ -39,6 +39,9 @@ extension FyreElementRegistry {
         #if os(macOS)
         registerView("HSplitView") { HSplitView(node: $0) }
         registerView("VSplitView") { VSplitView(node: $0) }
+        #else
+        registerView("HSplitView") { HStack(node: $0) }
+        registerView("VSplitView") { VStack(node: $0) }
         #endif
         registerView("Color") { ColorView(node: $0) }
         registerView("NamespaceContext") { NamespaceContext(node: $0) }
@@ -48,5 +51,49 @@ extension FyreElementRegistry {
         registerView("Capsule", contextSpecificModifiers: true) { ShapeView(node: $0) }
         registerView("Ellipse", contextSpecificModifiers: true) { ShapeView(node: $0) }
         registerView("UnevenRoundedRectangle", contextSpecificModifiers: true) { ShapeView(node: $0) }
+    }
+}
+
+// MARK: - Shared Container Parsing & Child Helpers
+
+enum FyreContainerParsing {
+    /// Trims surrounding whitespace/newlines and strips a single optional leading `.`.
+    static func normalizeToken(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
+    }
+
+    /// Parses a SwiftUI `Alignment` after normalizing surrounding whitespace and an optional leading `.`.
+    static func parseAlignment(_ raw: String?) -> Alignment? {
+        guard let raw else { return nil }
+        let normalized = normalizeToken(raw)
+        guard !normalized.isEmpty else { return nil }
+        return try? AlignmentParseStrategy().parse(normalized)
+    }
+
+    /// Splits a comma-separated option-set string (optionally enclosed in `[...]`) into normalized tokens.
+    static func splitOptionTokens(_ raw: String) -> [String] {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            trimmed = String(trimmed.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !trimmed.isEmpty else { return [] }
+        return trimmed.split(separator: ",").map { normalizeToken(String($0)) }
+    }
+}
+
+extension FyreNode {
+    /// Returns `true` when this node represents meaningful renderable content
+    /// (excluding `.comment`, `.template`, and whitespace-only `.text` nodes).
+    var isRenderableInContainer: Bool {
+        switch kind {
+        case .comment, .template:
+            return false
+        case .text:
+            return !textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .element, .document, .documentFragment, .documentType:
+            return true
+        }
     }
 }

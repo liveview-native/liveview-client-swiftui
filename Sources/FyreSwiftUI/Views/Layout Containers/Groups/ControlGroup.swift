@@ -10,14 +10,30 @@ struct ControlGroup: View {
     let node: FyreNode
 
     var body: some View {
-        #if os(iOS) || os(macOS)
-        SwiftUI.ControlGroup {
-            node.childrenViews(in: "content", default: true)
-        } label: {
-            node.childrenViews(in: "label")
+        #if !os(watchOS)
+        if node.hasTemplate("label") {
+            SwiftUI.ControlGroup {
+                node.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
+            } label: {
+                node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
+            }
+        } else {
+            SwiftUI.ControlGroup {
+                node.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
+            }
         }
         #else
-        node.childrenViews()
+        SwiftUI.VStack(alignment: .leading) {
+            if node.hasTemplate("label") {
+                node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
+            }
+            node.childrenViews(in: "content", default: true)
+                .environment(\.fyreStackAxis, nil)
+        }
         #endif
     }
 }

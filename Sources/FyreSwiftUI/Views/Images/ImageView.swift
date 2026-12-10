@@ -23,6 +23,7 @@ struct ImageView: View {
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
 
     init(node: FyreNode) {
         self.source = .node(node)
@@ -32,14 +33,30 @@ struct ImageView: View {
         self.source = .image(image)
     }
 
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
     private var systemName: String? {
-        guard case let .node(node) = source else { return nil }
-        return node.attributeValue(for: "systemName")
+        guard case let .node(node) = source,
+              let raw = node.attributeValue(for: "systemName"),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     private var name: String? {
-        guard case let .node(node) = source else { return nil }
-        return node.attributeValue(for: "name")
+        guard case let .node(node) = source,
+              let raw = node.attributeValue(for: "name"),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     private var variableValue: Double? {
@@ -57,12 +74,13 @@ struct ImageView: View {
 
     @ViewBuilder
     var body: some View {
-        if let baseImage = resolvedImage(using: modifierParser) {
+        let parser = activeModifierParser
+        if let baseImage = resolvedImage(using: parser) {
             switch source {
             case let .node(node):
-                if let style = node.style, !style.isEmpty, let modifierParser {
-                    let parsed = modifierParser.parse(style)
-                    let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
+                if let style = node.style, !style.isEmpty, let parser {
+                    let parsed = parser.parse(style)
+                    let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
                     let (modifiedImage, viewModifiers) = parsed.applyToImage(baseImage)
                     modifiedImage.modifier(viewModifiers)
                 } else {
@@ -97,7 +115,7 @@ struct ImageView: View {
                 return SwiftUI.Image(systemName: systemName, variableValue: variableValue)
             } else if let name {
                 if isDecorative {
-                    return SwiftUI.Image(decorative: name)
+                    return SwiftUI.Image(decorative: name, variableValue: variableValue)
                 } else if let variableValue {
                     if let label = resolvedLabel(using: parser) {
                         return SwiftUI.Image(name, variableValue: variableValue, label: label)
@@ -119,21 +137,27 @@ struct ImageView: View {
         }
     }
 
-    private func resolvedLabel(using parser: ModifierParser?) -> SwiftUI.Text? {
-        guard case let .node(node) = source,
-              let labelNode = node.nonTemplateChildren().first else {
+    func resolvedLabel(using parser: ModifierParser?) -> SwiftUI.Text? {
+        guard case let .node(node) = source else {
             return nil
         }
 
-        switch labelNode.kind {
-        case .element:
-            return TextView(node: labelNode).textContent(using: parser)
-        case .text:
-            let trimmed = labelNode.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : SwiftUI.Text(verbatim: trimmed)
-        default:
-            return nil
+        for child in node.nonTemplateChildren() {
+            switch child.kind {
+            case .comment:
+                continue
+            case .text:
+                let trimmed = child.textValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return SwiftUI.Text(verbatim: trimmed)
+                }
+            case .element:
+                return TextView(node: child).textContent(using: parser)
+            default:
+                continue
+            }
         }
+        return nil
     }
 }
 

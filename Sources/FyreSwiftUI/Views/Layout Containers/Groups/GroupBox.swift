@@ -14,20 +14,38 @@ struct GroupBox: View {
     }
 
     var body: some View {
-        #if os(iOS) || os(macOS)
+        #if !os(tvOS) && !os(watchOS)
         if let title {
             SwiftUI.GroupBox(title) {
-                node.childrenViews()
+                node.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
+            }
+        } else if node.hasTemplate("label") {
+            SwiftUI.GroupBox {
+                node.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
+            } label: {
+                node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
             }
         } else {
             SwiftUI.GroupBox {
                 node.childrenViews(in: "content", default: true)
-            } label: {
-                node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
             }
         }
         #else
-        node.childrenViews()
+        SwiftUI.VStack(alignment: .leading) {
+            if let title {
+                SwiftUI.Text(title)
+                    .font(.headline)
+            } else if node.hasTemplate("label") {
+                node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
+            }
+            node.childrenViews(in: "content", default: true)
+                .environment(\.fyreStackAxis, nil)
+        }
         #endif
     }
 }

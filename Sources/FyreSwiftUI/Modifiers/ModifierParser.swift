@@ -15,16 +15,27 @@ public final class ModifierParser {
     /// Default maximum number of cached modifier strings.
     public static let maxCacheEntries = 512
 
+    /// Maximum allowed UTF-8 byte length for a single `style="..."` string.
+    public static let maxInputBytes = 32_768
+
+    /// Maximum number of modifiers extracted from a single `style="..."` string.
+    public static let maxModifiersPerStyle = 128
+
     private let registry: FyreElementRegistry
 
     @ObservationIgnored
     private var cache: LRUCache
 
+    @ObservationIgnored
+    private var cachedRegistryGeneration: UInt64
+
     private static var defaultStaticRegistry: FyreElementRegistry?
+    private static var defaultStaticParser: ModifierParser?
 
     public init(registry: FyreElementRegistry, maxCacheEntries: Int = ModifierParser.maxCacheEntries) {
         self.registry = registry
         self.cache = LRUCache(capacity: max(1, maxCacheEntries))
+        self.cachedRegistryGeneration = registry.modifierGeneration
     }
 
     /// Number of entries currently stored in the parser cache.
@@ -38,27 +49,36 @@ public final class ModifierParser {
     }
 
     /// Static parsing method for contexts where `@Environment(ModifierParser.self)` is unavailable.
-    /// Note: This does not use the instance cache.
+    /// Uses a bounded static `ModifierParser` cache when `registry` is `nil` (or matches the default static registry).
     public static func parseStatic(
         _ input: String,
         registry: FyreElementRegistry? = nil
     ) -> ParsedModifierCollection {
-        let resolvedRegistry: FyreElementRegistry
         if let registry {
-            resolvedRegistry = registry
-        } else if let existing = defaultStaticRegistry {
-            resolvedRegistry = existing
-        } else {
-            let standard = FyreElementRegistry.standard()
-            defaultStaticRegistry = standard
-            resolvedRegistry = standard
+            if let defaultRegistry = defaultStaticRegistry, registry === defaultRegistry,
+               let parser = defaultStaticParser {
+                return parser.parse(input)
+            }
+            return parseUncached(input, registry: registry)
         }
-        return parseUncached(input, registry: resolvedRegistry)
+
+        if let parser = defaultStaticParser {
+            return parser.parse(input)
+        }
+        let standard = defaultStaticRegistry ?? FyreElementRegistry.standard()
+        defaultStaticRegistry = standard
+        let parser = ModifierParser(registry: standard)
+        defaultStaticParser = parser
+        return parser.parse(input)
     }
 
     /// Parses an input modifier syntax string into a collection of modifiers,
     /// returning a cached result when available.
     public func parse(_ input: String) -> ParsedModifierCollection {
+        if cachedRegistryGeneration != registry.modifierGeneration {
+            cache.removeAll()
+            cachedRegistryGeneration = registry.modifierGeneration
+        }
         if let cached = cache.get(input) {
             return cached
         }
@@ -71,30 +91,144 @@ public final class ModifierParser {
         _ input: String,
         registry: FyreElementRegistry
     ) -> ParsedModifierCollection {
+        let byteCount = input.utf8.count
+        if byteCount > maxInputBytes {
+            let issue = ModifierResolutionIssue(
+                code: "FYRE-MOD-004",
+                name: "style",
+                rawSyntax: String(input.prefix(80)),
+                message: "Modifier style string exceeds maximum length of \(maxInputBytes) bytes (\(byteCount) bytes) — rejected.",
+                hint: "Reduce the style attribute size below \(maxInputBytes) bytes."
+            )
+            modifierLogger.warning("\(issue.message, privacy: .public)")
+            return ParsedModifierCollection(modifiers: [], parseIssues: [issue])
+        }
+
         let syntax = Parser.parse(source: input)
-        let collector = FunctionCallCollector(viewMode: .fixedUp)
-        collector.walk(syntax)
+        var collector = FunctionCallCollector()
+        collector.collect(from: syntax, maxModifiers: maxModifiersPerStyle)
+
+        var parseIssues = collector.issues
+        if collector.wasTruncated {
+            let issue = ModifierResolutionIssue(
+                code: "FYRE-MOD-004",
+                name: "style",
+                rawSyntax: String(input.prefix(80)),
+                message: "Modifier style string exceeded maximum of \(maxModifiersPerStyle) modifiers — truncated.",
+                hint: "Limit chained modifiers in a single style attribute to at most \(maxModifiersPerStyle)."
+            )
+            parseIssues.append(issue)
+        }
+
+        for issue in parseIssues {
+            modifierLogger.warning("\(issue.message, privacy: .public)")
+        }
 
         let modifiers = collector.functionCalls.map {
             ParsedModifier($0, registry: registry)
         }
-        return ParsedModifierCollection(modifiers: modifiers)
+        return ParsedModifierCollection(modifiers: modifiers, parseIssues: parseIssues)
     }
 
-    /// Collects function call syntax nodes in order (parent before child in chains).
-    final class FunctionCallCollector: SyntaxVisitor {
+    /// Iteratively extracts modifier function call chains in order (parent before child)
+    /// without recursion, rejecting arbitrary Swift statements/declarations/closures and
+    /// diagnosing non-call intermediates.
+    struct FunctionCallCollector {
         var functionCalls: [FunctionCallExprSyntax] = []
+        var issues: [ModifierResolutionIssue] = []
+        var wasTruncated: Bool = false
 
-        override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-            if let parentModifier = node.calledExpression
-                .as(MemberAccessExprSyntax.self)?
-                .base?
-                .as(FunctionCallExprSyntax.self)
-            {
-                _ = visit(parentModifier)
+        mutating func collect(from sourceFile: SourceFileSyntax, maxModifiers: Int) {
+            for item in sourceFile.statements {
+                guard case .expr(let expr) = item.item else {
+                    let snippet = String(item.trimmedDescription.prefix(80))
+                    issues.append(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet,
+                        message: "Unsupported syntax in modifier chain '\(snippet)' — only modifier call expressions are allowed.",
+                        hint: "Use chained modifier calls such as '.padding(16).foregroundStyle(.blue)' without Swift statements or declarations."
+                    ))
+                    continue
+                }
+                collectChain(from: expr, maxModifiers: maxModifiers)
             }
-            functionCalls.append(node)
-            return .skipChildren
+        }
+
+        private mutating func collectChain(from rootExpr: ExprSyntax, maxModifiers: Int) {
+            var reversedCalls: [FunctionCallExprSyntax] = []
+            var reversedIssues: [ModifierResolutionIssue] = []
+            var current: ExprSyntax? = rootExpr
+
+            while let expr = current {
+                current = nil
+
+                if let call = expr.as(FunctionCallExprSyntax.self) {
+                    if call.trailingClosure != nil || !call.additionalTrailingClosures.isEmpty {
+                        let snippet = String(call.trimmedDescription.prefix(80))
+                        reversedIssues.append(ModifierResolutionIssue(
+                            code: "FYRE-MOD-004",
+                            name: "style",
+                            rawSyntax: snippet,
+                            message: "Trailing closures are not supported in modifier call '\(snippet)' — skipped.",
+                            hint: "Pass template names as arguments (e.g., content: myTemplate) instead of inline Swift closures."
+                        ))
+                        break
+                    }
+
+                    if let memberAccess = call.calledExpression.as(MemberAccessExprSyntax.self) {
+                        reversedCalls.append(call)
+                        current = memberAccess.base
+                    } else if call.calledExpression.is(DeclReferenceExprSyntax.self) {
+                        reversedCalls.append(call)
+                    } else {
+                        let snippet = String(call.trimmedDescription.prefix(80))
+                        reversedIssues.append(ModifierResolutionIssue(
+                            code: "FYRE-MOD-004",
+                            name: "style",
+                            rawSyntax: snippet,
+                            message: "Unsupported call target in modifier chain '\(snippet)' — skipped.",
+                            hint: "Use named modifier calls such as '.padding(16)' or 'padding(16)'."
+                        ))
+                        break
+                    }
+                } else if let memberAccess = expr.as(MemberAccessExprSyntax.self) {
+                    let memberName = memberAccess.declName.baseName.text
+                    let snippet = ".\(memberName)"
+                    reversedIssues.append(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: memberName.isEmpty ? "style" : memberName,
+                        rawSyntax: snippet,
+                        message: "Non-call member access '\(snippet)' in modifier chain is invalid — skipped.",
+                        hint: "Add parentheses if '\(memberName)' is a modifier call (e.g., '.\(memberName)()')."
+                    ))
+                    current = memberAccess.base
+                } else if expr.is(MissingExprSyntax.self) {
+                    break
+                } else {
+                    let snippet = String(expr.trimmedDescription.prefix(80))
+                    reversedIssues.append(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet,
+                        message: "Unsupported expression in modifier chain '\(snippet)' — skipped.",
+                        hint: "Use only modifier function call chains in style=\"...\"."
+                    ))
+                    break
+                }
+            }
+
+            for issue in reversedIssues.reversed() {
+                issues.append(issue)
+            }
+
+            for call in reversedCalls.reversed() {
+                if functionCalls.count >= maxModifiers {
+                    wasTruncated = true
+                    break
+                }
+                functionCalls.append(call)
+            }
         }
     }
 
@@ -103,7 +237,7 @@ public final class ModifierParser {
         private final class Entry {
             let key: String
             var value: ParsedModifierCollection
-            var prev: Entry?
+            weak var prev: Entry?
             var next: Entry?
 
             init(key: String, value: ParsedModifierCollection) {
@@ -122,6 +256,10 @@ public final class ModifierParser {
         init(capacity: Int) {
             self.capacity = max(1, capacity)
             self.storage.reserveCapacity(self.capacity)
+        }
+
+        deinit {
+            removeAll()
         }
 
         func get(_ key: String) -> ParsedModifierCollection? {
@@ -148,9 +286,15 @@ public final class ModifierParser {
         }
 
         func removeAll() {
-            storage.removeAll(keepingCapacity: false)
+            var current = head
             head = nil
             tail = nil
+            while let entry = current {
+                current = entry.next
+                entry.next = nil
+                entry.prev = nil
+            }
+            storage.removeAll(keepingCapacity: false)
         }
 
         private func insertAtFront(_ entry: Entry) {
@@ -197,10 +341,30 @@ public struct ModifierCollection: ViewModifier {
         self.modifiers = modifiers
     }
 
+    @ViewBuilder
     public func body(content: Content) -> some View {
-        modifiers.reduce(AnyView(content)) { view, modifier in
-            AnyView(view.modifier(modifier))
+        switch modifiers.count {
+        case 0:
+            content
+        case 1:
+            modifiers[0].apply(to: content)
+        case 2:
+            modifiers[1].apply(to: modifiers[0].apply(to: content))
+        case 3:
+            modifiers[2].apply(to: modifiers[1].apply(to: modifiers[0].apply(to: content)))
+        case 4:
+            modifiers[3].apply(to: modifiers[2].apply(to: modifiers[1].apply(to: modifiers[0].apply(to: content))))
+        default:
+            applyMany(to: content)
         }
+    }
+
+    private func applyMany(to content: Content) -> AnyView {
+        var current = modifiers[0].apply(to: content)
+        for index in 1..<modifiers.count {
+            current = modifiers[index].apply(to: current)
+        }
+        return current
     }
 }
 
@@ -218,11 +382,17 @@ public struct AnyRuntimeViewModifier: ViewModifier, @unchecked Sendable {
     }
 
     public func body(content: Content) -> some View {
-        AnyView(_unwrap(content: content, modifier: modifier))
+        apply(to: content)
     }
 
-    private func _unwrap(content: Content, modifier: some ViewModifier) -> some View {
-        content.modifier(modifier)
+    /// Opens the existential `RuntimeViewModifier` once and applies it directly
+    /// with a single `AnyView` erasure (no redundant outer `ViewModifier` wrapping).
+    @MainActor
+    func apply<V: View>(to view: V) -> AnyView {
+        func open<M: RuntimeViewModifier>(_ concrete: M) -> AnyView {
+            AnyView(view.modifier(concrete))
+        }
+        return open(modifier)
     }
 }
 
@@ -344,14 +514,24 @@ public struct ParsedModifier: @unchecked Sendable {
 /// remaining modifiers as generic view modifiers.
 public struct ParsedModifierCollection: @unchecked Sendable {
     public let modifiers: [ParsedModifier]
+    private let parseIssues: [ModifierResolutionIssue]
 
-    public init(modifiers: [ParsedModifier]) {
+    /// Stored O(1) indicator for whether any modifier or chain-level parse issue was recorded.
+    public let hasIssues: Bool
+
+    public init(modifiers: [ParsedModifier], parseIssues: [ModifierResolutionIssue] = []) {
         self.modifiers = modifiers
+        self.parseIssues = parseIssues
+        self.hasIssues = !parseIssues.isEmpty || modifiers.contains(where: { $0.issue != nil })
     }
 
-    /// Structured resolution issues for modifiers that were unknown or had invalid arguments.
+    /// Structured resolution issues for modifiers that were unknown, invalid, or rejected at parse time.
     public var issues: [ModifierResolutionIssue] {
-        modifiers.compactMap(\.issue)
+        guard hasIssues else { return [] }
+        if parseIssues.isEmpty {
+            return modifiers.compactMap(\.issue)
+        }
+        return parseIssues + modifiers.compactMap(\.issue)
     }
 
     /// Names of parsed modifiers that failed to resolve in any modifier domain.
@@ -368,7 +548,7 @@ public struct ParsedModifierCollection: @unchecked Sendable {
 
     // MARK: - Text Application
 
-    /// Applies text-specific modifiers until one fails (no text version),
+    /// Applies text-specific modifiers until a view-only modifier is encountered,
     /// then returns the modified `Text` and remaining modifiers as `ViewModifier`s.
     @MainActor
     public func applyToText(_ text: SwiftUI.Text) -> (text: SwiftUI.Text, viewModifiers: ModifierCollection) {
@@ -387,15 +567,9 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         code: "FYRE-MOD-003",
                         message: "Text-only modifier '\(modifier.rawSyntax)' cannot be applied after a View modifier — skipped.",
                         hint: "Move '.\(modifier.name)(...)' before any generic View modifiers (like .padding or .background) in style=\"...\".",
-                        dedupeKey: "mod-text-order:\(modifier.rawSyntax)"
+                        dedupeKey: "mod-text-order:\(modifier.rawSyntax)",
+                        deferSessionRecord: true
                     )
-                }
-            } else if let textMod = modifier.textModifier {
-                result = textMod.textBody(content: result)
-            } else {
-                barrierReached = true
-                if let viewMod = modifier.viewModifier {
-                    remainingViewModifiers.append(viewMod)
                 } else if modifier.issue == nil {
                     FyreDiagnostics.emit(
                         severity: .warning,
@@ -403,9 +577,25 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         code: "FYRE-MOD-003",
                         message: "Modifier '\(modifier.rawSyntax)' is not supported on <Text> — skipped.",
                         hint: "This modifier applies only to another element type (such as Image or Shape).",
-                        dedupeKey: "mod-text-compat:\(modifier.rawSyntax)"
+                        dedupeKey: "mod-text-compat:\(modifier.rawSyntax)",
+                        deferSessionRecord: true
                     )
                 }
+            } else if let textMod = modifier.textModifier {
+                result = textMod.textBody(content: result)
+            } else if let viewMod = modifier.viewModifier {
+                barrierReached = true
+                remainingViewModifiers.append(viewMod)
+            } else if modifier.issue == nil {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .modifier,
+                    code: "FYRE-MOD-003",
+                    message: "Modifier '\(modifier.rawSyntax)' is not supported on <Text> — skipped.",
+                    hint: "This modifier applies only to another element type (such as Image or Shape).",
+                    dedupeKey: "mod-text-compat:\(modifier.rawSyntax)",
+                    deferSessionRecord: true
+                )
             }
         }
 
@@ -414,7 +604,7 @@ public struct ParsedModifierCollection: @unchecked Sendable {
 
     // MARK: - Image Application
 
-    /// Applies image-specific modifiers until one fails (no image version),
+    /// Applies image-specific modifiers until a view-only modifier is encountered,
     /// then returns the modified `Image` and remaining modifiers as `ViewModifier`s.
     @MainActor
     public func applyToImage(_ image: SwiftUI.Image) -> (image: SwiftUI.Image, viewModifiers: ModifierCollection) {
@@ -433,15 +623,9 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         code: "FYRE-MOD-003",
                         message: "Image-only modifier '\(modifier.rawSyntax)' cannot be applied after a View modifier — skipped.",
                         hint: "Move '.\(modifier.name)(...)' (such as .resizable()) before generic View modifiers like .frame() or .padding().",
-                        dedupeKey: "mod-image-order:\(modifier.rawSyntax)"
+                        dedupeKey: "mod-image-order:\(modifier.rawSyntax)",
+                        deferSessionRecord: true
                     )
-                }
-            } else if let imageMod = modifier.imageModifier {
-                result = imageMod.imageBody(content: result)
-            } else {
-                barrierReached = true
-                if let viewMod = modifier.viewModifier {
-                    remainingViewModifiers.append(viewMod)
                 } else if modifier.issue == nil {
                     FyreDiagnostics.emit(
                         severity: .warning,
@@ -449,9 +633,25 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         code: "FYRE-MOD-003",
                         message: "Modifier '\(modifier.rawSyntax)' is not supported on <Image> — skipped.",
                         hint: "This modifier applies only to another element type (such as Text or Shape).",
-                        dedupeKey: "mod-image-compat:\(modifier.rawSyntax)"
+                        dedupeKey: "mod-image-compat:\(modifier.rawSyntax)",
+                        deferSessionRecord: true
                     )
                 }
+            } else if let imageMod = modifier.imageModifier {
+                result = imageMod.imageBody(content: result)
+            } else if let viewMod = modifier.viewModifier {
+                barrierReached = true
+                remainingViewModifiers.append(viewMod)
+            } else if modifier.issue == nil {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .modifier,
+                    code: "FYRE-MOD-003",
+                    message: "Modifier '\(modifier.rawSyntax)' is not supported on <Image> — skipped.",
+                    hint: "This modifier applies only to another element type (such as Text or Shape).",
+                    dedupeKey: "mod-image-compat:\(modifier.rawSyntax)",
+                    deferSessionRecord: true
+                )
             }
         }
 
@@ -462,16 +662,17 @@ public struct ParsedModifierCollection: @unchecked Sendable {
 
     /// Applies shape-preserving modifiers (like `trim`) until a view-returning modifier
     /// (like `fill`/`stroke`) or a view-only modifier is encountered, then applies remaining
-    /// modifiers as `ViewModifier`s.
+    /// modifiers via a single `ModifierCollection`.
     @MainActor
     public func applyToShape<S: SwiftUI.Shape>(_ shape: S) -> AnyView {
         var currentShape: any SwiftUI.Shape = shape
         var resultView: AnyView?
+        var trailingViewModifiers: [AnyRuntimeViewModifier] = []
 
         for modifier in modifiers {
-            if let currentView = resultView {
+            if resultView != nil || !trailingViewModifiers.isEmpty {
                 if let viewMod = modifier.viewModifier {
-                    resultView = AnyView(currentView.modifier(viewMod))
+                    trailingViewModifiers.append(viewMod)
                 } else if modifier.shapeModifier != nil {
                     FyreDiagnostics.emit(
                         severity: .warning,
@@ -479,7 +680,8 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         code: "FYRE-MOD-003",
                         message: "Shape modifier '\(modifier.rawSyntax)' cannot be applied after a view-returning modifier (such as .fill or .stroke) — skipped.",
                         hint: "Move '.\(modifier.name)(...)' before .fill(), .stroke(), or generic View modifiers.",
-                        dedupeKey: "mod-shape-order:\(modifier.rawSyntax)"
+                        dedupeKey: "mod-shape-order:\(modifier.rawSyntax)",
+                        deferSessionRecord: true
                     )
                 } else if modifier.issue == nil {
                     FyreDiagnostics.emit(
@@ -488,7 +690,8 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                         code: "FYRE-MOD-003",
                         message: "Modifier '\(modifier.rawSyntax)' is not supported on Shape elements — skipped.",
                         hint: "This modifier applies only to another element type (such as Text or Image).",
-                        dedupeKey: "mod-shape-compat:\(modifier.rawSyntax)"
+                        dedupeKey: "mod-shape-compat:\(modifier.rawSyntax)",
+                        deferSessionRecord: true
                     )
                 }
             } else if let shapeMod = modifier.shapeModifier {
@@ -500,7 +703,7 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                     resultView = view
                 }
             } else if let viewMod = modifier.viewModifier {
-                resultView = AnyView(AnyView(currentShape).modifier(viewMod))
+                trailingViewModifiers.append(viewMod)
             } else if modifier.issue == nil {
                 FyreDiagnostics.emit(
                     severity: .warning,
@@ -508,11 +711,16 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                     code: "FYRE-MOD-003",
                     message: "Modifier '\(modifier.rawSyntax)' is not supported on Shape elements — skipped.",
                     hint: "This modifier applies only to another element type (such as Text or Image).",
-                    dedupeKey: "mod-shape-compat:\(modifier.rawSyntax)"
+                    dedupeKey: "mod-shape-compat:\(modifier.rawSyntax)",
+                    deferSessionRecord: true
                 )
             }
         }
 
-        return resultView ?? AnyView(currentShape)
+        let baseView = resultView ?? AnyView(currentShape)
+        if trailingViewModifiers.isEmpty {
+            return baseView
+        }
+        return AnyView(baseView.modifier(ModifierCollection(modifiers: trailingViewModifiers)))
     }
 }

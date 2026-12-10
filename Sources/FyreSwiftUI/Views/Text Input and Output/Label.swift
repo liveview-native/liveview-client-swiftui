@@ -19,23 +19,67 @@ struct Label: View {
     let node: FyreNode
 
     private var systemImage: String? {
-        node.attributeValue(for: "systemImage")
+        guard let raw = node.attributeValue(for: "systemImage"), !raw.isEmpty else { return nil }
+        return raw
     }
 
     private var image: String? {
-        node.attributeValue(for: "image")
+        guard let raw = node.attributeValue(for: "image"), !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    private func bucketChildren() -> (title: [FyreNode], icon: [FyreNode]) {
+        var title: [FyreNode] = []
+        var icon: [FyreNode] = []
+        for child in node.children {
+            switch child.attributes["template"] {
+            case nil, "title":
+                title.append(child)
+            case "icon":
+                icon.append(child)
+            default:
+                break
+            }
+        }
+        return (title, icon)
     }
 
     var body: some View {
-        SwiftUI.Label {
-            node.childrenViews(in: "title", default: true)
-        } icon: {
-            if let systemImage {
+        let buckets = bucketChildren()
+
+        if let systemImage {
+            SwiftUI.Label {
+                ForEach(buckets.title, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            } icon: {
                 SwiftUI.Image(systemName: systemImage)
-            } else if let image {
+            }
+        } else if let image {
+            SwiftUI.Label {
+                ForEach(buckets.title, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            } icon: {
                 SwiftUI.Image(image)
-            } else {
-                node.childrenViews(in: "icon", default: false)
+            }
+        } else if !buckets.icon.isEmpty {
+            SwiftUI.Label {
+                ForEach(buckets.title, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            } icon: {
+                ForEach(buckets.icon, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            }
+        } else {
+            SwiftUI.Label {
+                ForEach(buckets.title, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            } icon: {
+                EmptyView()
             }
         }
     }

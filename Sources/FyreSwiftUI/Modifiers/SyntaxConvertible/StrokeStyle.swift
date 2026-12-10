@@ -6,34 +6,80 @@ extension StrokeStyle: SyntaxConvertible {
         guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
             return nil
         }
-        
+
+        let isValidCall: Bool
+        if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
+            isValidCall = declRef.baseName.text == "StrokeStyle"
+        } else if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
+            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
+            isValidCall = memberAccess.declName.baseName.text == "init" && (base == nil || base == "StrokeStyle")
+        } else {
+            isValidCall = false
+        }
+
+        guard isValidCall else { return nil }
+
         // Parse StrokeStyle(lineWidth:lineCap:lineJoin:miterLimit:dash:dashPhase:)
-        let rawLineWidth: CGFloat = functionCall.argument(named: "lineWidth").flatMap({ CGFloat(syntax: $0.expression) }) ?? 1
-        let lineWidth: CGFloat = rawLineWidth.isFinite ? max(0, rawLineWidth) : 1
-        let lineCap: CGLineCap = functionCall.argument(named: "lineCap").flatMap({ CGLineCap(syntax: $0.expression) }) ?? .butt
-        let lineJoin: CGLineJoin = functionCall.argument(named: "lineJoin").flatMap({ CGLineJoin(syntax: $0.expression) }) ?? .miter
-        let rawMiterLimit: CGFloat = functionCall.argument(named: "miterLimit").flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
-        let miterLimit: CGFloat = rawMiterLimit.isFinite ? max(0, rawMiterLimit) : 10
-        let rawDashPhase: CGFloat = functionCall.argument(named: "dashPhase").flatMap({ CGFloat(syntax: $0.expression) }) ?? 0
-        let dashPhase: CGFloat = rawDashPhase.isFinite ? rawDashPhase : 0
-        
-        // Parse dash array
+        var lineWidth: CGFloat = 1
+        var lineCap: CGLineCap = .butt
+        var lineJoin: CGLineJoin = .miter
+        var miterLimit: CGFloat = 10
         var dash: [CGFloat] = []
-        if let dashArg = functionCall.argument(named: "dash"),
-           let arrayExpr = dashArg.expression.as(ArrayExprSyntax.self) {
-            dash = arrayExpr.elements.compactMap {
-                guard let value = CGFloat(syntax: $0.expression), value.isFinite else { return nil }
-                return max(0, value)
+        var dashPhase: CGFloat = 0
+
+        for arg in functionCall.arguments {
+            switch arg.label?.text {
+            case "lineWidth":
+                guard let v = CGFloat(syntax: arg.expression), v.isFinite, v >= 0 else { return nil }
+                lineWidth = v
+            case "lineCap":
+                guard let v = CGLineCap(syntax: arg.expression) else { return nil }
+                lineCap = v
+            case "lineJoin":
+                guard let v = CGLineJoin(syntax: arg.expression) else { return nil }
+                lineJoin = v
+            case "miterLimit":
+                guard let v = CGFloat(syntax: arg.expression), v.isFinite, v >= 0 else { return nil }
+                miterLimit = v
+            case "dashPhase":
+                guard let v = CGFloat(syntax: arg.expression), v.isFinite else { return nil }
+                dashPhase = v
+            case "dash":
+                guard let arrayExpr = arg.expression.as(ArrayExprSyntax.self) else { return nil }
+                var parsedDash: [CGFloat] = []
+                for element in arrayExpr.elements {
+                    guard let value = CGFloat(syntax: element.expression),
+                          value.isFinite,
+                          value >= 0 else {
+                        return nil
+                    }
+                    parsedDash.append(value)
+                }
+                // CoreGraphics rejects / stalls on non-empty all-zero dash patterns (e.g. [0, 0])
+                if !parsedDash.isEmpty && parsedDash.allSatisfy({ $0 == 0 }) {
+                    return nil
+                }
+                dash = parsedDash
+            default:
+                return nil
             }
         }
-        
-        self.init(lineWidth: lineWidth, lineCap: lineCap, lineJoin: lineJoin, miterLimit: miterLimit, dash: dash, dashPhase: dashPhase)
+
+        self.init(
+            lineWidth: lineWidth,
+            lineCap: lineCap,
+            lineJoin: lineJoin,
+            miterLimit: miterLimit,
+            dash: dash,
+            dashPhase: dashPhase
+        )
     }
 }
 
 extension CGLineCap: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "CGLineCap" {
             switch memberAccess.declName.baseName.text {
             case "butt":
                 self = .butt
@@ -52,7 +98,8 @@ extension CGLineCap: SyntaxConvertible {
 
 extension CGLineJoin: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "CGLineJoin" {
             switch memberAccess.declName.baseName.text {
             case "miter":
                 self = .miter

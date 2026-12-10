@@ -16,7 +16,16 @@ struct NavigationLink: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreNamespace) private var fyreNamespace
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var resolvedNamespace: Namespace.ID? {
+        fyreNamespace ?? fyreContext.namespace
+    }
 
     private var destinationURLString: String? {
         node.attributeValue(for: "destination")
@@ -27,9 +36,14 @@ struct NavigationLink: View {
     }
 
     var body: some View {
-        if let destinationURLString, let targetURL = resolveURL(destinationURLString) {
+        if let destinationURLString,
+           let targetURL = Self.resolveURL(
+               destinationURLString,
+               baseURL: Self.activeBaseURL(for: activeSession?.navigation)
+           )
+        {
             SwiftUI.Button {
-                session?.navigate(to: targetURL)
+                activeSession?.navigate(to: targetURL)
             } label: {
                 labelView
             }
@@ -39,11 +53,13 @@ struct NavigationLink: View {
             }
         } else if node.hasTemplate("destination") {
             SwiftUI.NavigationLink {
-                if let session {
+                if let activeSession {
                     node.childrenViews(in: "destination")
-                        .fyreSessionEnvironment(session, namespace: fyreNamespace)
+                        .environment(\.fyreStackAxis, nil)
+                        .fyreSessionEnvironment(activeSession, namespace: resolvedNamespace)
                 } else {
                     node.childrenViews(in: "destination")
+                        .environment(\.fyreStackAxis, nil)
                 }
             } label: {
                 labelView
@@ -57,22 +73,38 @@ struct NavigationLink: View {
     private var labelView: some View {
         if node.hasTemplate("label") {
             node.childrenViews(in: "label")
-        } else if !node.nonTemplateChildren().isEmpty {
+        } else if Self.hasRenderableLabelChildren(in: node) {
             node.childrenViews()
         } else if let title = node.attributeValue(for: "title") {
             SwiftUI.Text(title)
-        } else if let destinationURLString {
+        } else if let destinationURLString = destinationURLString?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !destinationURLString.isEmpty
+        {
             SwiftUI.Text(destinationURLString)
         } else {
             EmptyView()
         }
     }
 
-    private func resolveURL(_ raw: String) -> URL? {
-        let baseURL = session?.navigation.path.last?.url ?? session?.navigation.rootEntry?.url
-        if let baseURL, let resolved = URL(string: raw, relativeTo: baseURL)?.absoluteURL {
+    @MainActor
+    static func hasRenderableLabelChildren(in node: FyreNode) -> Bool {
+        !node.renderableNonTemplateChildren().isEmpty
+    }
+
+    @MainActor
+    static func activeBaseURL(for navigation: NavigationCoordinator?) -> URL? {
+        navigation?.activeFullScreenCover?.url
+            ?? navigation?.activeSheet?.url
+            ?? navigation?.path.last?.url
+            ?? navigation?.rootEntry?.url
+    }
+
+    static func resolveURL(_ raw: String, baseURL: URL?) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let baseURL, let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
             return resolved
         }
-        return URL(string: raw)
+        return URL(string: trimmed)
     }
 }

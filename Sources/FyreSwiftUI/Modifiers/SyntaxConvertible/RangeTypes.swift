@@ -37,7 +37,7 @@ extension PartialRangeThrough<Int>: SyntaxConvertible {
 // Supports: 2...5 (2 to 5 inclusive)
 extension ClosedRange<Int>: SyntaxConvertible where Bound == Int {
     public init?(syntax: some SyntaxProtocol) {
-        // Look for InfixOperatorExprSyntax or SequenceExprSyntax with "..." operator
+        // Look for SequenceExprSyntax (unfolded) or InfixOperatorExprSyntax with "..." operator
         // e.g., 2...5
         if let sequence = syntax.as(SequenceExprSyntax.self) {
             let elements = Array(sequence.elements)
@@ -46,9 +46,19 @@ extension ClosedRange<Int>: SyntaxConvertible where Bound == Int {
                let op = elements[1].as(BinaryOperatorExprSyntax.self),
                op.operator.text == "...",
                let upperBound = Int(syntax: elements[2]) {
+                guard lowerBound <= upperBound else { return nil }
                 self = lowerBound...upperBound
                 return
             }
+        }
+        if let infix = syntax.as(InfixOperatorExprSyntax.self),
+           let op = infix.operator.as(BinaryOperatorExprSyntax.self),
+           op.operator.text == "...",
+           let lowerBound = Int(syntax: infix.leftOperand),
+           let upperBound = Int(syntax: infix.rightOperand) {
+            guard lowerBound <= upperBound else { return nil }
+            self = lowerBound...upperBound
+            return
         }
         return nil
     }

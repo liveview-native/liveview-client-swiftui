@@ -27,46 +27,48 @@ extension ScrollInputBehavior: SyntaxConvertible {
 @available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
 extension ScrollInputKind: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        // Handle member access (e.g., .look)
+        #if os(watchOS) || os(visionOS)
+        // Handle member access (e.g., .look, .handGestureShortcut)
         if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
            memberAccess.base == nil {
             switch memberAccess.declName.baseName.text {
             #if os(watchOS)
-            case "handGestureShortcut": self = .handGestureShortcut
+            case "handGestureShortcut":
+                self = .handGestureShortcut
+                return
             #endif
             #if os(visionOS)
             case "look":
                 if #available(visionOS 26.0, *) {
                     self = .look
-                } else {
-                    return nil
+                    return
                 }
+                return nil
             #endif
-            default: return nil
+            default:
+                return nil
             }
-            return
         }
+        #endif
 
+        #if os(visionOS)
         // Handle function call (e.g., .look(axes: .vertical))
         if let funcCall = syntax.as(FunctionCallExprSyntax.self),
            let memberAccess = funcCall.calledExpression.as(MemberAccessExprSyntax.self),
            memberAccess.base == nil {
             switch memberAccess.declName.baseName.text {
             case "look":
-                #if os(visionOS)
                 if #available(visionOS 26.0, *) {
                     let axes: Axis.Set = funcCall.argument(named: "axes").flatMap({ Axis.Set(syntax: $0.expression) }) ?? [.vertical]
                     self = .look(axes: axes)
-                } else {
-                    return nil
+                    return
                 }
-                #else
                 return nil
-                #endif
-            default: return nil
+            default:
+                return nil
             }
-            return
         }
+        #endif
 
         return nil
     }

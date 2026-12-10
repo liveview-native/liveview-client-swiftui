@@ -21,33 +21,98 @@ import FyreBridge
 struct Gauge: View {
     let node: FyreNode
 
-    private var rawLowerBound: Double {
-        if case let .numeric(_, minVal?, _, _) = node.controlState, minVal.isFinite {
-            return minVal
-        }
-        return FyreNumberParsing.parseDouble(
-            node.attributeValue(for: "lowerBound") ?? node.attributeValue(for: "min")
-        ) ?? 0.0
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
     }
 
-    private var rawUpperBound: Double {
-        if case let .numeric(_, _, maxVal?, _) = node.controlState, maxVal.isFinite {
-            return maxVal
+    private func resolveLowerBound() -> Double {
+        if case let .numeric(_, minVal?, _, _) = node.controlState {
+            if minVal.isFinite {
+                return minVal
+            }
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-finite Gauge lowerBound control state (\(minVal)) — fell back to 0.0.",
+                hint: "Provide a finite number for Gauge minimum bound.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "gauge-min-state:\(node.id)",
+                deferSessionRecord: true
+            )
+            return 0.0
         }
-        return FyreNumberParsing.parseDouble(
-            node.attributeValue(for: "upperBound") ?? node.attributeValue(for: "max")
-        ) ?? 1.0
+        return FyreNumberParsing.parseFiniteDouble(node: node, attribute: "lowerBound", session: activeSession)
+            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "min", session: activeSession)
+            ?? 0.0
     }
 
-    private var safeBounds: ClosedRange<Double> {
-        let low = min(rawLowerBound, rawUpperBound)
-        let high = max(rawLowerBound, rawUpperBound)
+    private func resolveUpperBound(lowerBound: Double) -> Double {
+        if case let .numeric(_, _, maxVal?, _) = node.controlState {
+            if maxVal.isFinite {
+                return maxVal
+            }
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-finite Gauge upperBound control state (\(maxVal)).",
+                hint: "Provide a finite number for Gauge maximum bound.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "gauge-max-state:\(node.id)",
+                deferSessionRecord: true
+            )
+        } else if let parsed = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "upperBound", session: activeSession)
+            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "max", session: activeSession) {
+            return parsed
+        }
+        let defaultUpper = max(lowerBound + 1.0, 1.0)
+        return defaultUpper.isFinite ? defaultUpper : 1.0
+    }
+
+    private func computeSafeBounds() -> ClosedRange<Double> {
+        let rawLower = resolveLowerBound()
+        let rawUpper = resolveUpperBound(lowerBound: rawLower)
+
+        if rawLower > rawUpper {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Normalized inverted Gauge range (\(rawLower)...\(rawUpper)) to \(rawUpper)...\(rawLower).",
+                hint: "Ensure 'lowerBound'/'min' is less than 'upperBound'/'max' on <Gauge>.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "gauge-inv:\(node.id):\(rawLower):\(rawUpper)",
+                deferSessionRecord: true
+            )
+        }
+
+        let low = min(rawLower, rawUpper)
+        let high = max(rawLower, rawUpper)
         guard low.isFinite, high.isFinite else {
             return 0.0...1.0
         }
         if low < high, (high - low).isFinite {
             return low...high
         }
+
+        FyreDiagnostics.emit(
+            severity: .warning,
+            category: .attribute,
+            code: "FYRE-ATTR-001",
+            message: "Widened degenerate or non-finite Gauge range (\(low)...\(high)).",
+            hint: "Ensure 'lowerBound' is strictly less than 'upperBound' with a finite span on <Gauge>.",
+            node: node,
+            session: activeSession,
+            dedupeKey: "gauge-span:\(node.id):\(low):\(high)",
+            deferSessionRecord: true
+        )
         let widenedHigh = low + 1.0
         if widenedHigh.isFinite, widenedHigh > low, (widenedHigh - low).isFinite {
             return low...widenedHigh
@@ -55,41 +120,114 @@ struct Gauge: View {
         return 0.0...1.0
     }
 
-    private var value: Double {
-        let bounds = safeBounds
-        if case let .numeric(val, _, _, _) = node.controlState, val.isFinite {
-            return val
+    private func resolveValue(in bounds: ClosedRange<Double>) -> Double {
+        if case let .numeric(val, _, _, _) = node.controlState {
+            if val.isFinite {
+                return val
+            }
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-finite Gauge control state value (\(val)) — fell back to \(bounds.lowerBound).",
+                hint: "Provide a finite number for <Gauge> value.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "gauge-val-state:\(node.id)",
+                deferSessionRecord: true
+            )
+            return bounds.lowerBound
         }
-        return FyreNumberParsing.parseDouble(node.attributeValue(for: "value")) ?? bounds.lowerBound
+        return FyreNumberParsing.parseFiniteDouble(node: node, attribute: "value", session: activeSession)
+            ?? bounds.lowerBound
+    }
+
+    private func bucketChildren() -> (
+        label: [FyreNode],
+        currentValue: [FyreNode],
+        minValue: [FyreNode],
+        maxValue: [FyreNode]
+    ) {
+        var label: [FyreNode] = []
+        var currentValue: [FyreNode] = []
+        var minValue: [FyreNode] = []
+        var maxValue: [FyreNode] = []
+        for child in node.children {
+            switch child.attributes["template"] {
+            case nil, "label":
+                label.append(child)
+            case "currentValueLabel":
+                currentValue.append(child)
+            case "minimumValueLabel":
+                minValue.append(child)
+            case "maximumValueLabel":
+                maxValue.append(child)
+            default:
+                break
+            }
+        }
+        return (label, currentValue, minValue, maxValue)
     }
 
     var body: some View {
         #if !os(tvOS)
-        let bounds = safeBounds
-        let safeValue = value.isFinite ? value : bounds.lowerBound
+        let bounds = computeSafeBounds()
+        let safeValue = resolveValue(in: bounds)
+        let buckets = bucketChildren()
+        let hasCurrent = !buckets.currentValue.isEmpty
+        let hasBounds = !buckets.minValue.isEmpty || !buckets.maxValue.isEmpty
+
         SwiftUI.Group {
-            if node.hasTemplate("currentValueLabel") ||
-                node.hasTemplate("minimumValueLabel") ||
-                node.hasTemplate("maximumValueLabel")
-            {
-                SwiftUI.Gauge(
-                    value: safeValue,
-                    in: bounds
-                ) {
-                    node.childrenViews(in: "label", default: true)
-                } currentValueLabel: {
-                    node.childrenViews(in: "currentValueLabel", default: false)
-                } minimumValueLabel: {
-                    node.childrenViews(in: "minimumValueLabel", default: false)
-                } maximumValueLabel: {
-                    node.childrenViews(in: "maximumValueLabel", default: false)
+            switch (hasCurrent, hasBounds) {
+            case (false, false):
+                SwiftUI.Gauge(value: safeValue, in: bounds) {
+                    ForEach(buckets.label, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
                 }
-            } else {
-                SwiftUI.Gauge(
-                    value: safeValue,
-                    in: bounds
-                ) {
-                    node.childrenViews(in: "label", default: true)
+            case (true, false):
+                SwiftUI.Gauge(value: safeValue, in: bounds) {
+                    ForEach(buckets.label, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                } currentValueLabel: {
+                    ForEach(buckets.currentValue, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                }
+            case (false, true):
+                SwiftUI.Gauge(value: safeValue, in: bounds) {
+                    ForEach(buckets.label, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                } currentValueLabel: {
+                    EmptyView()
+                } minimumValueLabel: {
+                    ForEach(buckets.minValue, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                } maximumValueLabel: {
+                    ForEach(buckets.maxValue, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                }
+            case (true, true):
+                SwiftUI.Gauge(value: safeValue, in: bounds) {
+                    ForEach(buckets.label, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                } currentValueLabel: {
+                    ForEach(buckets.currentValue, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                } minimumValueLabel: {
+                    ForEach(buckets.minValue, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                } maximumValueLabel: {
+                    ForEach(buckets.maxValue, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
                 }
             }
         }

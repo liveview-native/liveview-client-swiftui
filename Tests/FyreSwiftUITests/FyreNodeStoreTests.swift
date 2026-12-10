@@ -1,7 +1,21 @@
 import Foundation
+import Observation
+import Synchronization
 import Testing
 @testable import FyreBridge
 @testable import FyreSwiftUI
+
+private final class ObservationFlag: Sendable {
+    private let flag = Mutex<Bool>(false)
+
+    var value: Bool {
+        flag.withLock { $0 }
+    }
+
+    func mark() {
+        flag.withLock { $0 = true }
+    }
+}
 
 private struct StrictIntParseStrategy: ParseStrategy {
     struct ParseError: Error {}
@@ -913,5 +927,361 @@ struct FyreNodeStoreTests {
         #expect(try #require(store.node(for: 1001)).textValue == "Burst-0")
         #expect(try #require(store.node(for: 1199)).textValue == "Burst-99")
         #expect(try #require(store.node(for: 1158)).attributeValue(for: "dataRevision") == "79")
+    }
+
+    // MARK: - Subtree Collision, Cycle, Stale Reset & Control Sync Regressions
+
+    @Test("insertSubtree rejects self re-insertion, ancestor re-insertion, and duplicate IDs inside subtree")
+    func insertSubtreeRejectsCyclesAndInternalDuplicateIDs() throws {
+        let store = FyreNodeStore()
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: makeBasicTree())])
+            ) == .applied
+        )
+        #expect(store.nodeCount == 6)
+
+        // 1. Self re-insertion (subtree root ID == parentID 2) is rejected.
+        let selfCycle = FyreSubtreeNode(id: 2, kind: .element, tagName: "VStack")
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 2, ops: [.insertSubtree(parentID: 2, previousSiblingID: nil, node: selfCycle)])
+            ) == .applied
+        )
+        #expect(store.nodeCount == 6)
+        #expect(store.node(for: 2)?.children.map(\.id) == [3, 5])
+
+        // 2. Ancestor re-insertion (inserting document root 1 or VStack 2 under child 3) is rejected.
+        let ancestorCycle = FyreSubtreeNode(
+            id: 90,
+            kind: .element,
+            tagName: "HStack",
+            children: [FyreSubtreeNode(id: 2, kind: .element, tagName: "VStack")]
+        )
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 3, ops: [.insertSubtree(parentID: 3, previousSiblingID: nil, node: ancestorCycle)])
+            ) == .applied
+        )
+        #expect(store.node(for: 90) == nil)
+        #expect(store.nodeCount == 6)
+
+        // 3. Duplicate node IDs inside the inserted subtree itself are rejected.
+        let dupInternal = FyreSubtreeNode(
+            id: 95,
+            kind: .element,
+            tagName: "HStack",
+            children: [
+                FyreSubtreeNode(id: 96, kind: .element, tagName: "Text"),
+                FyreSubtreeNode(id: 96, kind: .element, tagName: "Text"),
+            ]
+        )
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 4, ops: [.insertSubtree(parentID: 2, previousSiblingID: nil, node: dupInternal)])
+            ) == .applied
+        )
+        #expect(store.node(for: 95) == nil)
+        #expect(store.node(for: 96) == nil)
+        #expect(store.nodeCount == 6)
+    }
+
+    @Test("insertSubtree evicts colliding descendant IDs and preserves anchor when previousSiblingID is evicted")
+    func insertSubtreeEvictsDescendantCollisionsAndPreservesAnchor() throws {
+        let store = FyreNodeStore()
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: makeBasicTree())])
+            ) == .applied
+        )
+
+        // Add third sibling 7 under VStack(2) -> children [3, 5, 7].
+        #expect(
+            store.apply(
+                RenderCommit(
+                    tabID: 1,
+                    sequence: 2,
+                    ops: [.insertSubtree(parentID: 2, previousSiblingID: 5, node: FyreSubtreeNode(id: 7, kind: .element, tagName: "Text"))]
+                )
+            ) == .applied
+        )
+        let vstack = try #require(store.node(for: 2))
+        #expect(vstack.children.map(\.id) == [3, 5, 7])
+
+        // Replace node 5 with a subtree that also collides with node 4 (a descendant of node 3),
+        // using previousSiblingID: 5 (which itself is evicted). Anchor must fall back to node 3 -> [3, 5, 7].
+        let replacement = FyreSubtreeNode(
+            id: 5,
+            kind: .element,
+            tagName: "HStack",
+            children: [FyreSubtreeNode(id: 4, kind: .text, textValue: "Moved Leaf")]
+        )
+        #expect(
+            store.apply(
+                RenderCommit(
+                    tabID: 1,
+                    sequence: 3,
+                    ops: [.insertSubtree(parentID: 2, previousSiblingID: 5, node: replacement)]
+                )
+            ) == .applied
+        )
+
+        #expect(vstack.children.map(\.id) == [3, 5, 7])
+        #expect(store.node(for: 3)?.children.isEmpty == true)
+        #expect(store.node(for: 4)?.parent === store.node(for: 5))
+        #expect(store.node(for: 4)?.textValue == "Moved Leaf")
+        #expect(store.node(for: 6) == nil)
+    }
+
+    @Test("Stale resetDocument commits with sequence <= lastSequence are rejected without mutating store")
+    func staleResetDocumentRejected() throws {
+        let store = FyreNodeStore()
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: makeBasicTree())])
+            ) == .applied
+        )
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 2, ops: [.setText(nodeID: 4, text: "Current")])
+            ) == .applied
+        )
+
+        let staleRoot = FyreSubtreeNode(id: 999, kind: .document)
+        let staleEqual = store.apply(
+            RenderCommit(tabID: 1, sequence: 2, ops: [.resetDocument(root: staleRoot)])
+        )
+        #expect(staleEqual == .sequenceGap(expected: 3, received: 2))
+        #expect(store.root?.id == 1)
+        #expect(store.node(for: 4)?.textValue == "Current")
+
+        let staleLower = store.apply(
+            RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: staleRoot)])
+        )
+        #expect(staleLower == .sequenceGap(expected: 3, received: 1))
+        #expect(store.root?.id == 1)
+    }
+
+    @Test("setAttribute and removeAttribute synchronize controlState on form controls")
+    func attributeMutationsSynchronizeControlState() throws {
+        let store = FyreNodeStore()
+        let controlsRoot = FyreSubtreeNode(
+            id: 1,
+            kind: .document,
+            children: [
+                FyreSubtreeNode(
+                    id: 10,
+                    kind: .element,
+                    tagName: "TextField",
+                    attributes: ["value": "Ada"],
+                    controlState: .text(value: "Ada", selectionStart: 3, selectionEnd: 3)
+                ),
+                FyreSubtreeNode(
+                    id: 11,
+                    kind: .element,
+                    tagName: "Toggle",
+                    attributes: ["isOn": "true"],
+                    controlState: .checked(true)
+                ),
+                FyreSubtreeNode(
+                    id: 12,
+                    kind: .element,
+                    tagName: "Slider",
+                    attributes: ["value": "50", "min": "0", "max": "100", "step": "5"],
+                    controlState: .numeric(value: 50, min: 0, max: 100, step: 5)
+                ),
+                FyreSubtreeNode(
+                    id: 13,
+                    kind: .element,
+                    tagName: "Picker",
+                    attributes: ["selection": "a"],
+                    controlState: .selection(values: ["a"])
+                ),
+                FyreSubtreeNode(
+                    id: 14,
+                    kind: .element,
+                    tagName: "DisclosureGroup",
+                    attributes: ["isExpanded": "false"],
+                    controlState: .checked(false)
+                ),
+            ]
+        )
+
+        #expect(store.apply(RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: controlsRoot)])) == .applied)
+
+        #expect(
+            store.apply(
+                RenderCommit(
+                    tabID: 1,
+                    sequence: 2,
+                    ops: [
+                        .setAttribute(nodeID: 10, name: "value", value: "Grace"),
+                        .setAttribute(nodeID: 11, name: "isOn", value: "false"),
+                        .setAttribute(nodeID: 12, name: "value", value: "75"),
+                        .setAttribute(nodeID: 12, name: "max", value: "200"),
+                        .setAttribute(nodeID: 13, name: "selection", value: "b"),
+                        .setAttribute(nodeID: 14, name: "isExpanded", value: "true"),
+                    ]
+                )
+            ) == .applied
+        )
+
+        #expect(store.node(for: 10)?.controlState == .text(value: "Grace", selectionStart: 3, selectionEnd: 3))
+        #expect(store.node(for: 11)?.controlState == .checked(false))
+        #expect(store.node(for: 12)?.controlState == .numeric(value: 75, min: 0, max: 200, step: 5))
+        #expect(store.node(for: 13)?.controlState == .selection(values: ["b"]))
+        #expect(store.node(for: 14)?.controlState == .checked(true))
+
+        // Removing attributes also synchronizes controlState.
+        #expect(
+            store.apply(
+                RenderCommit(
+                    tabID: 1,
+                    sequence: 3,
+                    ops: [
+                        .removeAttribute(nodeID: 10, name: "value"),
+                        .removeAttribute(nodeID: 13, name: "selection"),
+                        .removeAttribute(nodeID: 14, name: "isExpanded"),
+                    ]
+                )
+            ) == .applied
+        )
+        #expect(store.node(for: 10)?.controlState == .text(value: "", selectionStart: nil, selectionEnd: nil))
+        #expect(store.node(for: 13)?.controlState == .selection(values: []))
+        #expect(store.node(for: 14)?.controlState == .checked(false))
+    }
+
+    @Test("Observable nodeCount tracks changes and setFocus rejects missing node IDs")
+    func observableNodeCountAndSetFocusValidation() {
+        let store = FyreNodeStore()
+        let countChanged = ObservationFlag()
+        withObservationTracking {
+            _ = store.nodeCount
+        } onChange: {
+            countChanged.mark()
+        }
+
+        #expect(store.apply(RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: makeBasicTree())])) == .applied)
+        #expect(countChanged.value == true)
+        #expect(store.nodeCount == 6)
+
+        // Setting focus to a valid node succeeds; setting to a missing node is ignored.
+        #expect(store.apply(RenderCommit(tabID: 1, sequence: 2, ops: [.setFocus(nodeID: 3)])) == .applied)
+        #expect(store.focusedNodeID == 3)
+        #expect(store.apply(RenderCommit(tabID: 1, sequence: 3, ops: [.setFocus(nodeID: 99999)])) == .applied)
+        #expect(store.focusedNodeID == 3)
+
+        store.shrinkIfNeeded()
+        #expect(store.node(for: 3) != nil)
+    }
+
+    @Test("Mutating unrelated attributes on a child does NOT invalidate parent nonTemplateChildren or stableRenderID")
+    func observableParentIsolationOnChildAttributeMutation() throws {
+        let store = FyreNodeStore()
+        #expect(
+            store.apply(
+                RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: makeBasicTree())])
+            ) == .applied
+        )
+        let vstack = try #require(store.node(for: 2))
+
+        let parentInvalidated = ObservationFlag()
+        withObservationTracking {
+            let children = vstack.nonTemplateChildren()
+            _ = children.map(\.stableRenderID)
+        } onChange: {
+            parentInvalidated.mark()
+        }
+
+        // Mutating style/value/disabled on child #3 must NOT invalidate parent container tracking.
+        #expect(
+            store.apply(
+                RenderCommit(
+                    tabID: 1,
+                    sequence: 2,
+                    ops: [
+                        .setAttribute(nodeID: 3, name: "style", value: "opacity(0.5)"),
+                        .setAttribute(nodeID: 3, name: "value", value: "abc"),
+                        .setAttribute(nodeID: 3, name: "disabled", value: "true"),
+                    ]
+                )
+            ) == .applied
+        )
+        #expect(parentInvalidated.value == false)
+        #expect(store.node(for: 3)?.isDisabled == true)
+
+        // Mutating "template" on child #3 DOES invalidate parent container tracking.
+        #expect(
+            store.apply(
+                RenderCommit(
+                    tabID: 1,
+                    sequence: 3,
+                    ops: [.setAttribute(nodeID: 3, name: "template", value: "header")]
+                )
+            ) == .applied
+        )
+        #expect(parentInvalidated.value == true)
+        #expect(vstack.nonTemplateChildren().map(\.id) == [5])
+    }
+
+    @Test("renderableNonTemplateChildren filters comments, templates, and whitespace text; duplicate stableRenderIDs disambiguate")
+    func renderableChildrenAndDuplicateStableRenderIDDisambiguation() {
+        let parent = FyreNode(
+            id: 1,
+            kind: .element,
+            tagName: "VStack",
+            children: [
+                FyreNode(id: 2, kind: .comment, textValue: "ignored"),
+                FyreNode(id: 3, kind: .template, tagName: "template"),
+                FyreNode(id: 4, kind: .text, textValue: "   \n\t  "),
+                FyreNode(id: 5, kind: .element, tagName: "Text", attributes: ["template": "header"]),
+                FyreNode(id: 6, kind: .text, textValue: "Visible"),
+                FyreNode(id: 7, kind: .element, tagName: "NavigationStack"),
+                FyreNode(id: 8, kind: .element, tagName: "NavigationStack"),
+                FyreNode(id: 9, kind: .element, tagName: "Text", attributes: ["id": "dup"]),
+                FyreNode(id: 10, kind: .element, tagName: "Text", attributes: ["id": "dup"]),
+            ]
+        )
+
+        #expect(parent.renderableNonTemplateChildren().map(\.id) == [6, 7, 8, 9, 10])
+
+        let disambiguated = FyreNode.disambiguatedChildren(parent.nonTemplateChildren())
+        let ids = disambiguated.map(\.renderID)
+        #expect(Set(ids).count == ids.count)
+        // First occurrence of each preserves its exact canonical stableRenderID.
+        #expect(disambiguated.first(where: { $0.node.id == 7 })?.renderID == "el:NavigationStack")
+        #expect(disambiguated.first(where: { $0.node.id == 8 })?.renderID != "el:NavigationStack")
+        #expect(disambiguated.first(where: { $0.node.id == 9 })?.renderID == "el:Text:dup")
+        #expect(disambiguated.first(where: { $0.node.id == 10 })?.renderID != "el:Text:dup")
+    }
+
+    @Test("Deep 2,500-node tree builds, snapshots, reconstructs, reads textContent, and tears down without stack overflow")
+    func deepTreeIterativeOperationsSurviveWithoutStackOverflow() throws {
+        let depth = 2_500
+        var leaf = FyreSubtreeNode(id: FyreNodeID(depth + 1), kind: .text, textValue: "DeepEnd")
+        for level in stride(from: depth, through: 1, by: -1) {
+            leaf = FyreSubtreeNode(
+                id: FyreNodeID(level),
+                kind: level == 1 ? .document : .element,
+                tagName: level == 1 ? "" : "VStack",
+                children: [leaf]
+            )
+        }
+
+        let store = FyreNodeStore()
+        #expect(store.apply(RenderCommit(tabID: 1, sequence: 1, ops: [.resetDocument(root: leaf)])) == .applied)
+        #expect(store.nodeCount == depth + 1)
+
+        let root = try #require(store.root)
+        #expect(root.textContent == "DeepEnd")
+
+        let snapshot = root.frozenSnapshot()
+        let rebuilt = snapshot.toFyreNode()
+        #expect(rebuilt.textContent == "DeepEnd")
+        rebuilt.unlinkSubtreeIteratively()
+
+        store.reset()
+        #expect(store.nodeCount == 0)
+        #expect(store.root == nil)
     }
 }

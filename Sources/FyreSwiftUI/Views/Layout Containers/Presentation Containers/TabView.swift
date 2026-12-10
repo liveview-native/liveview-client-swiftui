@@ -14,52 +14,85 @@ struct TabView: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
-    @State private var localSelection: String = ""
+    @Environment(\.fyreContext) private var fyreContext
+
+    @State private var localSelection: String?
+    @State private var hasLocalOverride: Bool = false
+
+    init(node: FyreNode) {
+        self.node = node
+        let initial = Self.authoritativeSelection(for: node)
+        self._localSelection = State(initialValue: initial)
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
 
     private var tabNodes: [FyreNode] {
-        node.children.filter { $0.tagName == "Tab" }
+        Self.resolveTabNodes(in: node)
+    }
+
+    private var fallbackTabChildren: [FyreNode] {
+        node.renderableNonTemplateChildren()
+    }
+
+    private var availableTabValues: [String] {
+        let tabs = tabNodes
+        let items = tabs.isEmpty ? fallbackTabChildren : tabs
+        return items.map { Self.tabValue(for: $0) }
     }
 
     private var authoritativeSelection: String? {
-        if case .selection(let values) = node.controlState, let first = values.first {
-            return first
-        }
-        return node.attributeValue(for: "selection")
+        Self.authoritativeSelection(for: node)
     }
 
-    private var defaultSelection: String {
-        if let firstTab = tabNodes.first {
-            return Self.tabValue(for: firstTab)
-        }
-        if let firstChild = node.nonTemplateChildren().first {
-            return Self.tabValue(for: firstChild)
-        }
-        return ""
+    private var currentSelection: String {
+        Self.resolveSelection(
+            authoritativeSelection: authoritativeSelection,
+            localSelection: localSelection,
+            hasLocalOverride: hasLocalOverride,
+            isAttached: activeSession != nil,
+            availableValues: availableTabValues
+        )
     }
 
     private var selectionBinding: Binding<String> {
         Binding(
-            get: {
-                if let authoritativeSelection {
-                    return authoritativeSelection
-                }
-                return localSelection.isEmpty ? defaultSelection : localSelection
-            },
+            get: { currentSelection },
             set: { newValue in
+                let current = currentSelection
+                guard newValue != current else { return }
                 localSelection = newValue
-                session?.editControl(node.id, state: .selection(values: [newValue]))
+                if let activeSession {
+                    activeSession.editControl(node.id, state: .selection(values: [newValue]))
+                } else {
+                    hasLocalOverride = true
+                }
             }
         )
     }
 
     var body: some View {
         tabContent
-            .onAppear {
-                localSelection = authoritativeSelection ?? defaultSelection
-            }
             .onChange(of: authoritativeSelection) { _, newValue in
+                hasLocalOverride = false
                 if let newValue {
                     localSelection = newValue
+                }
+            }
+            .onChange(of: availableTabValues) { _, newValues in
+                guard let fallback = newValues.first else { return }
+                if let local = localSelection, !newValues.contains(local) {
+                    localSelection = fallback
+                }
+                if let authoritative = authoritativeSelection, !newValues.contains(authoritative) {
+                    localSelection = fallback
+                    if let activeSession {
+                        activeSession.editControl(node.id, state: .selection(values: [fallback]))
+                    } else {
+                        hasLocalOverride = true
+                    }
                 }
             }
     }
@@ -68,15 +101,19 @@ struct TabView: View {
     private var tabContent: some View {
         let tabs = tabNodes
         if !tabs.isEmpty {
+            let _ = diagnoseDuplicateTabValues(in: tabs)
             SwiftUI.TabView(selection: selectionBinding) {
-                ForEach(tabs) { tabNode in
+                ForEach(tabs, id: \.stableRenderID) { tabNode in
                     makeTab(for: tabNode)
                 }
             }
         } else {
+            let children = fallbackTabChildren
+            let _ = diagnoseDuplicateTabValues(in: children)
             SwiftUI.TabView(selection: selectionBinding) {
-                ForEach(node.nonTemplateChildren()) { child in
+                ForEach(children, id: \.stableRenderID) { child in
                     NodeView(node: child)
+                        .environment(\.fyreStackAxis, nil)
                         .tag(Self.tabValue(for: child))
                 }
             }
@@ -85,6 +122,25 @@ struct TabView: View {
 
     @TabContentBuilder<String>
     private func makeTab(for tabNode: FyreNode) -> some TabContent<String> {
+        #if !os(tvOS) && !os(watchOS)
+        if let rawBadge = tabNode.attributeValue(for: "badge"), !rawBadge.isEmpty {
+            if let intBadge = Int(rawBadge.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                baseTab(for: tabNode)
+                    .badge(intBadge)
+            } else {
+                baseTab(for: tabNode)
+                    .badge(SwiftUI.Text(rawBadge))
+            }
+        } else {
+            baseTab(for: tabNode)
+        }
+        #else
+        baseTab(for: tabNode)
+        #endif
+    }
+
+    @TabContentBuilder<String>
+    private func baseTab(for tabNode: FyreNode) -> some TabContent<String> {
         let value = Self.tabValue(for: tabNode)
         let title = tabNode.attributeValue(for: "title") ?? ""
         let role = Self.tabRole(for: tabNode)
@@ -92,34 +148,108 @@ struct TabView: View {
         if tabNode.hasTemplate("label") {
             SwiftUI.Tab(value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
             } label: {
                 tabNode.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
             }
         } else if let image = tabNode.attributeValue(for: "image"), !image.isEmpty {
             SwiftUI.Tab(title, image: image, value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
             }
         } else if let systemImage = tabNode.attributeValue(for: "systemImage"), !systemImage.isEmpty {
             SwiftUI.Tab(title, systemImage: systemImage, value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
             }
         } else {
             SwiftUI.Tab(value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
             } label: {
                 SwiftUI.Text(title)
             }
         }
     }
 
-    private static func tabValue(for tabNode: FyreNode) -> String {
-        tabNode.attributeValue(for: "value")
-            ?? tabNode.attributeValue(for: "id")
-            ?? String(tabNode.id)
+    private func diagnoseDuplicateTabValues(in items: [FyreNode]) {
+        var seen: Set<String> = []
+        for item in items {
+            let value = Self.tabValue(for: item)
+            if !seen.insert(value).inserted {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Duplicate tab selection value \"\(value)\" in <TabView> — tab selection may behave unpredictably.",
+                    hint: "Ensure each <Tab> or child inside <TabView> has a unique 'value' or 'id' attribute.",
+                    node: item,
+                    session: activeSession,
+                    dedupeKey: "tabview-dup:\(node.id):\(item.id):\(value)",
+                    deferSessionRecord: true
+                )
+            }
+        }
     }
 
+    // MARK: - Selection & Tab Value Helpers
+
+    @MainActor
+    static func resolveTabNodes(in node: FyreNode) -> [FyreNode] {
+        node.nonTemplateChildren().filter { $0.kind == .element && $0.tagName == "Tab" }
+    }
+
+    @MainActor
+    static func authoritativeSelection(for node: FyreNode) -> String? {
+        if case .selection(let values) = node.controlState, let first = values.first {
+            return first
+        }
+        guard let raw = node.attributeValue(for: "selection") else {
+            return nil
+        }
+        return raw.isEmpty ? nil : raw
+    }
+
+    static func resolveSelection(
+        authoritativeSelection: String?,
+        localSelection: String?,
+        hasLocalOverride: Bool,
+        isAttached: Bool,
+        availableValues: [String]
+    ) -> String {
+        let candidate: String
+        if !isAttached, hasLocalOverride, let localSelection {
+            candidate = localSelection
+        } else if let authoritativeSelection {
+            candidate = authoritativeSelection
+        } else if let localSelection {
+            candidate = localSelection
+        } else {
+            candidate = availableValues.first ?? ""
+        }
+
+        if !availableValues.isEmpty && !availableValues.contains(candidate) {
+            return availableValues[0]
+        }
+        return candidate
+    }
+
+    @MainActor
+    static func tabValue(for tabNode: FyreNode) -> String {
+        if let explicitValue = tabNode.attributeValue(for: "value") {
+            return explicitValue
+        }
+        if let explicitID = tabNode.attributeValue(for: "id"), !explicitID.isEmpty {
+            return explicitID
+        }
+        return String(tabNode.id)
+    }
+
+    @MainActor
     private static func tabRole(for tabNode: FyreNode) -> TabRole? {
-        switch tabNode.attributeValue(for: "role") {
+        guard let raw = tabNode.attributeValue(for: "role") else { return nil }
+        switch FyreContainerParsing.normalizeToken(raw) {
         case "search":
             return .search
         default:

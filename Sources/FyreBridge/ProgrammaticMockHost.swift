@@ -1,6 +1,18 @@
 import Foundation
 import Synchronization
 
+/// Errors raised by ``ProgrammaticMockHost`` lifecycle operations.
+public enum ProgrammaticMockHostError: Error, Sendable, Equatable, CustomStringConvertible {
+    case hostShutDown
+
+    public var description: String {
+        switch self {
+        case .hostShutDown:
+            return "ProgrammaticMockHost has been shut down; call start() before creating new tabs."
+        }
+    }
+}
+
 /// Tier 1 deterministic mock implementation of ``FyreEngineHost`` for unit and integration tests.
 ///
 /// Records every incoming host call behind a `Synchronization.Mutex` and provides synchronous
@@ -43,12 +55,21 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    private enum DeliveryEvent: Sendable {
+        case commit(RenderCommit)
+        case navigation(FyreNavigationEvent)
+        case dialog(FyreDialogRequest)
+        case console(level: FyreConsoleLevel, message: String)
+        case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+    }
+
     private struct State: Sendable {
         weak var delegate: (any FyreHostDelegate)?
         var isStarted: Bool = false
         var isShutdown: Bool = false
         var nextTabID: FyreTabID = 1
         var openTabs: [FyreTabID] = []
+        var openTabSet: Set<FyreTabID> = []
         var initialURLs: [FyreTabID: URL] = [:]
         var geometrySnapshots: [FyreTabID: GeometrySnapshot] = [:]
         var nextSequenceByTab: [FyreTabID: UInt64] = [:]
@@ -60,13 +81,15 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         var recordedNavigations: [RecordedNavigation] = []
         var recordedDialogResponses: [RecordedDialogResponse] = []
         var resyncRequestCount: Int = 0
-        var resyncRequestedTabs: [FyreTabID] = []
         var layoutUpdateCount: Int = 0
-        var layoutUpdatedTabs: [FyreTabID] = []
         var preferencesHistory: [FyreUserPreferences] = []
         var memoryPressureEvents: [FyreMemoryPressureLevel] = []
         var flushStorageCount: Int = 0
         var registeredCapabilities: [String: any FyreCapabilityProvider] = [:]
+
+        var pendingDeliveries: [DeliveryEvent] = []
+        var pendingDeliveryHead: Int = 0
+        var isDelivering: Bool = false
     }
 
     private let state: Mutex<State>
@@ -98,20 +121,28 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.isStarted = false
             state.isShutdown = true
             state.openTabs.removeAll()
+            state.openTabSet.removeAll()
             state.initialURLs.removeAll()
             state.geometrySnapshots.removeAll()
             state.nextSequenceByTab.removeAll()
             state.visibilityByTab.removeAll()
             state.viewportByTab.removeAll()
             state.cssEnvByTab.removeAll()
+            state.registeredCapabilities.removeAll()
+            state.pendingDeliveries.removeAll()
+            state.pendingDeliveryHead = 0
         }
     }
 
     public func createTab(initialURL: URL?, geometry: GeometrySnapshot) async throws -> FyreTabID {
-        state.withLock { state in
+        try state.withLock { state in
+            guard !state.isShutdown else {
+                throw ProgrammaticMockHostError.hostShutDown
+            }
             let tabID = state.nextTabID
-            state.nextTabID &+= 1
+            state.nextTabID = tabID == UInt64.max ? 1 : tabID &+ 1
             state.openTabs.append(tabID)
+            state.openTabSet.insert(tabID)
             if let initialURL {
                 state.initialURLs[tabID] = initialURL
             }
@@ -124,6 +155,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
     public func closeTab(_ tabID: FyreTabID) async {
         state.withLock { state in
             state.openTabs.removeAll { $0 == tabID }
+            state.openTabSet.remove(tabID)
             state.initialURLs.removeValue(forKey: tabID)
             state.geometrySnapshots.removeValue(forKey: tabID)
             state.nextSequenceByTab.removeValue(forKey: tabID)
@@ -160,7 +192,6 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
     public func requestResync(tabID: FyreTabID) async {
         state.withLock { state in
             state.resyncRequestCount += 1
-            state.resyncRequestedTabs.append(tabID)
         }
     }
 
@@ -181,24 +212,26 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
     public func notifyLayoutUpdated(tabID: FyreTabID) async {
         state.withLock { state in
             state.layoutUpdateCount += 1
-            state.layoutUpdatedTabs.append(tabID)
         }
     }
 
     public func setVisibility(tabID: FyreTabID, visible: Bool) async {
         state.withLock { state in
+            guard state.openTabSet.contains(tabID) else { return }
             state.visibilityByTab[tabID] = visible
         }
     }
 
     public func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async {
         state.withLock { state in
+            guard state.openTabSet.contains(tabID) else { return }
             state.viewportByTab[tabID] = metrics
         }
     }
 
     public func setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) async {
         state.withLock { state in
+            guard state.openTabSet.contains(tabID) else { return }
             state.cssEnvByTab[tabID] = env
         }
     }
@@ -302,63 +335,80 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
     // MARK: - Test Driving Helpers
 
     public func emitCommit(_ commit: RenderCommit) {
-        let currentDelegate = state.withLock { state -> (any FyreHostDelegate)? in
-            let next = commit.sequence &+ 1
-            if let existing = state.nextSequenceByTab[commit.tabID] {
-                if next > existing {
-                    state.nextSequenceByTab[commit.tabID] = next
-                }
-            } else {
-                state.nextSequenceByTab[commit.tabID] = next
+        let shouldDrain = state.withLock { state -> Bool in
+            guard state.openTabSet.contains(commit.tabID) else {
+                return false
             }
-            return state.delegate
+            Self.advanceNextSequence(for: commit.tabID, after: commit.sequence, in: &state)
+            return Self.enqueueDelivery(.commit(commit), in: &state)
         }
-        currentDelegate?.hostDidEmitCommit(commit)
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
     }
 
     @discardableResult
     public func emitOps(tabID: FyreTabID, ops: [RenderOp], sequence: UInt64? = nil) -> RenderCommit {
-        let (commit, currentDelegate) = state.withLock { state -> (RenderCommit, (any FyreHostDelegate)?) in
+        let (commit, shouldDrain) = state.withLock { state -> (RenderCommit, Bool) in
+            guard state.openTabSet.contains(tabID) else {
+                return (RenderCommit(tabID: tabID, sequence: 0, ops: []), false)
+            }
             let seq: UInt64
             if let explicitSequence = sequence {
                 seq = explicitSequence
-                let next = explicitSequence &+ 1
-                if let existing = state.nextSequenceByTab[tabID] {
-                    if next > existing {
-                        state.nextSequenceByTab[tabID] = next
-                    }
-                } else {
-                    state.nextSequenceByTab[tabID] = next
-                }
+                Self.advanceNextSequence(for: tabID, after: explicitSequence, in: &state)
             } else {
-                seq = state.nextSequenceByTab[tabID] ?? 1
-                state.nextSequenceByTab[tabID] = seq &+ 1
+                let current = state.nextSequenceByTab[tabID] ?? 1
+                seq = current == 0 ? 1 : current
+                state.nextSequenceByTab[tabID] = seq == UInt64.max ? 1 : seq &+ 1
             }
             let commit = RenderCommit(tabID: tabID, sequence: seq, ops: ops)
-            return (commit, state.delegate)
+            let shouldDrain = Self.enqueueDelivery(.commit(commit), in: &state)
+            return (commit, shouldDrain)
         }
-        currentDelegate?.hostDidEmitCommit(commit)
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
         return commit
     }
 
     public func emitNavigation(_ event: FyreNavigationEvent) {
-        let currentDelegate = state.withLock { $0.delegate }
-        currentDelegate?.hostDidEmitNavigation(event)
+        let shouldDrain = state.withLock { state in
+            Self.enqueueDelivery(.navigation(event), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
     }
 
     public func emitDialog(_ request: FyreDialogRequest) {
-        let currentDelegate = state.withLock { $0.delegate }
-        currentDelegate?.hostDidRequestDialog(request)
+        let shouldDrain = state.withLock { state in
+            Self.enqueueDelivery(.dialog(request), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
     }
 
     public func emitConsole(level: FyreConsoleLevel, message: String) {
-        let currentDelegate = state.withLock { $0.delegate }
-        currentDelegate?.hostDidEmitConsole(level: level, message: message)
+        let shouldDrain = state.withLock { state in
+            Self.enqueueDelivery(.console(level: level, message: message), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
     }
 
     public func emitNavigationFailure(tabID: FyreTabID, url: URL, errorDescription: String) {
-        let currentDelegate = state.withLock { $0.delegate }
-        currentDelegate?.hostDidFailNavigation(tabID: tabID, url: url, errorDescription: errorDescription)
+        let shouldDrain = state.withLock { state in
+            Self.enqueueDelivery(
+                .navigationFailure(tabID: tabID, url: url, errorDescription: errorDescription),
+                in: &state
+            )
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
     }
 
     public func geometrySnapshot(for tabID: FyreTabID) -> GeometrySnapshot? {
@@ -371,12 +421,82 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.recordedNavigations.removeAll()
             state.recordedDialogResponses.removeAll()
             state.resyncRequestCount = 0
-            state.resyncRequestedTabs.removeAll()
             state.layoutUpdateCount = 0
-            state.layoutUpdatedTabs.removeAll()
             state.preferencesHistory.removeAll()
             state.memoryPressureEvents.removeAll()
             state.flushStorageCount = 0
+        }
+    }
+
+    // MARK: - Internal Delivery & Sequence Helpers
+
+    private static func advanceNextSequence(for tabID: FyreTabID, after sequence: UInt64, in state: inout State) {
+        if sequence == UInt64.max {
+            state.nextSequenceByTab[tabID] = 1
+        } else {
+            let next = sequence &+ 1
+            if let existing = state.nextSequenceByTab[tabID] {
+                if next > existing {
+                    state.nextSequenceByTab[tabID] = next
+                }
+            } else {
+                state.nextSequenceByTab[tabID] = next
+            }
+        }
+    }
+
+    private static func enqueueDelivery(_ event: DeliveryEvent, in state: inout State) -> Bool {
+        guard state.delegate != nil else {
+            return false
+        }
+        state.pendingDeliveries.append(event)
+        if !state.isDelivering {
+            state.isDelivering = true
+            return true
+        }
+        return false
+    }
+
+    private func drainDeliveriesLoop() {
+        while true {
+            let next: (DeliveryEvent, (any FyreHostDelegate)?)? = state.withLock { state in
+                guard state.pendingDeliveryHead < state.pendingDeliveries.count else {
+                    state.pendingDeliveries.removeAll(keepingCapacity: false)
+                    state.pendingDeliveryHead = 0
+                    state.isDelivering = false
+                    return nil
+                }
+                let event = state.pendingDeliveries[state.pendingDeliveryHead]
+                state.pendingDeliveryHead += 1
+                if state.pendingDeliveryHead == state.pendingDeliveries.count {
+                    state.pendingDeliveries.removeAll(keepingCapacity: state.pendingDeliveries.count <= 256)
+                    state.pendingDeliveryHead = 0
+                } else if state.pendingDeliveryHead >= 64 && state.pendingDeliveryHead * 2 >= state.pendingDeliveries.count {
+                    state.pendingDeliveries.removeFirst(state.pendingDeliveryHead)
+                    state.pendingDeliveryHead = 0
+                }
+                return (event, state.delegate)
+            }
+
+            guard let (event, currentDelegate) = next else {
+                return
+            }
+            guard let currentDelegate else {
+                continue
+            }
+
+            switch event {
+            case let .commit(commit):
+                currentDelegate.hostDidEmitCommit(commit)
+            case let .navigation(navEvent):
+                currentDelegate.hostDidEmitNavigation(navEvent)
+            case let .dialog(request):
+                currentDelegate.hostDidRequestDialog(request)
+            case let .console(level, message):
+                currentDelegate.hostDidEmitConsole(level: level, message: message)
+            case let .navigationFailure(tabID, url, errorDescription):
+                currentDelegate.hostDidFailNavigation(tabID: tabID, url: url, errorDescription: errorDescription)
+            }
         }
     }
 }

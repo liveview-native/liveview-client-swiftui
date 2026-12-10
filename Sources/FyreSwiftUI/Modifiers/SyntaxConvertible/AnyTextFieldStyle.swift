@@ -1,33 +1,53 @@
 import SwiftUI
 import SwiftSyntax
 
-public struct AnyTextFieldStyle: TextFieldStyle, @preconcurrency SyntaxConvertible {
-    let style: any TextFieldStyle
-    
+public struct AnyTextFieldStyle: SyntaxConvertible, Sendable {
+    enum Style: Sendable {
+        case automatic
+        case plain
+        #if !os(tvOS) && !os(watchOS)
+        case roundedBorder
+        #endif
+    }
+
+    let style: Style
+
     public init?(syntax: some SyntaxProtocol) {
         guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
         else { return nil }
-        
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
-            case "automatic":
-                self.style = .automatic
-            case "plain":
-                self.style = .plain
-            #if !os(tvOS) && !os(watchOS)
-            case "roundedBorder":
-                self.style = .roundedBorder
-            #endif
-            default:
-                return nil
-            }
-        } else {
-            // FIXME: Handle base name
+
+        guard memberAccess.base == nil else {
+            return nil
+        }
+
+        switch memberAccess.declName.baseName.text {
+        case "automatic":
+            self.style = .automatic
+        case "plain":
+            self.style = .plain
+        #if !os(tvOS) && !os(watchOS)
+        case "roundedBorder":
+            self.style = .roundedBorder
+        #endif
+        default:
             return nil
         }
     }
-    
-    public func _body(configuration: SwiftUI.TextField<Self._Label>) -> some View {
-        AnyView(configuration.textFieldStyle(style))
+}
+
+extension View {
+    @MainActor
+    @ViewBuilder
+    func textFieldStyle(_ style: AnyTextFieldStyle) -> some View {
+        switch style.style {
+        case .automatic:
+            self.textFieldStyle(.automatic)
+        case .plain:
+            self.textFieldStyle(.plain)
+        #if !os(tvOS) && !os(watchOS)
+        case .roundedBorder:
+            self.textFieldStyle(.roundedBorder)
+        #endif
+        }
     }
 }

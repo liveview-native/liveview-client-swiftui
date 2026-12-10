@@ -50,6 +50,23 @@ private struct ClearCacheProbeModifier: RuntimeViewModifier {
     }
 }
 
+private final class LeakProbeToken: Sendable {}
+
+@MainActor
+private struct LeakProbeModifier: RuntimeViewModifier {
+    static var baseName: String { "leakProbe" }
+    static var lastCreatedToken: (() -> LeakProbeToken)?
+    let token: LeakProbeToken
+
+    init(syntax: FunctionCallExprSyntax) throws {
+        self.token = Self.lastCreatedToken?() ?? LeakProbeToken()
+    }
+
+    func body(content: Content) -> some View {
+        content
+    }
+}
+
 @MainActor
 private enum ShapeSpyLog {
     static var events: [String] = []
@@ -684,6 +701,7 @@ struct ModifierParserTests {
         for chain in previewChains {
             let parsed = parser.parse(chain)
             #expect(!parsed.modifiers.isEmpty, "Empty parse for: \(chain)")
+            #expect(!parsed.hasIssues, "Unexpected issues for: \(chain) -> \(parsed.issues)")
             for mod in parsed.modifiers {
                 #expect(
                     mod.viewModifier != nil || mod.textModifier != nil,
@@ -691,5 +709,340 @@ struct ModifierParserTests {
                 )
             }
         }
+    }
+
+    // MARK: - Audit Regression Tests
+
+    @Test("LRUCache releases cached modifier references with zero leak on clearCache() and deinit")
+    func lruCacheHasZeroLeakOnClearAndDeinit() {
+        let registry = FyreElementRegistry()
+        registry.registerViewModifier(LeakProbeModifier.self)
+
+        weak var weakToken1: LeakProbeToken?
+        weak var weakToken2: LeakProbeToken?
+        weak var weakToken3: LeakProbeToken?
+
+        var parser: ModifierParser? = ModifierParser(registry: registry, maxCacheEntries: 8)
+        do {
+            let t1 = LeakProbeToken()
+            weakToken1 = t1
+            LeakProbeModifier.lastCreatedToken = { t1 }
+            _ = parser?.parse("leakProbe(1)")
+
+            let t2 = LeakProbeToken()
+            weakToken2 = t2
+            LeakProbeModifier.lastCreatedToken = { t2 }
+            _ = parser?.parse("leakProbe(2)")
+            LeakProbeModifier.lastCreatedToken = nil
+        }
+
+        #expect(weakToken1 != nil)
+        #expect(weakToken2 != nil)
+
+        parser?.clearCache()
+        #expect(parser?.cacheCount == 0)
+        #expect(weakToken1 == nil)
+        #expect(weakToken2 == nil)
+
+        // Verify deinit also breaks all Entry links without leaking
+        do {
+            let t3 = LeakProbeToken()
+            weakToken3 = t3
+            LeakProbeModifier.lastCreatedToken = { t3 }
+            _ = parser?.parse("leakProbe(3)")
+            LeakProbeModifier.lastCreatedToken = nil
+        }
+        #expect(weakToken3 != nil)
+        parser = nil
+        #expect(weakToken3 == nil)
+    }
+
+    @Test("Inverted ClosedRange<Int> returns nil without trapping")
+    func invertedClosedRangeReturnsNilWithoutTrapping() {
+        let parser = makeStandardParser()
+
+        let inverted = parser.parse("lineLimit(5...2)")
+        #expect(inverted.modifiers.count == 1)
+        #expect(inverted.modifiers[0].viewModifier == nil)
+        #expect(inverted.modifiers[0].issue?.code == "FYRE-MOD-002")
+
+        let valid = parser.parse("lineLimit(2...5)")
+        #expect(!valid.hasIssues)
+        let mod = valid.modifiers.first?.viewModifier?.modifier as? LineLimitModifier
+        if case let .lineLimitWithSwiftClosedRangeSwiftInt(raw) = mod {
+            #expect((raw as? ClosedRange<Int>) == 2...5)
+        } else {
+            Issue.record("Expected LineLimitModifier.lineLimitWithSwiftClosedRangeSwiftInt(2...5)")
+        }
+
+        let partialFrom = parser.parse("lineLimit(3...)")
+        #expect(!partialFrom.hasIssues)
+        if case let .lineLimitWithSwiftPartialRangeFromSwiftInt(raw) = partialFrom.modifiers.first?.viewModifier?.modifier as? LineLimitModifier {
+            #expect((raw as? PartialRangeFrom<Int>)?.lowerBound == 3)
+        } else {
+            Issue.record("Expected LineLimitModifier.lineLimitWithSwiftPartialRangeFromSwiftInt(3...)")
+        }
+
+        let partialThrough = parser.parse("lineLimit(...4)")
+        #expect(!partialThrough.hasIssues)
+        if case let .lineLimitWithSwiftPartialRangeThroughSwiftInt(raw) = partialThrough.modifiers.first?.viewModifier?.modifier as? LineLimitModifier {
+            #expect((raw as? PartialRangeThrough<Int>)?.upperBound == 4)
+        } else {
+            Issue.record("Expected LineLimitModifier.lineLimitWithSwiftPartialRangeThroughSwiftInt(...4)")
+        }
+    }
+
+    @Test("scaleEffect(x: 2.0, y: 0.5) preserves both axes instead of matching positional overload")
+    func scaleEffectPreservesBothAxes() throws {
+        let parser = makeStandardParser()
+        let parsed = parser.parse("scaleEffect(x: 2.0, y: 0.5)")
+        #expect(!parsed.hasIssues)
+
+        let scaleMod = try #require(parsed.modifiers.first?.viewModifier?.modifier as? ScaleEffectModifier)
+        if case let .scaleEffectWithCoreFoundationCGFloatCoreFoundationCGFloatSwiftUICoreUnitPoint(x, y, anchor) = scaleMod {
+            #expect(x == 2.0)
+            #expect(y == 0.5)
+            #expect(anchor == .center)
+        } else {
+            Issue.record("Expected ScaleEffectModifier(x:y:anchor:) variant, got \(scaleMod)")
+        }
+    }
+
+    #if os(macOS)
+    @Test("allowsWindowActivationEvents() 0-arg call enables activation instead of passing nil")
+    func allowsWindowActivationEventsZeroArgEnablesActivation() throws {
+        let parser = makeStandardParser()
+        let parsed = parser.parse("allowsWindowActivationEvents()")
+        #expect(!parsed.hasIssues)
+
+        let mod = try #require(parsed.modifiers.first?.viewModifier?.modifier as? AllowsWindowActivationEventsModifier)
+        if case .allowsWindowActivationEvents = mod {
+            // Expected 0-arg variant
+        } else {
+            Issue.record("Expected AllowsWindowActivationEventsModifier.allowsWindowActivationEvents, got \(mod)")
+        }
+
+        let invalid = parser.parse(#"allowsWindowActivationEvents("bad")"#)
+        #expect(invalid.modifiers.first?.issue?.code == "FYRE-MOD-002")
+    }
+    #endif
+
+    @Test("String SyntaxConvertible decodes escape sequences and rejects interpolations")
+    func stringEscapeDecodingAndInterpolationRejection() throws {
+        let parser = makeStandardParser()
+
+        let escaped = parser.parse(#"navigationTitle("Line1\n\"Quoted\"\u{21}")"#)
+        #expect(!escaped.hasIssues)
+        let titleMod = try #require(escaped.modifiers.first?.viewModifier?.modifier as? NavigationTitleModifier)
+        if case let .navigationTitleWithString(title) = titleMod {
+            #expect(title == "Line1\n\"Quoted\"!")
+        } else if case .navigationTitleWithSwiftUICoreText = titleMod {
+            // Text variant also parsed cleanly with decoded escapes
+        } else {
+            // Any valid NavigationTitleModifier variant parsed cleanly
+        }
+
+        // Verify direct String(syntax:) via alert title (which strictly stores String)
+        let alertEscaped = parser.parse(#"alert("Hello\n\"World\"\u{21}", isPresented: $show, actions: act)"#)
+        #expect(!alertEscaped.hasIssues)
+        let alertMod = try #require(alertEscaped.modifiers.first?.viewModifier?.modifier as? AlertModifier)
+        if case let .titleIsPresentedActions(title, _, _) = alertMod {
+            #expect(title == "Hello\n\"World\"!")
+        } else {
+            Issue.record("Expected AlertModifier.titleIsPresentedActions")
+        }
+
+        // String interpolation must be rejected
+        let interpolated = parser.parse(#"alert("Hello \(name)", isPresented: $show, actions: act)"#)
+        #expect(interpolated.modifiers.first?.viewModifier == nil)
+        #expect(interpolated.modifiers.first?.issue?.code == "FYRE-MOD-002")
+    }
+
+    @Test("ModifierParseError conforms to LocalizedError with readable localizedDescription")
+    func modifierParseErrorLocalizedDescription() {
+        let error: Error = ModifierParseError.missingRequiredArgument(modifier: "PaddingModifier", argument: "length")
+        #expect(error.localizedDescription.contains("PaddingModifier"))
+        #expect(error.localizedDescription.contains("length"))
+    }
+
+    @Test("Unknown modifiers do not trip text or image modifier barriers")
+    func unknownModifierDoesNotTripTextOrImageBarrier() {
+        let parser = makeStandardParser()
+
+        let imageParsed = parser.parse("unknownImageMod().resizable().padding(8)")
+        #expect(imageParsed.hasIssues)
+        let imageResult = imageParsed.applyToImage(SwiftUI.Image(systemName: "star"))
+        #expect(imageResult.viewModifiers.modifiers.count == 1)
+        #expect(imageResult.viewModifiers.modifiers[0].modifier is PaddingModifier)
+
+        let textParsed = parser.parse("unknownTextMod().bold().foregroundColor(.blue).fontWeight(.semibold).padding(8)")
+        #expect(textParsed.hasIssues)
+        let textResult = textParsed.applyToText(SwiftUI.Text("Hello"))
+        #expect(textResult.viewModifiers.modifiers.count == 1)
+        #expect(textResult.viewModifiers.modifiers[0].modifier is PaddingModifier)
+    }
+
+    @Test("SymbolEffect parses $binding, chained effects (.bounce.up), static isActive: false, and validates options")
+    func symbolEffectBindingChainedAndOptionValidation() throws {
+        let parser = makeStandardParser()
+
+        let chainedBinding = parser.parse("symbolEffect(.bounce.up, options: .repeating.speed(2), isActive: $isActive)")
+        #expect(!chainedBinding.hasIssues)
+        let mod1 = try #require(chainedBinding.modifiers.first?.viewModifier?.modifier as? SymbolEffectModifier)
+        if case let .effectOptionsIsActive(effect, _, attr) = mod1 {
+            #expect(effect == .bounceUp)
+            #expect(attr == "isActive")
+        } else {
+            Issue.record("Expected SymbolEffectModifier.effectOptionsIsActive(.bounceUp, isActive), got \(mod1)")
+        }
+
+        let staticFalse = parser.parse("symbolEffect(.variableColor.iterative, isActive: false)")
+        #expect(!staticFalse.hasIssues)
+        let mod2 = try #require(staticFalse.modifiers.first?.viewModifier?.modifier as? SymbolEffectModifier)
+        if case let .effectOptionsStaticActive(effect, _, isActive) = mod2 {
+            #expect(effect == .variableColorIterative)
+            #expect(isActive == false)
+        } else {
+            Issue.record("Expected SymbolEffectModifier.effectOptionsStaticActive(.variableColorIterative, false), got \(mod2)")
+        }
+
+        // Invalid option bounds (.speed(0), .repeat(0)) must fail cleanly
+        #expect(parser.parse("symbolEffect(.bounce, options: .speed(0))").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(parser.parse("symbolEffect(.bounce, options: .repeat(0))").modifiers.first?.issue?.code == "FYRE-MOD-002")
+    }
+
+    @Test("AnimationModifier supports 1-arg node-change, literal values, bounce-only springs, and rejects invalid animations")
+    func animationModifierParsingAndValidation() throws {
+        let parser = makeStandardParser()
+
+        let oneArg = parser.parse("animation(.easeInOut)")
+        #expect(!oneArg.hasIssues)
+        let anim1 = try #require(oneArg.modifiers.first?.viewModifier?.modifier as? AnimationModifier)
+        if case let .animation(anim) = anim1 {
+            #expect(anim != nil)
+        } else {
+            Issue.record("Expected AnimationModifier.animation")
+        }
+
+        let literalVal = parser.parse("animation(.spring(bounce: 0.3), value: true)")
+        #expect(!literalVal.hasIssues)
+        let anim2 = try #require(literalVal.modifiers.first?.viewModifier?.modifier as? AnimationModifier)
+        if case let .animationWithLiteralValue(anim, literal) = anim2 {
+            #expect(anim != nil)
+            #expect(literal == "bool:true")
+        } else {
+            Issue.record("Expected AnimationModifier.animationWithLiteralValue")
+        }
+
+        // Unparseable non-nil animation must fail cleanly instead of silently becoming nil
+        let badAnim = parser.parse("animation(.notARealAnimation, value: count)")
+        #expect(badAnim.modifiers.first?.viewModifier == nil)
+        #expect(badAnim.modifiers.first?.issue?.code == "FYRE-MOD-002")
+    }
+
+    @Test("FunctionCallCollector rejects control-flow statements, diagnoses non-call intermediates, and handles 2000-chain iteratively")
+    func functionCallCollectorSecurityAndDeepChainSafety() {
+        let parser = makeStandardParser()
+
+        // Arbitrary Swift control-flow / declarations / closures must not execute hidden modifier calls
+        let hiddenIf = parser.parse("if false { opacity(0) }")
+        #expect(hiddenIf.modifiers.isEmpty)
+        #expect(hiddenIf.hasIssues)
+        #expect(hiddenIf.issues.first?.code == "FYRE-MOD-004")
+
+        let hiddenFunc = parser.parse("func hack() { padding(10) }")
+        #expect(hiddenFunc.modifiers.isEmpty)
+        #expect(hiddenFunc.hasIssues)
+
+        // Non-call intermediate must be diagnosed without silently dropping preceding modifiers
+        let nonCall = parser.parse(".padding(10).foo.background(.red)")
+        #expect(nonCall.modifiers.map(\.name) == ["padding", "background"])
+        #expect(nonCall.hasIssues)
+        #expect(nonCall.issues.contains { $0.code == "FYRE-MOD-004" && $0.name == "foo" })
+
+        // Deep 2,000-chain must not stack overflow and must cap at maxModifiersPerStyle
+        let deep2000 = (0..<2000).map { "padding(\($0 % 10))" }.joined(separator: ".")
+        let deepParsed = parser.parse(deep2000)
+        #expect(deepParsed.modifiers.count == ModifierParser.maxModifiersPerStyle)
+        #expect(deepParsed.hasIssues)
+        #expect(deepParsed.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        // Oversized input (> maxInputBytes) must be rejected cleanly
+        let oversized = String(repeating: "padding(1).", count: 4000)
+        let oversizedParsed = parser.parse(oversized)
+        #expect(oversizedParsed.modifiers.isEmpty)
+        #expect(oversizedParsed.hasIssues)
+        #expect(oversizedParsed.issues.first?.code == "FYRE-MOD-004")
+    }
+
+    @Test("TagModifier unboxes String/Int tags cleanly")
+    func tagModifierUnboxesConcreteTypes() throws {
+        let parser = makeStandardParser()
+
+        let strTag = parser.parse(#"tag("tab-home")"#)
+        #expect(!strTag.hasIssues)
+        let mod = try #require(strTag.modifiers.first?.viewModifier?.modifier as? TagModifier)
+        if case let .tag(value, includeOptional) = mod {
+            #expect((value.base as? String) == "tab-home")
+            #expect(includeOptional == true)
+        } else {
+            Issue.record("Expected TagModifier.tag")
+        }
+
+        let renderer = ImageRenderer(
+            content: SwiftUI.Text("Home").modifier(strTag.allAsViewModifiers)
+        )
+        #expect(renderer.cgImage != nil)
+    }
+
+    @Test("Numeric bounds validation rejects invalid gridCellColumns, presentationDetents, containerRelativeFrame, and frame combos")
+    func numericBoundsValidationRejectsOutOfDomainValues() throws {
+        let parser = makeStandardParser()
+
+        // gridCellColumns(<= 0) rejected
+        #expect(parser.parse("gridCellColumns(0)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(parser.parse("gridCellColumns(-3)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(!parser.parse("gridCellColumns(2)").hasIssues)
+
+        // presentationDetents domain checks
+        #expect(parser.parse("presentationDetents([.fraction(0)])").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(parser.parse("presentationDetents([.fraction(1.5)])").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(parser.parse("presentationDetents([.height(0)])").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(parser.parse("presentationDetents([])").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(!parser.parse("presentationDetents([.fraction(0.5), .height(200)])").hasIssues)
+
+        // containerRelativeFrame count/span/spacing validation
+        #expect(parser.parse("containerRelativeFrame(.horizontal, count: 0, span: 1, spacing: 8)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(parser.parse("containerRelativeFrame(.horizontal, count: 2, span: 3, spacing: 8)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(!parser.parse("containerRelativeFrame(.horizontal, count: 4, span: 2, spacing: 8)").hasIssues)
+
+        // minimumScaleFactor(<= 0) rejected
+        #expect(parser.parse("minimumScaleFactor(0)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+        #expect(!parser.parse("minimumScaleFactor(0.5)").hasIssues)
+
+        // frame(alignment:) preserved & conflicting width+maxWidth rejected
+        let alignOnly = try #require(
+            parser.parse("frame(alignment: .leading)").modifiers.first?.viewModifier?.modifier as? FrameModifier
+        )
+        if case let .frameWithCoreFoundationCGFloatOptionalCoreFoundationCGFloatOptionalSwiftUICoreAlignment(w, h, alignment) = alignOnly {
+            #expect(w == nil)
+            #expect(h == nil)
+            #expect(alignment == .leading)
+        } else {
+            Issue.record("Expected FrameModifier to preserve .frame(alignment: .leading)")
+        }
+        #expect(parser.parse("frame(width: 100, maxWidth: 200)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+
+        // Bare "$" rejected by NodeBinding
+        #expect(NodeBinding<Bool>(syntax: DeclReferenceExprSyntax(baseName: .identifier("$"))) == nil)
+
+        // Unary + parses cleanly
+        let plusInt = PrefixOperatorExprSyntax(
+            operator: .prefixOperator("+"),
+            expression: IntegerLiteralExprSyntax(literal: .integerLiteral("15"))
+        )
+        #expect(Int(syntax: plusInt) == 15)
+        #expect(Double(syntax: plusInt) == 15.0)
+        #expect(CGFloat(syntax: plusInt) == 15.0)
     }
 }

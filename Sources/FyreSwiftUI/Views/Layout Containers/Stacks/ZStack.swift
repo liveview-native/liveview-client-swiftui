@@ -10,7 +10,7 @@ struct ZStack: View {
     let node: FyreNode
 
     private var alignment: Alignment {
-        node.attributeValue(for: "alignment", strategy: AlignmentParseStrategy()) ?? .center
+        FyreContainerParsing.parseAlignment(node.attributeValue(for: "alignment")) ?? .center
     }
 
     var body: some View {

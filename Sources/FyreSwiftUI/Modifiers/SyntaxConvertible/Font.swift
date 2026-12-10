@@ -2,306 +2,368 @@ import SwiftUI
 import SwiftSyntax
 
 extension Font: SyntaxConvertible {
+    private static let chainedModifierNames: Set<String> = [
+        "italic", "bold", "weight", "width", "leading", "monospacedDigit",
+        "monospaced", "smallCaps", "lowercaseSmallCaps", "uppercaseSmallCaps",
+        "pointSize", "scaled",
+    ]
+
     public init?(syntax: some SyntaxProtocol) {
+        // Iteratively peel chained font modifier calls (.body.bold().italic())
+        var pendingModifiers: [(name: String, arguments: LabeledExprListSyntax)] = []
+        var current: Syntax = Syntax(syntax)
+
+        while let functionCall = current.as(FunctionCallExprSyntax.self),
+              let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
+              let base = memberAccess.base,
+              Self.chainedModifierNames.contains(memberAccess.declName.baseName.text) {
+            pendingModifiers.append((name: memberAccess.declName.baseName.text, arguments: functionCall.arguments))
+            current = Syntax(base)
+        }
+
+        guard var font = Self.parseBaseFont(current) else {
+            return nil
+        }
+
+        for item in pendingModifiers.reversed() {
+            guard let modified = Self.applyModifier(to: font, modifier: item.name, arguments: item.arguments) else {
+                return nil
+            }
+            font = modified
+        }
+
+        self = font
+    }
+
+    private static func parseBaseFont(_ syntax: Syntax) -> Font? {
         // Handle member access expressions (e.g., .body, Font.title)
         if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
             let fontName = memberAccess.declName.baseName.text
-            
-            // Check if this is a dot access (.body) or fully qualified (Font.body)
+
             let isValidFontAccess: Bool
             if memberAccess.base == nil {
-                // Dot access like .body
                 isValidFontAccess = true
             } else if let base = memberAccess.base?.as(DeclReferenceExprSyntax.self) {
                 isValidFontAccess = base.baseName.text == "Font"
             } else {
                 isValidFontAccess = false
             }
-            
+
             guard isValidFontAccess else { return nil }
-            
-            // Handle static font constants
+
             switch fontName {
-            case "largeTitle":
-                self = .largeTitle
-            case "title":
-                self = .title
-            case "title2":
-                self = .title2
-            case "title3":
-                self = .title3
-            case "headline":
-                self = .headline
-            case "subheadline":
-                self = .subheadline
-            case "body":
-                self = .body
-            case "callout":
-                self = .callout
-            case "footnote":
-                self = .footnote
-            case "caption":
-                self = .caption
-            case "caption2":
-                self = .caption2
+            case "largeTitle": return .largeTitle
+            case "title": return .title
+            case "title2": return .title2
+            case "title3": return .title3
+            case "headline": return .headline
+            case "subheadline": return .subheadline
+            case "body": return .body
+            case "callout": return .callout
+            case "footnote": return .footnote
+            case "caption": return .caption
+            case "caption2": return .caption2
             case "default":
                 if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
-                    self = .default
+                    return .default
                 } else {
-                    self = .body
+                    return .body
                 }
             default:
                 return nil
             }
-            return
         }
-        
-        // Handle function call expressions
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
-            // Parse the function being called
-            let functionName: String?
-            
-            if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-                functionName = declRef.baseName.text
-            } else if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-                functionName = memberAccess.declName.baseName.text
+
+        // Handle factory function calls: Font.system(...), .system(...), Font.custom(...), .custom(...)
+        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
+           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
+            let isValidBase: Bool
+            if memberAccess.base == nil {
+                isValidBase = true
+            } else if let base = memberAccess.base?.as(DeclReferenceExprSyntax.self) {
+                isValidBase = base.baseName.text == "Font"
             } else {
-                functionName = nil
+                isValidBase = false
             }
-            
-            guard let name = functionName else { return nil }
-            
+            guard isValidBase else { return nil }
+
+            let name = memberAccess.declName.baseName.text
             let args = functionCall.arguments
-            
+
             switch name {
-            // Font.system(size:weight:design:)
             case "system":
-                // Check if first argument is a TextStyle or size
                 guard let firstArg = args.first else { return nil }
-                
+
                 // Font.system(_:design:weight:) with TextStyle
                 if firstArg.label == nil {
-                    // Could be TextStyle or size - check the type
-                    if let textStyle = TextStyle(syntax: firstArg.expression) {
-                        var design: Font.Design?
-                        var weight: Font.Weight?
-                        
-                        for arg in args.dropFirst() {
-                            switch arg.label?.text {
-                            case "design":
-                                design = Font.Design(syntax: arg.expression)
-                            case "weight":
-                                weight = Font.Weight(syntax: arg.expression)
-                            default:
-                                break
-                            }
-                        }
-                        
-                        self = .system(textStyle, design: design, weight: weight)
-                        return
+                    guard let textStyle = TextStyle(syntax: firstArg.expression) else {
+                        return nil
                     }
+                    var design: Font.Design?
+                    var weight: Font.Weight?
+
+                    for arg in args.dropFirst() {
+                        switch arg.label?.text {
+                        case "design":
+                            guard let parsed = Font.Design(syntax: arg.expression) else { return nil }
+                            design = parsed
+                        case "weight":
+                            guard let parsed = Font.Weight(syntax: arg.expression) else { return nil }
+                            weight = parsed
+                        default:
+                            return nil
+                        }
+                    }
+
+                    return .system(textStyle, design: design, weight: weight)
                 }
-                
+
                 // Font.system(size:weight:design:)
                 var size: CGFloat?
                 var weight: Font.Weight?
                 var design: Font.Design?
-                
+
                 for arg in args {
                     switch arg.label?.text {
                     case "size":
-                        size = CGFloat(syntax: arg.expression)
+                        guard let parsed = CGFloat(syntax: arg.expression),
+                              parsed.isFinite, parsed > 0 else { return nil }
+                        size = parsed
                     case "weight":
-                        weight = Font.Weight(syntax: arg.expression)
+                        if arg.expression.is(NilLiteralExprSyntax.self) {
+                            weight = nil
+                        } else {
+                            guard let parsed = Font.Weight(syntax: arg.expression) else { return nil }
+                            weight = parsed
+                        }
                     case "design":
-                        design = Font.Design(syntax: arg.expression)
+                        if arg.expression.is(NilLiteralExprSyntax.self) {
+                            design = nil
+                        } else {
+                            guard let parsed = Font.Design(syntax: arg.expression) else { return nil }
+                            design = parsed
+                        }
                     default:
-                        break
+                        return nil
                     }
                 }
-                
-                if let s = size {
-                    self = .system(size: s, weight: weight, design: design)
-                    return
-                }
-                
-                return nil
-                
-            // Font.custom(_:size:) / Font.custom(_:size:relativeTo:) / Font.custom(_:fixedSize:)
+
+                guard let s = size else { return nil }
+                return .system(size: s, weight: weight, design: design)
+
             case "custom":
-                var name: String?
+                var fontName: String?
                 var size: CGFloat?
                 var fixedSize: CGFloat?
                 var relativeTo: Font.TextStyle?
-                
+
                 for arg in args {
                     let label = arg.label?.text
-                    
-                    if label == nil, name == nil {
-                        // First unlabeled argument is the font name
-                        name = String(syntax: arg.expression)
+
+                    if label == nil, fontName == nil {
+                        guard let parsed = String(syntax: arg.expression) else { return nil }
+                        fontName = parsed
                     } else {
                         switch label {
                         case "size":
-                            size = CGFloat(syntax: arg.expression)
+                            guard let parsed = CGFloat(syntax: arg.expression),
+                                  parsed.isFinite, parsed > 0 else { return nil }
+                            size = parsed
                         case "fixedSize":
-                            fixedSize = CGFloat(syntax: arg.expression)
+                            guard let parsed = CGFloat(syntax: arg.expression),
+                                  parsed.isFinite, parsed > 0 else { return nil }
+                            fixedSize = parsed
                         case "relativeTo":
-                            relativeTo = TextStyle(syntax: arg.expression)
+                            guard let parsed = TextStyle(syntax: arg.expression) else { return nil }
+                            relativeTo = parsed
                         default:
-                            break
+                            return nil
                         }
                     }
                 }
-                
-                guard let fontName = name else { return nil }
-                
+
+                guard let resolvedName = fontName else { return nil }
+
                 if let fixed = fixedSize {
-                    self = .custom(fontName, fixedSize: fixed)
-                    return
+                    return .custom(resolvedName, fixedSize: fixed)
                 } else if let s = size {
                     if let relative = relativeTo {
-                        self = .custom(fontName, size: s, relativeTo: relative)
+                        return .custom(resolvedName, size: s, relativeTo: relative)
                     } else {
-                        self = .custom(fontName, size: s)
+                        return .custom(resolvedName, size: s)
                     }
-                    return
                 }
-                
+
                 return nil
-                
-            // Font modifiers (chained calls)
-            case "italic", "bold", "weight", "width", "leading", "monospacedDigit",
-                 "monospaced", "smallCaps", "lowercaseSmallCaps", "uppercaseSmallCaps",
-                 "pointSize", "scaled":
-                // These are modifiers on an existing font
-                // We need to parse the base font from the member access
-                guard let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-                      let baseFont = memberAccess.base.flatMap(Font.init(syntax:)) ?? Font(syntax: memberAccess)
-                else { return nil }
-                
-                // Apply the modifier
-                self = applyModifier(to: baseFont, modifier: name, arguments: args)
-                return
-                
+
             default:
                 return nil
             }
         }
-        
+
         return nil
     }
-}
 
-// Helper to apply font modifiers
-private func applyModifier(to font: Font, modifier: String, arguments: LabeledExprListSyntax) -> Font {
-    switch modifier {
-    case "italic":
-        if let arg = arguments.first, arg.label == nil,
-           let isActive = Bool(syntax: arg.expression) {
+    private static func applyModifier(to font: Font, modifier: String, arguments: LabeledExprListSyntax) -> Font? {
+        switch modifier {
+        case "italic":
+            if arguments.isEmpty {
+                return font.italic()
+            }
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let isActive = Bool(syntax: arg.expression) else {
+                return nil
+            }
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return font.italic(isActive)
             }
             return isActive ? font.italic() : font
-        }
-        return font.italic()
-    case "bold":
-        if let arg = arguments.first, arg.label == nil,
-           let isActive = Bool(syntax: arg.expression) {
+
+        case "bold":
+            if arguments.isEmpty {
+                return font.bold()
+            }
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let isActive = Bool(syntax: arg.expression) else {
+                return nil
+            }
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return font.bold(isActive)
             }
             return isActive ? font.bold() : font
-        }
-        return font.bold()
-    case "weight":
-        if let arg = arguments.first,
-           let weight = Font.Weight(syntax: arg.expression) {
+
+        case "weight":
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let weight = Font.Weight(syntax: arg.expression) else {
+                return nil
+            }
             return font.weight(weight)
-        }
-        return font
-        
-    case "width":
-        if let arg = arguments.first,
-           let width = Font.Width(syntax: arg.expression) {
+
+        case "width":
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let width = Font.Width(syntax: arg.expression) else {
+                return nil
+            }
             return font.width(width)
-        }
-        return font
-        
-    case "leading":
-        if let arg = arguments.first,
-           let leading = Font.Leading(syntax: arg.expression) {
+
+        case "leading":
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let leading = Font.Leading(syntax: arg.expression) else {
+                return nil
+            }
             return font.leading(leading)
-        }
-        return font
-        
-    case "monospacedDigit":
-        return font.monospacedDigit()
-        
-    case "monospaced":
-        if let arg = arguments.first, arg.label == nil,
-           let isActive = Bool(syntax: arg.expression) {
+
+        case "monospacedDigit":
+            guard arguments.isEmpty else { return nil }
+            return font.monospacedDigit()
+
+        case "monospaced":
+            if arguments.isEmpty {
+                return font.monospaced()
+            }
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let isActive = Bool(syntax: arg.expression) else {
+                return nil
+            }
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return font.monospaced(isActive)
             }
             return isActive ? font.monospaced() : font
-        }
-        return font.monospaced()
-        
-    case "smallCaps":
-        if let arg = arguments.first, arg.label == nil,
-           let isActive = Bool(syntax: arg.expression) {
+
+        case "smallCaps":
+            if arguments.isEmpty {
+                return font.smallCaps()
+            }
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let isActive = Bool(syntax: arg.expression) else {
+                return nil
+            }
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return font.smallCaps(isActive)
             }
             return isActive ? font.smallCaps() : font
-        }
-        return font.smallCaps()
-        
-    case "lowercaseSmallCaps":
-        if let arg = arguments.first, arg.label == nil,
-           let isActive = Bool(syntax: arg.expression) {
+
+        case "lowercaseSmallCaps":
+            if arguments.isEmpty {
+                return font.lowercaseSmallCaps()
+            }
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let isActive = Bool(syntax: arg.expression) else {
+                return nil
+            }
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return font.lowercaseSmallCaps(isActive)
             }
             return isActive ? font.lowercaseSmallCaps() : font
-        }
-        return font.lowercaseSmallCaps()
-        
-    case "uppercaseSmallCaps":
-        if let arg = arguments.first, arg.label == nil,
-           let isActive = Bool(syntax: arg.expression) {
+
+        case "uppercaseSmallCaps":
+            if arguments.isEmpty {
+                return font.uppercaseSmallCaps()
+            }
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let isActive = Bool(syntax: arg.expression) else {
+                return nil
+            }
             if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
                 return font.uppercaseSmallCaps(isActive)
             }
             return isActive ? font.uppercaseSmallCaps() : font
+
+        case "pointSize":
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  arg.label == nil,
+                  let size = CGFloat(syntax: arg.expression),
+                  size.isFinite, size > 0 else {
+                return nil
+            }
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
+                return font.pointSize(size)
+            }
+            return nil
+
+        case "scaled":
+            guard arguments.count == 1,
+                  let arg = arguments.first,
+                  (arg.label == nil || arg.label?.text == "by"),
+                  let factor = CGFloat(syntax: arg.expression),
+                  factor.isFinite, factor > 0 else {
+                return nil
+            }
+            if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *) {
+                return font.scaled(by: factor)
+            }
+            return nil
+
+        default:
+            return nil
         }
-        return font.uppercaseSmallCaps()
-        
-    case "pointSize":
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *),
-           let arg = arguments.first,
-           let size = CGFloat(syntax: arg.expression) {
-            return font.pointSize(size)
-        }
-        return font
-        
-    case "scaled":
-        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *),
-           let arg = arguments.first,
-           let factor = CGFloat(syntax: arg.expression) {
-            return font.scaled(by: factor)
-        }
-        return font
-    default:
-        return font
     }
 }
 
 // Font.TextStyle parser
 extension Font.TextStyle: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.TextStyle" {
             switch memberAccess.declName.baseName.text {
             case "largeTitle": self = .largeTitle
             case "title": self = .title
@@ -325,7 +387,8 @@ extension Font.TextStyle: SyntaxConvertible {
 // Font.Weight parser
 extension Font.Weight: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Weight" {
             switch memberAccess.declName.baseName.text {
             case "ultraLight": self = .ultraLight
             case "thin": self = .thin
@@ -348,7 +411,8 @@ extension Font.Weight: SyntaxConvertible {
 extension Font.Width: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
         // Handle member access (.compressed, .condensed, etc.)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Width" {
             switch memberAccess.declName.baseName.text {
             case "compressed": self = .compressed
             case "condensed": self = .condensed
@@ -358,15 +422,21 @@ extension Font.Width: SyntaxConvertible {
             }
             return
         }
-        
-        // Handle Font.Width(value:) initializer
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let firstArg = functionCall.arguments.first,
-           let value = CGFloat(syntax: firstArg.expression) {
+
+        // Handle Font.Width(_:) / Width(_:) / .init(_:)
+        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
+            let called = functionCall.calledExpression.trimmedDescription
+            guard called == "Font.Width" || called == "Width" || called == ".init",
+                  functionCall.arguments.count == 1,
+                  let firstArg = functionCall.unlabeledArgument(at: 0),
+                  let value = CGFloat(syntax: firstArg.expression),
+                  value.isFinite else {
+                return nil
+            }
             self.init(value)
             return
         }
-        
+
         return nil
     }
 }
@@ -374,7 +444,8 @@ extension Font.Width: SyntaxConvertible {
 // Font.Design parser
 extension Font.Design: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Design" {
             switch memberAccess.declName.baseName.text {
             case "default": self = .default
             case "serif": self = .serif
@@ -391,7 +462,8 @@ extension Font.Design: SyntaxConvertible {
 // Font.Leading parser
 extension Font.Leading: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Leading" {
             switch memberAccess.declName.baseName.text {
             case "standard": self = .standard
             case "tight": self = .tight

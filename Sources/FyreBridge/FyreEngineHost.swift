@@ -89,6 +89,7 @@ public protocol FyreEngineHost: AnyObject, Sendable {
     func reload(tabID: FyreTabID) async
     func goBack(tabID: FyreTabID) async
     func goForward(tabID: FyreTabID) async
+    func goHistory(tabID: FyreTabID, delta: Int) async
     func requestResync(tabID: FyreTabID) async
 
     func dispatchInput(tabID: FyreTabID, event: FyreInputEvent) async
@@ -104,4 +105,23 @@ public protocol FyreEngineHost: AnyObject, Sendable {
 
     func registerCapability(_ provider: any FyreCapabilityProvider) async
     func unregisterCapability(id: String) async
+}
+
+public extension FyreEngineHost {
+    /// Traverses session history by `delta` steps (negative for back, positive for forward).
+    ///
+    /// Hosts that support atomic multi-step traversal should override this method.
+    func goHistory(tabID: FyreTabID, delta: Int) async {
+        guard delta != 0 else { return }
+        if delta < 0 {
+            let steps = delta == Int.min ? Int.max : -delta
+            for _ in 0..<steps {
+                await goBack(tabID: tabID)
+            }
+        } else {
+            for _ in 0..<delta {
+                await goForward(tabID: tabID)
+            }
+        }
+    }
 }

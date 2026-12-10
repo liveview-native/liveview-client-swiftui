@@ -18,14 +18,33 @@ public final class FyreElementRegistry {
     public typealias ShapeModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeShapeModifier
     public typealias NativeFunctionHandler = @MainActor (FyreTabSession, FyreNode, String?) async -> String?
 
+    /// Result of attempting to render a registered view for a ``FyreNode``.
+    public enum ViewRenderResult {
+        /// A registered view builder succeeded and produced a view.
+        case rendered(AnyView)
+        /// A registered view builder threw an error and degraded to a children fallback.
+        case failedFallback(AnyView)
+        /// No view builder is registered for the node's exact case-sensitive tag name.
+        case unknown
+    }
+
+    private struct RegisteredFactory<Factory> {
+        let typeID: ObjectIdentifier
+        let factory: Factory
+    }
+
     private var viewBuilders: [String: ThrowingViewBuilderClosure] = [:]
+    private var lowercasedViewTags: [String: String] = [:]
     private var contextSpecificModifierTags: Set<String> = []
-    private var viewModifiers: [String: [ViewModifierFactory]] = [:]
-    private var textModifiers: [String: [TextModifierFactory]] = [:]
-    private var imageModifiers: [String: [ImageModifierFactory]] = [:]
-    private var shapeModifiers: [String: [ShapeModifierFactory]] = [:]
+    private var viewModifiers: [String: [RegisteredFactory<ViewModifierFactory>]] = [:]
+    private var textModifiers: [String: [RegisteredFactory<TextModifierFactory>]] = [:]
+    private var imageModifiers: [String: [RegisteredFactory<ImageModifierFactory>]] = [:]
+    private var shapeModifiers: [String: [RegisteredFactory<ShapeModifierFactory>]] = [:]
     private var nativeFunctions: [String: NativeFunctionHandler] = [:]
     private var capabilities: [String: any FyreCapabilityProvider] = [:]
+
+    /// Monotonically incremented whenever any modifier is registered on this registry.
+    public private(set) var modifierGeneration: UInt64 = 0
 
     public init() {}
 
@@ -41,6 +60,7 @@ public final class FyreElementRegistry {
         builder: @escaping ThrowingViewBuilderClosure
     ) {
         viewBuilders[tagName] = builder
+        lowercasedViewTags[tagName.lowercased()] = tagName
         if contextSpecificModifiers {
             contextSpecificModifierTags.insert(tagName)
         } else {
@@ -82,6 +102,33 @@ public final class FyreElementRegistry {
     }
 
     /// Renders a registered view for `node` using exact case-sensitive tag lookup
+    /// inside a central error boundary, distinguishing successful renders from
+    /// thrown-builder fallbacks and unregistered tags.
+    public func renderViewResult(
+        for node: FyreNode,
+        onError: (@MainActor (any Error) -> Void)? = nil
+    ) -> ViewRenderResult {
+        guard let builder = viewBuilders[node.tagName] else {
+            return .unknown
+        }
+        do {
+            return .rendered(try builder(node))
+        } catch {
+            Self.logger.error(
+                "View builder for '<\(node.tagName, privacy: .public)>' threw: \(error.localizedDescription, privacy: .public); falling back to children"
+            )
+            onError?(error)
+            return .failedFallback(
+                AnyView(
+                    SwiftUI.Group {
+                        node.childrenViews()
+                    }
+                )
+            )
+        }
+    }
+
+    /// Renders a registered view for `node` using exact case-sensitive tag lookup
     /// inside a central error boundary.
     ///
     /// - Returns: `nil` when `node.tagName` is not registered. When a registered
@@ -91,21 +138,11 @@ public final class FyreElementRegistry {
         for node: FyreNode,
         onError: (@MainActor (any Error) -> Void)? = nil
     ) -> AnyView? {
-        guard let builder = viewBuilders[node.tagName] else {
+        switch renderViewResult(for: node, onError: onError) {
+        case .rendered(let view), .failedFallback(let view):
+            return view
+        case .unknown:
             return nil
-        }
-        do {
-            return try builder(node)
-        } catch {
-            Self.logger.error(
-                "View builder for '<\(node.tagName, privacy: .public)>' threw: \(error.localizedDescription, privacy: .public); falling back to children"
-            )
-            onError?(error)
-            return AnyView(
-                SwiftUI.Group {
-                    node.childrenViews()
-                }
-            )
         }
     }
 
@@ -114,11 +151,10 @@ public final class FyreElementRegistry {
         viewBuilders[tagName] != nil
     }
 
-    /// Returns a registered tag name matching `tagName` case-insensitively, if one exists
+    /// Returns a registered tag name matching `tagName` case-insensitively in O(1), if one exists
     /// (used to surface actionable "Did you mean '<VStack>'?" diagnostics on VML casing typos).
     public func suggestedViewTag(for tagName: String) -> String? {
-        let lowercased = tagName.lowercased()
-        return viewBuilders.keys.first { $0.lowercased() == lowercased }
+        lowercasedViewTags[tagName.lowercased()]
     }
 
     /// Returns `true` if any modifier (view, text, image, or shape) is registered under `name`.
@@ -139,30 +175,50 @@ public final class FyreElementRegistry {
 
     /// Registers a generic ``RuntimeViewModifier`` indexed by its `baseName`.
     public func registerViewModifier<M: RuntimeViewModifier>(_ type: M.Type) {
-        viewModifiers[M.baseName, default: []].append { syntax in
+        let typeID = ObjectIdentifier(type)
+        var list = viewModifiers[M.baseName] ?? []
+        list.removeAll { $0.typeID == typeID }
+        list.append(RegisteredFactory<ViewModifierFactory>(typeID: typeID) { syntax in
             AnyRuntimeViewModifier(try M(syntax: syntax))
-        }
+        })
+        viewModifiers[M.baseName] = list
+        modifierGeneration &+= 1
     }
 
     /// Registers a ``RuntimeTextModifier`` indexed by its `baseName`.
     public func registerTextModifier<M: RuntimeTextModifier>(_ type: M.Type) {
-        textModifiers[M.baseName, default: []].append { syntax in
+        let typeID = ObjectIdentifier(type)
+        var list = textModifiers[M.baseName] ?? []
+        list.removeAll { $0.typeID == typeID }
+        list.append(RegisteredFactory<TextModifierFactory>(typeID: typeID) { syntax in
             AnyRuntimeTextModifier(try M(syntax: syntax))
-        }
+        })
+        textModifiers[M.baseName] = list
+        modifierGeneration &+= 1
     }
 
     /// Registers a ``RuntimeImageModifier`` indexed by its `baseName`.
     public func registerImageModifier<M: RuntimeImageModifier>(_ type: M.Type) {
-        imageModifiers[M.baseName, default: []].append { syntax in
+        let typeID = ObjectIdentifier(type)
+        var list = imageModifiers[M.baseName] ?? []
+        list.removeAll { $0.typeID == typeID }
+        list.append(RegisteredFactory<ImageModifierFactory>(typeID: typeID) { syntax in
             AnyRuntimeImageModifier(try M(syntax: syntax))
-        }
+        })
+        imageModifiers[M.baseName] = list
+        modifierGeneration &+= 1
     }
 
     /// Registers a ``RuntimeShapeModifier`` indexed by its `baseName`.
     public func registerShapeModifier<M: RuntimeShapeModifier>(_ type: M.Type) {
-        shapeModifiers[M.baseName, default: []].append { syntax in
+        let typeID = ObjectIdentifier(type)
+        var list = shapeModifiers[M.baseName] ?? []
+        list.removeAll { $0.typeID == typeID }
+        list.append(RegisteredFactory<ShapeModifierFactory>(typeID: typeID) { syntax in
             AnyRuntimeShapeModifier(try M(syntax: syntax))
-        }
+        })
+        shapeModifiers[M.baseName] = list
+        modifierGeneration &+= 1
     }
 
     /// Resolves a view modifier in O(1) by its `baseName`, preferring later registrations
@@ -181,9 +237,9 @@ public final class FyreElementRegistry {
     ) -> (modifier: AnyRuntimeViewModifier?, lastError: (any Error)?) {
         guard let factories = viewModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
-        for factory in factories.reversed() {
+        for entry in factories.reversed() {
             do {
-                return (try factory(syntax), nil)
+                return (try entry.factory(syntax), nil)
             } catch {
                 lastError = error
             }
@@ -206,9 +262,9 @@ public final class FyreElementRegistry {
     ) -> (modifier: AnyRuntimeTextModifier?, lastError: (any Error)?) {
         guard let factories = textModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
-        for factory in factories.reversed() {
+        for entry in factories.reversed() {
             do {
-                return (try factory(syntax), nil)
+                return (try entry.factory(syntax), nil)
             } catch {
                 lastError = error
             }
@@ -231,9 +287,9 @@ public final class FyreElementRegistry {
     ) -> (modifier: AnyRuntimeImageModifier?, lastError: (any Error)?) {
         guard let factories = imageModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
-        for factory in factories.reversed() {
+        for entry in factories.reversed() {
             do {
-                return (try factory(syntax), nil)
+                return (try entry.factory(syntax), nil)
             } catch {
                 lastError = error
             }
@@ -256,9 +312,9 @@ public final class FyreElementRegistry {
     ) -> (modifier: AnyRuntimeShapeModifier?, lastError: (any Error)?) {
         guard let factories = shapeModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
-        for factory in factories.reversed() {
+        for entry in factories.reversed() {
             do {
-                return (try factory(syntax), nil)
+                return (try entry.factory(syntax), nil)
             } catch {
                 lastError = error
             }

@@ -123,9 +123,33 @@ public enum FyreDiagnostics {
     /// DevTools console forwarding, and automated tests).
     public static var onEvent: (@MainActor (FyreDiagnosticEvent) -> Void)?
 
+    private static var observers: [UUID: @MainActor (FyreDiagnosticEvent) -> Void] = [:]
     private static var seenDedupeKeys: Set<String> = []
     private static var dedupeOrder: [String] = []
     private static var loggers: [FyreDiagnosticCategory: Logger] = [:]
+
+    /// Registers an additional observer invoked for every emitted event alongside ``onEvent``.
+    /// Returns a token suitable for ``removeObserver(_:)``.
+    @discardableResult
+    public static func addObserver(
+        _ observer: @escaping @MainActor (FyreDiagnosticEvent) -> Void
+    ) -> UUID {
+        let token = UUID()
+        observers[token] = observer
+        return token
+    }
+
+    /// Unregisters a previously added observer token.
+    public static func removeObserver(_ token: UUID) {
+        observers.removeValue(forKey: token)
+    }
+
+    private static func notifyObservers(_ event: FyreDiagnosticEvent) {
+        onEvent?(event)
+        for observer in observers.values {
+            observer(event)
+        }
+    }
 
     /// Clears the deduplication ring (useful between test runs or hot reloads).
     public static func resetDeduplication() {
@@ -137,7 +161,7 @@ public enum FyreDiagnostics {
     public static func describe(_ node: FyreNode) -> String {
         switch node.kind {
         case .element:
-            if let elementID = node.attributeValue(for: "id"), !elementID.isEmpty {
+            if let elementID = node.explicitID, !elementID.isEmpty {
                 return "<\(node.tagName)#\(node.id) id=\"\(elementID)\">"
             }
             return "<\(node.tagName)#\(node.id)>"
@@ -169,7 +193,8 @@ public enum FyreDiagnostics {
         guard severity >= minimumSeverity else { return }
 
         if let dedupeKey {
-            guard recordDedupeKey(dedupeKey) else { return }
+            let scopedKey = session.map { "tab:\($0.id):\(dedupeKey)" } ?? dedupeKey
+            guard recordDedupeKey(scopedKey) else { return }
         }
 
         let event = FyreDiagnosticEvent(
@@ -194,11 +219,19 @@ public enum FyreDiagnostics {
 
         if mirrorToStderr {
             if let data = (consoleLine + "\n").data(using: .utf8) {
-                FileHandle.standardError.write(data)
+                try? FileHandle.standardError.write(contentsOf: data)
             }
         }
 
-        onEvent?(event)
+        if deferSessionRecord {
+            if onEvent != nil || !observers.isEmpty {
+                Task { @MainActor in
+                    notifyObservers(event)
+                }
+            }
+        } else {
+            notifyObservers(event)
+        }
 
         if let session {
             if deferSessionRecord {
@@ -207,7 +240,8 @@ public enum FyreDiagnostics {
                     category: category.rawValue,
                     severity: severity,
                     code: code,
-                    hint: hint
+                    hint: hint,
+                    logToOSLog: false
                 )
             } else {
                 session.recordDiagnostic(
@@ -215,7 +249,8 @@ public enum FyreDiagnostics {
                     category: category.rawValue,
                     severity: severity,
                     code: code,
-                    hint: hint
+                    hint: hint,
+                    logToOSLog: false
                 )
             }
         }
@@ -228,6 +263,7 @@ public enum FyreDiagnostics {
         on node: FyreNode,
         session: FyreTabSession?
     ) {
+        guard minimumSeverity <= .warning, parsed.hasIssues else { return }
         for issue in parsed.issues {
             let dedupeKey = "mod:\(node.id):\(issue.code):\(issue.name):\(issue.rawSyntax)"
             emit(

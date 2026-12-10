@@ -15,8 +15,24 @@ struct Table: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
     @State private var localSingleSelection: String?
-    @State private var localMultiSelection: Set<String> = []
+    @State private var localMultiSelection: Set<String>
+    @State private var hasLocalOverride: Bool = false
+    @State private var latchedMultiSelect: Bool
+
+    init(node: FyreNode) {
+        self.node = node
+        let initialValues = List.authoritativeValues(for: node, session: nil)
+        self._localSingleSelection = State(initialValue: initialValues?.first)
+        self._localMultiSelection = State(initialValue: Set(initialValues ?? []))
+        self._latchedMultiSelect = State(initialValue: List.initialMultiSelectLatch(for: node))
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
 
     private var usesSelection: Bool {
         if case .selection = node.controlState {
@@ -28,87 +44,80 @@ struct Table: View {
     }
 
     private var allowsMultipleSelection: Bool {
-        if node.boolAttribute("allowsMultipleSelection") {
-            return true
-        }
-        if node.attributeValue(for: "selectionMode") == "multiple" {
-            return true
-        }
-        if case .selection(let values) = node.controlState, values.count > 1 {
-            return true
-        }
-        if let raw = node.attributeValue(for: "selection")?.trimmingCharacters(in: .whitespacesAndNewlines),
-           raw.hasPrefix("[")
-        {
-            return true
-        }
-        return false
+        List.resolvedAllowsMultipleSelection(for: node, latchedMultiSelect: latchedMultiSelect)
     }
 
     private var authoritativeValues: [String]? {
-        if case .selection(let values) = node.controlState {
-            return values
-        }
-        guard let raw = node.attributeValue(for: "selection") else {
-            return nil
-        }
-        return Self.parseSelectionValues(raw)
+        List.authoritativeValues(for: node, session: activeSession)
+    }
+
+    private var currentSingleSelection: String? {
+        List.resolveSingleSelection(
+            authoritativeValues: authoritativeValues,
+            localSelection: localSingleSelection,
+            hasLocalOverride: hasLocalOverride,
+            isAttached: activeSession != nil
+        )
+    }
+
+    private var currentMultiSelection: Set<String> {
+        List.resolveMultiSelection(
+            authoritativeValues: authoritativeValues,
+            localSelection: localMultiSelection,
+            hasLocalOverride: hasLocalOverride,
+            isAttached: activeSession != nil
+        )
     }
 
     private var singleSelectionBinding: Binding<String?> {
         Binding(
-            get: { authoritativeValues?.first ?? localSingleSelection },
+            get: { currentSingleSelection },
             set: { newValue in
+                let current = currentSingleSelection
+                guard newValue != current else { return }
                 localSingleSelection = newValue
-                session?.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
+                if let activeSession {
+                    activeSession.editControl(node.id, state: .selection(values: newValue.map { [$0] } ?? []))
+                } else {
+                    hasLocalOverride = true
+                }
             }
         )
     }
 
     private var multiSelectionBinding: Binding<Set<String>> {
         Binding(
-            get: {
-                if let authoritativeValues {
-                    return Set(authoritativeValues)
-                }
-                return localMultiSelection
-            },
+            get: { currentMultiSelection },
             set: { newValue in
+                let current = currentMultiSelection
+                guard newValue != current else { return }
                 localMultiSelection = newValue
-                session?.editControl(node.id, state: .selection(values: newValue.sorted()))
+                if let activeSession {
+                    activeSession.editControl(node.id, state: .selection(values: newValue.sorted()))
+                } else {
+                    hasLocalOverride = true
+                }
             }
         )
     }
 
     var body: some View {
-        #if os(iOS) || os(macOS)
-        let resolvedRows = rows
-        let resolvedColumns = columns
+        #if !os(tvOS) && !os(watchOS)
+        let resolvedRows = Self.buildRows(from: node, session: activeSession)
+        let resolvedColumns = buildColumns(rowCount: resolvedRows.count)
 
         if usesSelection {
             if allowsMultipleSelection {
                 multiSelectTable(rows: resolvedRows, columns: resolvedColumns)
-                    .onAppear {
-                        if let authoritativeValues {
-                            localMultiSelection = Set(authoritativeValues)
-                        }
-                    }
                     .onChange(of: authoritativeValues) { _, newValue in
-                        if let newValue {
-                            localMultiSelection = Set(newValue)
-                        }
+                        hasLocalOverride = false
+                        localMultiSelection = Set(newValue ?? [])
                     }
             } else {
                 singleSelectTable(rows: resolvedRows, columns: resolvedColumns)
-                    .onAppear {
-                        if let authoritativeValues {
-                            localSingleSelection = authoritativeValues.first
-                        }
-                    }
                     .onChange(of: authoritativeValues) { _, newValue in
-                        if let newValue {
-                            localSingleSelection = newValue.first
-                        }
+                        hasLocalOverride = false
+                        localSingleSelection = newValue?.first
                     }
             }
         } else {
@@ -119,7 +128,7 @@ struct Table: View {
         #endif
     }
 
-    #if os(iOS) || os(macOS)
+    #if !os(tvOS) && !os(watchOS)
     @ViewBuilder
     private func plainTable(
         rows: [FyreTableRowItem],
@@ -219,29 +228,43 @@ struct Table: View {
         }
     }
 
-    private var rows: [FyreTableRowItem] {
-        let templateRows = node.childNodes(in: "rows").flatMap { container -> [FyreNode] in
-            container.tagName == "TableRow" ? [container] : container.children
-        }
-        let candidates = templateRows.isEmpty ? node.children : templateRows
-        return candidates.compactMap { child -> FyreTableRowItem? in
-            guard child.tagName == "TableRow" else { return nil }
-            let rowID = child.attributeValue(for: "id") ?? String(child.id)
-            return FyreTableRowItem(id: rowID, node: child)
-        }
-    }
+    private func buildColumns(
+        rowCount: Int
+    ) -> [SwiftUI.TableColumn<FyreTableRowItem, Never, FyreTableCellView, SwiftUI.Text>] {
+        let allColumnNodes = Self.resolveColumnNodes(in: node)
 
-    private var columns: [SwiftUI.TableColumn<FyreTableRowItem, Never, FyreTableCellView, SwiftUI.Text>] {
-        let templateColumns = node.childNodes(in: "columns").flatMap { container -> [FyreNode] in
-            container.tagName == "TableColumn" ? [container] : container.children
+        if allColumnNodes.count > 10 {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .view,
+                code: "FYRE-VIEW-002",
+                message: "<Table> declared \(allColumnNodes.count) <TableColumn> elements; SwiftUI supports at most 10 columns — extra columns were truncated.",
+                hint: "Limit <Table> to at most 10 <TableColumn> children.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "table-col-limit:\(node.id):\(allColumnNodes.count)",
+                deferSessionRecord: true
+            )
+        } else if allColumnNodes.isEmpty && rowCount > 0 {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .view,
+                code: "FYRE-VIEW-002",
+                message: "<Table> has \(rowCount) <TableRow> element(s) but zero <TableColumn> definitions — table content cannot render.",
+                hint: "Add at least one <TableColumn title=\"...\" /> child to <Table>.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "table-no-cols:\(node.id)",
+                deferSessionRecord: true
+            )
         }
-        let candidates = templateColumns.isEmpty ? node.children : templateColumns
-        let columnNodes = candidates.filter { $0.tagName == "TableColumn" }.prefix(10)
+
+        let columnNodes = allColumnNodes.prefix(10)
 
         return columnNodes.enumerated().map { index, columnNode in
             let label = columnNode.attributeValue(for: "title") ?? columnNode.textContent
             var column = SwiftUI.TableColumn(label) { (row: FyreTableRowItem) in
-                FyreTableCellView(rowNode: row.node, columnIndex: index)
+                FyreTableCellView(cells: row.cells, columnIndex: index)
             }
 
             if let fixedWidth = FyreNumberParsing.parseNonNegativeCGFloat(columnNode.attributeValue(for: "width")) {
@@ -274,35 +297,106 @@ struct Table: View {
     }
     #endif
 
-    private static func parseSelectionValues(_ raw: String) -> [String] {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return []
+    // MARK: - Row & Column Extraction
+
+    @MainActor
+    static func resolveRowNodes(in tableNode: FyreNode) -> [FyreNode] {
+        let templateContainers = tableNode.childNodes(in: "rows")
+        if !templateContainers.isEmpty {
+            return collectTemplateElements(named: "TableRow", from: templateContainers)
         }
-        if trimmed.hasPrefix("["),
-           let data = trimmed.data(using: .utf8),
-           let array = try? JSONSerialization.jsonObject(with: data) as? [String]
-        {
-            return array
+        return collectElements(named: "TableRow", from: tableNode.nonTemplateChildren())
+    }
+
+    @MainActor
+    static func resolveColumnNodes(in tableNode: FyreNode) -> [FyreNode] {
+        let templateContainers = tableNode.childNodes(in: "columns")
+        if !templateContainers.isEmpty {
+            return collectTemplateElements(named: "TableColumn", from: templateContainers)
         }
-        return [trimmed]
+        return collectElements(named: "TableColumn", from: tableNode.nonTemplateChildren())
+    }
+
+    @MainActor
+    static func buildRows(from tableNode: FyreNode, session: FyreTabSession? = nil) -> [FyreTableRowItem] {
+        let rowNodes = resolveRowNodes(in: tableNode)
+        var seenIDs: Set<String> = []
+        var items: [FyreTableRowItem] = []
+        items.reserveCapacity(rowNodes.count)
+
+        for child in rowNodes {
+            let rawID = child.attributeValue(for: "id")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseID = (rawID?.isEmpty == false) ? rawID! : String(child.id)
+            let uniqueID: String
+            if seenIDs.insert(baseID).inserted {
+                uniqueID = baseID
+            } else {
+                uniqueID = "\(baseID)#\(child.id)"
+                seenIDs.insert(uniqueID)
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Duplicate <TableRow> id=\"\(baseID)\" detected — disambiguated as \"\(uniqueID)\".",
+                    hint: "Ensure every <TableRow> in a <Table> has a unique non-empty 'id' attribute.",
+                    node: child,
+                    session: session,
+                    dedupeKey: "table-dup-row:\(tableNode.id):\(child.id):\(baseID)",
+                    deferSessionRecord: true
+                )
+            }
+            let cells = child.renderableNonTemplateChildren()
+            items.append(FyreTableRowItem(id: uniqueID, node: child, cells: cells))
+        }
+        return items
+    }
+
+    @MainActor
+    private static func collectTemplateElements(named tagName: String, from containers: [FyreNode]) -> [FyreNode] {
+        var result: [FyreNode] = []
+        for container in containers where container.kind == .element {
+            if container.tagName == tagName {
+                result.append(container)
+            } else {
+                result.append(contentsOf: collectElements(named: tagName, from: container.children))
+            }
+        }
+        return result
+    }
+
+    @MainActor
+    private static func collectElements(named tagName: String, from nodes: [FyreNode]) -> [FyreNode] {
+        var result: [FyreNode] = []
+        func walk(_ list: [FyreNode]) {
+            for child in list {
+                guard child.kind == .element else { continue }
+                if child.tagName == tagName {
+                    result.append(child)
+                } else if child.tagName == "Group" {
+                    walk(child.nonTemplateChildren())
+                }
+            }
+        }
+        walk(nodes)
+        return result
     }
 }
 
-#if os(iOS) || os(macOS)
-private struct FyreTableRowItem: Identifiable {
+struct FyreTableRowItem: Identifiable {
     let id: String
     let node: FyreNode
+    let cells: [FyreNode]
 }
 
+#if !os(tvOS) && !os(watchOS)
 private struct FyreTableCellView: View {
-    let rowNode: FyreNode
+    let cells: [FyreNode]
     let columnIndex: Int
 
     var body: some View {
-        let cells = rowNode.nonTemplateChildren()
         if cells.indices.contains(columnIndex) {
             NodeView(node: cells[columnIndex])
+                .environment(\.fyreStackAxis, nil)
         } else {
             EmptyView()
         }

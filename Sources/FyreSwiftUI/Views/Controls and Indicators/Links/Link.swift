@@ -16,26 +16,30 @@ struct Link: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
 
-    private var rawDestination: String? {
-        node.attributeValue(for: "destination") ?? node.attributeValue(for: "href")
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
     }
 
-    private var destinationURL: URL? {
-        guard let rawDestination else { return nil }
-        let trimmed = rawDestination.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        return URL(string: trimmed)
+    private var isDisabled: Bool {
+        FyreControlHelpers.isDisabled(node)
     }
 
-    private var shouldOpenExternally: Bool {
+    private func resolveDestinationURL() -> URL? {
+        let baseURL = FyreControlHelpers.activeURL(for: activeSession)
+        return FyreControlHelpers.resolveURL(node.attributeValue(for: "destination"), relativeTo: baseURL)
+            ?? FyreControlHelpers.resolveURL(node.attributeValue(for: "href"), relativeTo: baseURL)
+    }
+
+    private func shouldOpenExternally(url: URL) -> Bool {
         if node.boolAttribute("external") {
             return true
         }
         if node.attributeValue(for: "target") == "_blank" {
             return true
         }
-        if let scheme = destinationURL?.scheme?.lowercased(),
+        if let scheme = url.scheme?.lowercased(),
            scheme != "http" && scheme != "https" {
             return true
         }
@@ -43,26 +47,40 @@ struct Link: View {
     }
 
     var body: some View {
-        if let url = destinationURL {
-            if shouldOpenExternally, url.scheme != nil {
+        if let url = resolveDestinationURL() {
+            if shouldOpenExternally(url: url), url.scheme != nil {
                 SwiftUI.Link(destination: url) {
                     node.childrenViews()
+                        .environment(\.fyreStackAxis, nil)
                 }
+                .disabled(isDisabled)
             } else {
                 SwiftUI.Button {
-                    session?.navigate(to: url)
+                    guard !isDisabled else { return }
+                    activeSession?.navigate(to: url)
                 } label: {
                     node.childrenViews()
+                        .environment(\.fyreStackAxis, nil)
                 }
+                .disabled(isDisabled)
             }
         } else {
-            node.childrenViews()
-                .onAppear {
-                    session?.recordDiagnostic(
-                        "Missing or invalid `destination` on <Link>",
-                        category: "Link"
-                    )
-                }
+            let rawDest = node.attributeValue(for: "destination") ?? node.attributeValue(for: "href") ?? ""
+            let _ = FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Missing or invalid destination URL on <Link> (\"\(rawDest)\") — rendering label without link.",
+                hint: "Provide a valid URL in the 'destination' or 'href' attribute of <Link>.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "link-url:\(node.id):\(rawDest)",
+                deferSessionRecord: true
+            )
+            SwiftUI.Group {
+                node.childrenViews()
+            }
+            .disabled(isDisabled)
         }
     }
 }

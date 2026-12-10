@@ -13,7 +13,10 @@ struct ColorView: View {
     let node: FyreNode
 
     private var opacity: Double {
-        FyreNumberParsing.parseDouble(node.attributeValue(for: "opacity")) ?? 1
+        guard let raw = FyreNumberParsing.parseDouble(node.attributeValue(for: "opacity")) else {
+            return 1.0
+        }
+        return min(max(raw, 0.0), 1.0)
     }
 
     private var name: String? {
@@ -88,7 +91,9 @@ struct ColorView: View {
 
 struct RGBColorSpaceParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> SwiftUI.Color.RGBColorSpace {
-        switch value {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
+        switch normalized {
         case "displayP3":
             return .displayP3
         case "sRGB":
@@ -116,7 +121,9 @@ extension SwiftUI.Color.RGBColorSpace: @retroactive Decodable {
     }
 
     init?(string: String) {
-        switch string {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
+        switch normalized {
         case "sRGB": self = .sRGB
         case "sRGBLinear": self = .sRGBLinear
         case "displayP3": self = .displayP3
@@ -130,31 +137,44 @@ extension SwiftUI.Color: @retroactive Decodable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
 
-        if let rgbColorSpace = try container.decodeIfPresent(SwiftUI.Color.RGBColorSpace.self, forKey: .rgbColorSpace) {
-            let rawOpacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1
-            let opacity = rawOpacity.isFinite ? rawOpacity : 1
-
-            if let red = try container.decodeIfPresent(Double.self, forKey: .red),
-               let green = try container.decodeIfPresent(Double.self, forKey: .green),
-               let blue = try container.decodeIfPresent(Double.self, forKey: .blue),
-               red.isFinite, green.isFinite, blue.isFinite
-            {
-                self = SwiftUI.Color(rgbColorSpace, red: red, green: green, blue: blue, opacity: opacity)
-            } else if let white = try container.decodeIfPresent(Double.self, forKey: .white),
-                      white.isFinite {
-                self = SwiftUI.Color(rgbColorSpace, white: white, opacity: opacity)
-            } else {
+        if let string = try container.decodeIfPresent(String.self, forKey: .string) {
+            guard let color = SwiftUI.Color(fromNamedOrCSSHex: string) else {
                 throw DecodingError.dataCorrupted(
-                    .init(codingPath: container.codingPath, debugDescription: "Expected valid RGB or white components for Color")
+                    .init(codingPath: container.codingPath, debugDescription: "Expected valid color string for Color")
                 )
             }
-        } else if let string = try container.decodeIfPresent(String.self, forKey: .string),
-                  let color = SwiftUI.Color(fromNamedOrCSSHex: string)
+            if let rawOpacity = try container.decodeIfPresent(Double.self, forKey: .opacity), rawOpacity.isFinite {
+                let clamped = min(max(rawOpacity, 0.0), 1.0)
+                self = clamped == 1.0 ? color : color.opacity(clamped)
+            } else {
+                self = color
+            }
+            return
+        }
+
+        let rgbColorSpace = try container.decodeIfPresent(SwiftUI.Color.RGBColorSpace.self, forKey: .rgbColorSpace) ?? .sRGB
+        let rawOpacity = try container.decodeIfPresent(Double.self, forKey: .opacity) ?? 1.0
+        let opacity = rawOpacity.isFinite ? min(max(rawOpacity, 0.0), 1.0) : 1.0
+
+        if let red = try container.decodeIfPresent(Double.self, forKey: .red),
+           let green = try container.decodeIfPresent(Double.self, forKey: .green),
+           let blue = try container.decodeIfPresent(Double.self, forKey: .blue),
+           red.isFinite, green.isFinite, blue.isFinite
         {
-            self = color
+            self = SwiftUI.Color(rgbColorSpace, red: red, green: green, blue: blue, opacity: opacity)
+        } else if let hue = try container.decodeIfPresent(Double.self, forKey: .hue),
+                  let saturation = try container.decodeIfPresent(Double.self, forKey: .saturation),
+                  let brightness = try container.decodeIfPresent(Double.self, forKey: .brightness),
+                  hue.isFinite, saturation.isFinite, brightness.isFinite
+        {
+            self = SwiftUI.Color(hue: hue, saturation: saturation, brightness: brightness, opacity: opacity)
+        } else if let white = try container.decodeIfPresent(Double.self, forKey: .white),
+                  white.isFinite
+        {
+            self = SwiftUI.Color(rgbColorSpace, white: white, opacity: opacity)
         } else {
             throw DecodingError.dataCorrupted(
-                .init(codingPath: container.codingPath, debugDescription: "Expected valid value for Color")
+                .init(codingPath: container.codingPath, debugDescription: "Expected valid RGB, HSB, white, or string value for Color")
             )
         }
     }
@@ -168,6 +188,10 @@ extension SwiftUI.Color: @retroactive Decodable {
         }
 
         let hex = String(raw.dropFirst())
+        guard hex.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
+            return nil
+        }
+
         switch hex.count {
         case 3, 4:
             let chars = Array(hex)
@@ -228,25 +252,51 @@ extension SwiftUI.Color: @retroactive Decodable {
             return nil
         }
 
+        let lower = raw.lowercased()
         let inner: Substring
-        if raw.hasPrefix("rgba(") {
+        if lower.hasPrefix("rgba(") {
             inner = raw.dropFirst(5).dropLast()
-        } else if raw.hasPrefix("rgb(") {
+        } else if lower.hasPrefix("rgb(") {
             inner = raw.dropFirst(4).dropLast()
         } else {
             return nil
         }
 
-        // Support both comma-separated ("255, 128, 0, 0.5") and CSS Color 4 ("255 128 0 / 0.5")
-        let normalized = inner.replacingOccurrences(of: "/", with: " ")
-        let tokens: [String]
-        if normalized.contains(",") {
-            tokens = normalized.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let trimmedInner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        let colorPart: String
+        let slashAlphaPart: String?
+        if let slashIndex = trimmedInner.firstIndex(of: "/") {
+            let afterSlash = String(trimmedInner[trimmedInner.index(after: slashIndex)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !afterSlash.isEmpty, !afterSlash.contains("/") else { return nil }
+            colorPart = String(trimmedInner[..<slashIndex])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            slashAlphaPart = afterSlash
         } else {
-            tokens = normalized.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            colorPart = trimmedInner
+            slashAlphaPart = nil
         }
 
-        guard tokens.count == 3 || tokens.count == 4,
+        let tokens: [String]
+        if colorPart.contains(",") {
+            guard slashAlphaPart == nil else { return nil }
+            tokens = colorPart
+                .split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        } else {
+            let rawTokens = colorPart.split(whereSeparator: \.isWhitespace).map(String.init)
+            var merged: [String] = []
+            for token in rawTokens {
+                if token == "%", let last = merged.popLast() {
+                    merged.append(last + "%")
+                } else {
+                    merged.append(token)
+                }
+            }
+            tokens = merged
+        }
+
+        guard tokens.count == 3 || (tokens.count == 4 && slashAlphaPart == nil),
               let r = Self.parseRGBChannel(tokens[0]),
               let g = Self.parseRGBChannel(tokens[1]),
               let b = Self.parseRGBChannel(tokens[2])
@@ -255,8 +305,8 @@ extension SwiftUI.Color: @retroactive Decodable {
         }
 
         let alpha: Double
-        if tokens.count == 4 {
-            guard let parsedAlpha = Self.parseAlphaChannel(tokens[3]) else { return nil }
+        if let alphaToken = slashAlphaPart ?? (tokens.count == 4 ? tokens[3] : nil) {
+            guard let parsedAlpha = Self.parseAlphaChannel(alphaToken) else { return nil }
             alpha = parsedAlpha
         } else {
             alpha = 1
@@ -267,19 +317,21 @@ extension SwiftUI.Color: @retroactive Decodable {
 
     private static func parseRGBChannel(_ token: String) -> Double? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast()), pct.isFinite else { return nil }
+            let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
             return min(max(pct / 100.0, 0), 1)
         }
-        guard let value = Double(token), value.isFinite else { return nil }
+        guard let value = FyreNumberParsing.parseDouble(token) else { return nil }
         return min(max(value / 255.0, 0), 1)
     }
 
     private static func parseAlphaChannel(_ token: String) -> Double? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast()), pct.isFinite else { return nil }
+            let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
             return min(max(pct / 100.0, 0), 1)
         }
-        guard let value = Double(token), value.isFinite else { return nil }
+        guard let value = FyreNumberParsing.parseDouble(token) else { return nil }
         return min(max(value, 0), 1)
     }
 
@@ -291,18 +343,32 @@ extension SwiftUI.Color: @retroactive Decodable {
             return nil
         }
 
-        switch raw {
+        let lower = raw.lowercased()
+
+        // Invalid `#...` or `rgb...`/`rgba...` strings return `nil` instead of falling back to asset catalog lookup.
+        if lower.hasPrefix("#") {
+            guard let hexColor = Self(fromCSSHex: raw) else { return nil }
+            self = hexColor
+            return
+        }
+        if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
+            guard let rgbColor = Self(fromCSSRGB: raw) else { return nil }
+            self = rgbColor
+            return
+        }
+
+        switch lower {
         case "black", "system-black":
             self = .black
         case "blue", "system-blue":
             self = .blue
         case "brown", "system-brown":
             self = .brown
-        case "clear", "system-clear":
+        case "clear", "transparent", "system-clear":
             self = .clear
         case "cyan", "system-cyan":
             self = .cyan
-        case "gray", "system-gray":
+        case "gray", "grey", "system-gray", "system-grey":
             self = .gray
         case "green", "system-green":
             self = .green
@@ -324,20 +390,14 @@ extension SwiftUI.Color: @retroactive Decodable {
             self = .white
         case "yellow", "system-yellow":
             self = .yellow
-        case "accent", "accentColor", "system-accent":
+        case "accent", "accentcolor", "system-accent":
             self = .accentColor
         case "primary", "system-primary":
             self = .primary
         case "secondary", "system-secondary":
             self = .secondary
         default:
-            if let hexColor = Self(fromCSSHex: raw) {
-                self = hexColor
-            } else if let rgbColor = Self(fromCSSRGB: raw) {
-                self = rgbColor
-            } else {
-                self = .init(raw)
-            }
+            self = .init(raw)
         }
     }
 

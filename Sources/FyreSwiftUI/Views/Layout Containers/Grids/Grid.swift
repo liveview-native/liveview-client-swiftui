@@ -10,7 +10,7 @@ struct Grid: View {
     let node: FyreNode
 
     private var alignment: Alignment {
-        node.attributeValue(for: "alignment", strategy: AlignmentParseStrategy()) ?? .center
+        FyreContainerParsing.parseAlignment(node.attributeValue(for: "alignment")) ?? .center
     }
 
     private var horizontalSpacing: CGFloat? {
@@ -28,6 +28,7 @@ struct Grid: View {
             verticalSpacing: verticalSpacing
         ) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, .vertical)
         }
     }
 }

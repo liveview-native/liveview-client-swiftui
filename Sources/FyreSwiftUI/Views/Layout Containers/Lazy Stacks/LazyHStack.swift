@@ -39,7 +39,7 @@ enum FyreContainerParseError: Error, Sendable {
 
 struct VerticalAlignmentParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> VerticalAlignment {
-        switch value {
+        switch FyreContainerParsing.normalizeToken(value) {
         case "bottom":
             return .bottom
         case "center":
@@ -58,15 +58,24 @@ struct VerticalAlignmentParseStrategy: ParseStrategy, Sendable {
 
 struct PinnedScrollableViewsParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> PinnedScrollableViews {
-        switch value {
-        case "sectionFooters":
-            return .sectionFooters
-        case "sectionHeaders":
-            return .sectionHeaders
-        case "all":
-            return [.sectionFooters, .sectionHeaders]
-        default:
+        let tokens = FyreContainerParsing.splitOptionTokens(value)
+        guard !tokens.isEmpty else {
             throw FyreContainerParseError.invalidValue(value)
         }
+
+        var result: PinnedScrollableViews = []
+        for token in tokens {
+            switch token {
+            case "sectionFooters":
+                result.insert(.sectionFooters)
+            case "sectionHeaders":
+                result.insert(.sectionHeaders)
+            case "all":
+                result.insert([.sectionFooters, .sectionHeaders])
+            default:
+                throw FyreContainerParseError.invalidValue(value)
+            }
+        }
+        return result
     }
 }

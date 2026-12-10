@@ -26,15 +26,18 @@ struct ContentUnavailableView: View {
     }
 
     private var image: String? {
-        node.attributeValue(for: "image")
+        guard let raw = node.attributeValue(for: "image"), !raw.isEmpty else { return nil }
+        return raw
     }
 
     private var systemImage: String? {
-        node.attributeValue(for: "systemImage")
+        guard let raw = node.attributeValue(for: "systemImage"), !raw.isEmpty else { return nil }
+        return raw
     }
 
-    private var description: String? {
-        node.attributeValue(for: "description")
+    private var descriptionText: String? {
+        guard let raw = node.attributeValue(for: "description"), !raw.isEmpty else { return nil }
+        return raw
     }
 
     var body: some View {
@@ -45,30 +48,102 @@ struct ContentUnavailableView: View {
                 SwiftUI.ContentUnavailableView.search(text: search)
             }
         } else {
-            SwiftUI.ContentUnavailableView {
-                if let image {
-                    SwiftUI.Label {
-                        node.childrenViews(in: "label", default: true)
-                    } icon: {
-                        SwiftUI.Image(image)
-                    }
-                } else if let systemImage {
-                    SwiftUI.Label {
-                        node.childrenViews(in: "label", default: true)
-                    } icon: {
-                        SwiftUI.Image(systemName: systemImage)
-                    }
-                } else {
-                    node.childrenViews(in: "label", default: true)
+            let buckets = bucketChildren()
+            let hasDescription = descriptionText != nil || !buckets.description.isEmpty
+            let hasActions = !buckets.actions.isEmpty
+
+            switch (hasDescription, hasActions) {
+            case (false, false):
+                SwiftUI.ContentUnavailableView {
+                    labelView(buckets.label)
+                } description: {
+                    EmptyView()
+                } actions: {
+                    EmptyView()
                 }
-            } description: {
-                if let description {
-                    SwiftUI.Text(description)
-                } else {
-                    node.childrenViews(in: "description", default: false)
+            case (true, false):
+                SwiftUI.ContentUnavailableView {
+                    labelView(buckets.label)
+                } description: {
+                    descriptionView(buckets.description)
+                } actions: {
+                    EmptyView()
                 }
-            } actions: {
-                node.childrenViews(in: "actions", default: false)
+            case (false, true):
+                SwiftUI.ContentUnavailableView {
+                    labelView(buckets.label)
+                } description: {
+                    EmptyView()
+                } actions: {
+                    ForEach(buckets.actions, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                }
+            case (true, true):
+                SwiftUI.ContentUnavailableView {
+                    labelView(buckets.label)
+                } description: {
+                    descriptionView(buckets.description)
+                } actions: {
+                    ForEach(buckets.actions, id: \.stableRenderID) { child in
+                        NodeView(node: child)
+                    }
+                }
+            }
+        }
+    }
+
+    private func bucketChildren() -> (label: [FyreNode], description: [FyreNode], actions: [FyreNode]) {
+        var label: [FyreNode] = []
+        var description: [FyreNode] = []
+        var actions: [FyreNode] = []
+        for child in node.children {
+            switch child.attributes["template"] {
+            case nil, "label":
+                label.append(child)
+            case "description":
+                description.append(child)
+            case "actions":
+                actions.append(child)
+            default:
+                break
+            }
+        }
+        return (label, description, actions)
+    }
+
+    @ViewBuilder
+    private func labelView(_ labelNodes: [FyreNode]) -> some View {
+        if let image {
+            SwiftUI.Label {
+                ForEach(labelNodes, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            } icon: {
+                SwiftUI.Image(image)
+            }
+        } else if let systemImage {
+            SwiftUI.Label {
+                ForEach(labelNodes, id: \.stableRenderID) { child in
+                    NodeView(node: child)
+                }
+            } icon: {
+                SwiftUI.Image(systemName: systemImage)
+            }
+        } else {
+            ForEach(labelNodes, id: \.stableRenderID) { child in
+                NodeView(node: child)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func descriptionView(_ descriptionNodes: [FyreNode]) -> some View {
+        if let descriptionText {
+            SwiftUI.Text(descriptionText)
+        } else {
+            ForEach(descriptionNodes, id: \.stableRenderID) { child in
+                NodeView(node: child)
             }
         }
     }

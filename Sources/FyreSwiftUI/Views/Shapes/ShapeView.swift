@@ -3,6 +3,7 @@
 //  FyreSwiftUI
 //
 
+import CoreFoundation
 import Foundation
 import SwiftUI
 
@@ -20,21 +21,30 @@ struct ShapeView: View {
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
 
     var body: some View {
         switch node.tagName {
         case "Rectangle":
             render(SwiftUI.Rectangle())
         case "RoundedRectangle":
-            render(SwiftUI.RoundedRectangle(fyreNode: node))
+            render(SwiftUI.RoundedRectangle(fyreNode: node, session: activeSession))
         case "Circle":
             render(SwiftUI.Circle())
         case "Capsule":
-            render(SwiftUI.Capsule(fyreNode: node))
+            render(SwiftUI.Capsule(fyreNode: node, session: activeSession))
         case "Ellipse":
             render(SwiftUI.Ellipse())
         case "UnevenRoundedRectangle":
-            render(SwiftUI.UnevenRoundedRectangle(fyreNode: node))
+            render(SwiftUI.UnevenRoundedRectangle(fyreNode: node, session: activeSession))
         default:
             render(SwiftUI.Rectangle())
         }
@@ -42,9 +52,9 @@ struct ShapeView: View {
 
     @ViewBuilder
     private func render<S: SwiftUI.Shape>(_ shape: S) -> some View {
-        if let style = node.style, !style.isEmpty, let modifierParser {
-            let parsed = modifierParser.parse(style)
-            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
+        if let style = node.style, !style.isEmpty, let parser = activeModifierParser {
+            let parsed = parser.parse(style)
+            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
             parsed.applyToShape(shape)
         } else {
             shape
@@ -52,20 +62,57 @@ struct ShapeView: View {
     }
 }
 
+@MainActor
+private func resolveCornerStyle(for node: FyreNode, session: FyreTabSession?) -> RoundedCornerStyle {
+    guard let raw = node.attributeValue(for: "cornerStyle") else {
+        return .circular
+    }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return .circular }
+    if let parsed = try? RoundedCornerStyleParseStrategy().parse(trimmed) {
+        return parsed
+    }
+    FyreDiagnostics.emit(
+        severity: .warning,
+        category: .attribute,
+        code: "FYRE-ATTR-001",
+        message: "Ignored invalid cornerStyle=\"\(trimmed)\" on <\(node.tagName)> (expected 'circular' or 'continuous').",
+        hint: "Use cornerStyle=\"circular\" or cornerStyle=\"continuous\".",
+        node: node,
+        session: session,
+        dedupeKey: "shape-corner-style:\(node.id):\(trimmed)",
+        deferSessionRecord: true
+    )
+    return .circular
+}
+
 extension SwiftUI.RoundedRectangle {
     @MainActor
-    init(fyreNode node: FyreNode) {
-        let radius = FyreNumberParsing.parseNonNegativeCGFloat(node.attributeValue(for: "cornerRadius")) ?? 0
-        let parsedCornerSize = Self.parseCornerSize(node.attributeValue(for: "cornerSize"))
-        let width = FyreNumberParsing.parseNonNegativeCGFloat(node.attributeValue(for: "cornerWidth"))
-            ?? parsedCornerSize?.width
-            ?? radius
-        let height = FyreNumberParsing.parseNonNegativeCGFloat(node.attributeValue(for: "cornerHeight"))
-            ?? parsedCornerSize?.height
-            ?? radius
-        let cornerStyle = node.attributeValue(for: "cornerStyle", strategy: RoundedCornerStyleParseStrategy())
-            ?? node.attributeValue(for: "style", strategy: RoundedCornerStyleParseStrategy())
-            ?? .circular
+    init(fyreNode node: FyreNode, session: FyreTabSession? = nil) {
+        let radius = FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "cornerRadius",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? 0
+        let parsedCornerSize = Self.parseCornerSize(
+            node.attributeValue(for: "cornerSize"),
+            node: node,
+            session: session
+        )
+        let width = FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "cornerWidth",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? parsedCornerSize?.width ?? radius
+        let height = FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "cornerHeight",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? parsedCornerSize?.height ?? radius
+        let cornerStyle = resolveCornerStyle(for: node, session: session)
 
         self.init(
             cornerSize: CGSize(width: width, height: height),
@@ -73,28 +120,97 @@ extension SwiftUI.RoundedRectangle {
         )
     }
 
-    private static func parseCornerSize(_ raw: String?) -> CGSize? {
+    private static func parseJSONFiniteDouble(_ value: Any?) -> Double? {
+        guard let number = value as? NSNumber else { return nil }
+        if CFGetTypeID(number) == CFBooleanGetTypeID() {
+            return nil
+        }
+        let doubleValue = number.doubleValue
+        return doubleValue.isFinite ? doubleValue : nil
+    }
+
+    @MainActor
+    static func parseCornerSize(
+        _ raw: String?,
+        node: FyreNode? = nil,
+        session: FyreTabSession? = nil
+    ) -> CGSize? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        func clampDimension(_ val: Double) -> CGFloat? {
+            if val < 0, let node {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Clamped negative cornerSize dimension (\(val)) to 0.",
+                    hint: "Provide non-negative cornerSize dimensions (>= 0).",
+                    node: node,
+                    session: session,
+                    dedupeKey: "shape-cornersize-neg:\(node.id):\(trimmed)",
+                    deferSessionRecord: true
+                )
+            }
+            let cg = CGFloat(max(0, val))
+            return cg.isFinite ? cg : nil
+        }
+
         if trimmed.hasPrefix("{"),
            let data = trimmed.data(using: .utf8),
            let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         {
-            let w = (dict["width"] as? Double) ?? (dict["width"] as? Int).map(Double.init)
-            let h = (dict["height"] as? Double) ?? (dict["height"] as? Int).map(Double.init)
-            if let w, let h, w.isFinite, h.isFinite {
-                return CGSize(width: CGFloat(max(0, w)), height: CGFloat(max(0, h)))
+            if let w = parseJSONFiniteDouble(dict["width"]),
+               let h = parseJSONFiniteDouble(dict["height"]),
+               let cgW = clampDimension(w),
+               let cgH = clampDimension(h)
+            {
+                return CGSize(width: cgW, height: cgH)
             }
+            if let node {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Ignored invalid JSON cornerSize=\"\(trimmed)\".",
+                    hint: "Provide numeric 'width' and 'height' properties in cornerSize JSON (booleans are not allowed).",
+                    node: node,
+                    session: session,
+                    dedupeKey: "shape-cornersize:\(node.id):\(trimmed)",
+                    deferSessionRecord: true
+                )
+            }
+            return nil
         }
-        let parts = trimmed.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+
+        let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
         if parts.count == 2,
            let w = FyreNumberParsing.parseDouble(parts[0]),
-           let h = FyreNumberParsing.parseDouble(parts[1]) {
-            return CGSize(width: CGFloat(max(0, w)), height: CGFloat(max(0, h)))
+           let h = FyreNumberParsing.parseDouble(parts[1]),
+           let cgW = clampDimension(w),
+           let cgH = clampDimension(h) {
+            return CGSize(width: cgW, height: cgH)
         }
-        if parts.count == 1, let v = FyreNumberParsing.parseDouble(parts[0]) {
-            let clamped = CGFloat(max(0, v))
-            return CGSize(width: clamped, height: clamped)
+        if parts.count == 1,
+           let v = FyreNumberParsing.parseDouble(parts[0]),
+           let cgV = clampDimension(v) {
+            return CGSize(width: cgV, height: cgV)
+        }
+
+        if let node {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored invalid cornerSize=\"\(trimmed)\".",
+                hint: "Provide a finite number, \"width, height\", or {\"width\": ..., \"height\": ...}.",
+                node: node,
+                session: session,
+                dedupeKey: "shape-cornersize:\(node.id):\(trimmed)",
+                deferSessionRecord: true
+            )
         }
         return nil
     }
@@ -102,33 +218,66 @@ extension SwiftUI.RoundedRectangle {
 
 extension SwiftUI.Capsule {
     @MainActor
-    init(fyreNode node: FyreNode) {
-        let cornerStyle = node.attributeValue(for: "cornerStyle", strategy: RoundedCornerStyleParseStrategy())
-            ?? node.attributeValue(for: "style", strategy: RoundedCornerStyleParseStrategy())
-            ?? .circular
+    init(fyreNode node: FyreNode, session: FyreTabSession? = nil) {
+        let cornerStyle = resolveCornerStyle(for: node, session: session)
         self.init(style: cornerStyle)
     }
 }
 
 extension SwiftUI.UnevenRoundedRectangle {
     @MainActor
-    init(fyreNode node: FyreNode) {
-        let fallback = FyreNumberParsing.parseNonNegativeCGFloat(node.attributeValue(for: "cornerRadius")) ?? 0
+    init(fyreNode node: FyreNode, session: FyreTabSession? = nil) {
+        let fallback = FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "cornerRadius",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? 0
         let topLeading = FyreNumberParsing.parseNonNegativeCGFloat(
-            node.attributeValue(for: "topLeadingRadius") ?? node.attributeValue(for: "topLeading")
+            node: node,
+            attribute: "topLeadingRadius",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "topLeading",
+            session: session,
+            clampNegativeToZero: true
         ) ?? fallback
         let bottomLeading = FyreNumberParsing.parseNonNegativeCGFloat(
-            node.attributeValue(for: "bottomLeadingRadius") ?? node.attributeValue(for: "bottomLeading")
+            node: node,
+            attribute: "bottomLeadingRadius",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "bottomLeading",
+            session: session,
+            clampNegativeToZero: true
         ) ?? fallback
         let bottomTrailing = FyreNumberParsing.parseNonNegativeCGFloat(
-            node.attributeValue(for: "bottomTrailingRadius") ?? node.attributeValue(for: "bottomTrailing")
+            node: node,
+            attribute: "bottomTrailingRadius",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "bottomTrailing",
+            session: session,
+            clampNegativeToZero: true
         ) ?? fallback
         let topTrailing = FyreNumberParsing.parseNonNegativeCGFloat(
-            node.attributeValue(for: "topTrailingRadius") ?? node.attributeValue(for: "topTrailing")
+            node: node,
+            attribute: "topTrailingRadius",
+            session: session,
+            clampNegativeToZero: true
+        ) ?? FyreNumberParsing.parseNonNegativeCGFloat(
+            node: node,
+            attribute: "topTrailing",
+            session: session,
+            clampNegativeToZero: true
         ) ?? fallback
-        let cornerStyle = node.attributeValue(for: "cornerStyle", strategy: RoundedCornerStyleParseStrategy())
-            ?? node.attributeValue(for: "style", strategy: RoundedCornerStyleParseStrategy())
-            ?? .circular
+        let cornerStyle = resolveCornerStyle(for: node, session: session)
 
         self.init(
             cornerRadii: RectangleCornerRadii(
@@ -145,7 +294,9 @@ extension SwiftUI.UnevenRoundedRectangle {
 /// A style for rounded corners (`circular` or `continuous`).
 struct RoundedCornerStyleParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> RoundedCornerStyle {
-        switch value {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
+        switch normalized {
         case "circular":
             return .circular
         case "continuous":

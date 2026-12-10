@@ -444,4 +444,652 @@ struct LocalVMLMockHostTests {
         #expect(host.canGoBack(tabID: tabID) == false)
         #expect(host.canGoForward(tabID: tabID) == false)
     }
+
+    @Test("Concurrent loadVML/emitOps and re-entrant delegate callbacks deliver strictly FIFO with paired commit+navigation and unique node IDs")
+    func concurrentFIFOOrderingAndUniqueNodeIDs() async throws {
+        final class TimelineDelegate: FyreHostDelegate, Sendable {
+            enum Entry: Sendable, Equatable {
+                case commit(UInt64)
+                case navigation(URL)
+            }
+
+            private struct State: Sendable {
+                var timeline: [Entry] = []
+                var commits: [RenderCommit] = []
+                var activeDepth: Int = 0
+                var maxActiveDepth: Int = 0
+                var triggeredReentrant: Bool = false
+            }
+
+            let host: LocalVMLMockHost?
+            let tabID: FyreTabID
+            private let state = Mutex(State())
+
+            init(host: LocalVMLMockHost? = nil, tabID: FyreTabID = 0) {
+                self.host = host
+                self.tabID = tabID
+            }
+
+            var timeline: [Entry] { state.withLock { $0.timeline } }
+            var commits: [RenderCommit] { state.withLock { $0.commits } }
+            var maxActiveDepth: Int { state.withLock { $0.maxActiveDepth } }
+
+            func hostDidEmitCommit(_ commit: RenderCommit) {
+                let shouldTrigger = state.withLock { state -> Bool in
+                    state.activeDepth += 1
+                    state.maxActiveDepth = max(state.maxActiveDepth, state.activeDepth)
+                    state.commits.append(commit)
+                    state.timeline.append(.commit(commit.sequence))
+                    if host != nil, !state.triggeredReentrant, commit.sequence == 1 {
+                        state.triggeredReentrant = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldTrigger, let host {
+                    host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 1)])
+                }
+                state.withLock { $0.activeDepth -= 1 }
+            }
+
+            func hostDidEmitNavigation(_ event: FyreNavigationEvent) {
+                state.withLock { state in
+                    state.activeDepth += 1
+                    state.maxActiveDepth = max(state.maxActiveDepth, state.activeDepth)
+                    state.timeline.append(.navigation(event.url))
+                    state.activeDepth -= 1
+                }
+            }
+
+            func hostDidRequestDialog(_ request: FyreDialogRequest) {}
+            func hostDidEmitConsole(level: FyreConsoleLevel, message: String) {}
+            func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String) {}
+        }
+
+        // 1. Re-entrant emitOps from inside hostDidEmitCommit must NOT break the (commit, nav) pair or deadlock.
+        let host1 = LocalVMLMockHost()
+        let tab1 = try await host1.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let timeline1 = TimelineDelegate(host: host1, tabID: tab1)
+        host1.delegate = timeline1
+        let url1 = try #require(URL(string: "https://fyre.local/reentrant"))
+
+        _ = host1.loadVML("<VStack><Text>Hello</Text></VStack>", into: tab1, url: url1)
+        #expect(timeline1.maxActiveDepth == 1)
+        #expect(timeline1.timeline == [.commit(1), .navigation(url1), .commit(2)])
+
+        // 2. Concurrent loadVML across 8 tasks must preserve paired (commit, nav), monotonic sequences, and non-colliding node IDs.
+        let host2 = LocalVMLMockHost()
+        let tab2 = try await host2.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let timeline2 = TimelineDelegate()
+        host2.delegate = timeline2
+
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for step in 0..<10 {
+                        let url = URL(string: "https://fyre.local/w\(worker)/s\(step)")!
+                        _ = host2.loadVML(
+                            "<VStack><Text>W\(worker)-S\(step)</Text></VStack>",
+                            into: tab2,
+                            url: url
+                        )
+                    }
+                }
+            }
+        }
+
+        let entries = timeline2.timeline
+        #expect(entries.count == 160)
+        // Every commit must be immediately followed by its navigation event, with sequences 1...80 in order.
+        for i in 0..<80 {
+            #expect(entries[i * 2] == .commit(UInt64(i + 1)))
+            if case .navigation = entries[i * 2 + 1] {
+                // ok
+            } else {
+                Issue.record("Expected navigation event immediately after commit \(i + 1)")
+            }
+        }
+
+        // Verify zero node ID collisions across all 80 concurrently parsed document trees.
+        var seenNodeIDs: Set<FyreNodeID> = []
+        var totalNodes = 0
+        for commit in timeline2.commits {
+            guard case let .resetDocument(root) = commit.ops.first else {
+                Issue.record("Expected resetDocument op")
+                continue
+            }
+            var stack = [root]
+            while let node = stack.popLast() {
+                totalNodes += 1
+                #expect(node.id != 0)
+                let inserted = seenNodeIDs.insert(node.id).inserted
+                #expect(inserted == true, "Duplicate node ID \(node.id) detected across concurrent loadVML commits")
+                for child in node.children {
+                    stack.append(child)
+                }
+            }
+        }
+        #expect(totalNodes == seenNodeIDs.count)
+
+        // 3. Concurrent emitOps must deliver strictly monotonic sequences 1...200.
+        let host3 = LocalVMLMockHost()
+        let tab3 = try await host3.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let delegate3 = RecordingDelegate()
+        host3.delegate = delegate3
+        _ = host3.loadVML("<VStack><Text>Base</Text></VStack>", into: tab3)
+
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for step in 0..<25 {
+                        host3.emitOps(tabID: tab3, ops: [.setAttribute(nodeID: 2, name: "k\(worker)", value: "\(step)")])
+                    }
+                }
+            }
+        }
+        #expect(delegate3.commits.map(\.sequence) == Array(UInt64(1)...UInt64(201)))
+    }
+
+    @Test("Concurrent goBack on [P0, P1, P2] advances 2 -> 1 -> 0 and racing reload never overwrites newer entry")
+    func concurrentGoBackAndRacingReloadIntegrity() async throws {
+        let p0 = try #require(URL(string: "https://fyre.local/p0"))
+        let p1 = try #require(URL(string: "https://fyre.local/p1"))
+        let p2 = try #require(URL(string: "https://fyre.local/p2"))
+
+        // Repeat across multiple iterations to exercise thread scheduling interleavings.
+        for _ in 0..<20 {
+            let host = LocalVMLMockHost()
+            let delegate = RecordingDelegate()
+            host.delegate = delegate
+            let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+            _ = host.loadVML("<VStack><Text>P0</Text></VStack>", into: tabID, url: p0)
+            _ = host.loadVML("<VStack><Text>P1</Text></VStack>", into: tabID, url: p1)
+            _ = host.loadVML("<VStack><Text>P2</Text></VStack>", into: tabID, url: p2)
+
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await host.goBack(tabID: tabID) }
+                group.addTask { await host.goBack(tabID: tabID) }
+            }
+
+            #expect(host.currentURL(for: tabID) == p0)
+            #expect(host.canGoBack(tabID: tabID) == false)
+            #expect(host.canGoForward(tabID: tabID) == true)
+            #expect(delegate.navigations.last?.url == p0)
+            #expect(delegate.navigations.last?.entryIndex == 0)
+        }
+
+        // Deterministic race: reload(/slow) starts resolving route, goBack() lands on /home, then /slow finishes.
+        let raceHost = LocalVMLMockHost()
+        let raceDelegate = RecordingDelegate()
+        raceHost.delegate = raceDelegate
+
+        let homeURL = try #require(URL(string: "https://fyre.local/home"))
+        let slowURL = try #require(URL(string: "https://fyre.local/slow"))
+        raceHost.registerRoute("/home", vml: #"<VStack navigationTitle="Home"><Text>Home</Text></VStack>"#)
+
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let releaseSlow = DispatchSemaphore(value: 0)
+        let shouldBlockSlow = Mutex(false)
+
+        raceHost.registerDynamicRoute("/slow") { _ in
+            let block = shouldBlockSlow.withLock { $0 }
+            if block {
+                enteredContinuation.yield()
+                releaseSlow.wait()
+            }
+            return #"<VStack navigationTitle="Slow"><Text>Stale Reload</Text></VStack>"#
+        }
+
+        let tabID = try await raceHost.createTab(initialURL: homeURL, geometry: GeometrySnapshot())
+        await raceHost.navigate(tabID: tabID, url: slowURL)
+        #expect(raceHost.currentURL(for: tabID) == slowURL)
+
+        // Arm the slow reload barrier and start reload concurrently.
+        shouldBlockSlow.withLock { $0 = true }
+        let reloadTask = Task.detached {
+            await raceHost.reload(tabID: tabID)
+        }
+
+        // Wait until reload is inside the slow dynamic route handler, then goBack to /home.
+        var enteredIterator = enteredStream.makeAsyncIterator()
+        _ = await enteredIterator.next()
+        enteredContinuation.finish()
+        await raceHost.goBack(tabID: tabID)
+        #expect(raceHost.currentURL(for: tabID) == homeURL)
+
+        // Release the stale reload and wait for it to finish.
+        releaseSlow.signal()
+        await reloadTask.value
+
+        // Stale reload must have aborted without overwriting /home.
+        #expect(raceHost.currentURL(for: tabID) == homeURL)
+        #expect(raceDelegate.navigations.last?.url == homeURL)
+        #expect(raceDelegate.navigations.last?.title == "Home")
+        let currentRoot = try #require(raceHost.currentRoot(for: tabID))
+        let textEl = try #require(findElement(named: "Text", in: currentRoot))
+        #expect(textEl.children.first?.textValue == "Home")
+    }
+
+    @Test("Atomic goHistory(tabID:delta:) jumps multi-step and preserves sheet/fullScreenCover hints")
+    func atomicGoHistoryAndModalHintPreservation() async throws {
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        let url0 = try #require(URL(string: "https://fyre.local/0"))
+        let url1 = try #require(URL(string: "https://fyre.local/1"))
+        let url2 = try #require(URL(string: "https://fyre.local/2"))
+        let url3 = try #require(URL(string: "https://fyre.local/3"))
+
+        _ = host.loadVML("<VStack><Text>0</Text></VStack>", into: tabID, url: url0)
+        _ = host.loadVML("<VStack><Text>1</Text></VStack>", into: tabID, url: url1, presentationHint: .push)
+        _ = host.loadVML("<VStack><Text>2</Text></VStack>", into: tabID, url: url2, presentationHint: .sheet)
+        _ = host.loadVML("<VStack><Text>3</Text></VStack>", into: tabID, url: url3, presentationHint: .fullScreenCover)
+
+        let commitsBefore = delegate.commits.count
+        let navsBefore = delegate.navigations.count
+
+        // Jump back 2 steps atomically from index 3 -> index 1 (.push hint suppressed to nil).
+        await host.goHistory(tabID: tabID, delta: -2)
+        #expect(delegate.commits.count == commitsBefore + 1)
+        #expect(delegate.navigations.count == navsBefore + 1)
+        #expect(host.currentURL(for: tabID) == url1)
+        #expect(delegate.navigations.last?.entryIndex == 1)
+        #expect(delegate.navigations.last?.presentationHint == nil)
+
+        // goForward into .sheet preserves .sheet presentationHint.
+        await host.goForward(tabID: tabID)
+        #expect(host.currentURL(for: tabID) == url2)
+        #expect(delegate.navigations.last?.entryIndex == 2)
+        #expect(delegate.navigations.last?.presentationHint == .sheet)
+
+        // goForward into .fullScreenCover preserves .fullScreenCover presentationHint.
+        await host.goForward(tabID: tabID)
+        #expect(host.currentURL(for: tabID) == url3)
+        #expect(delegate.navigations.last?.entryIndex == 3)
+        #expect(delegate.navigations.last?.presentationHint == .fullScreenCover)
+
+        // Zero and out-of-bounds/overflow deltas are safe no-ops.
+        let countAfterModal = delegate.commits.count
+        await host.goHistory(tabID: tabID, delta: 0)
+        await host.goHistory(tabID: tabID, delta: -100)
+        await host.goHistory(tabID: tabID, delta: Int.min)
+        await host.goHistory(tabID: tabID, delta: Int.max)
+        #expect(delegate.commits.count == countAfterModal)
+        #expect(host.currentURL(for: tabID) == url3)
+    }
+
+    @Test("Deep 2,000-level tree mutation, resync, and FyreSubtreeNode equality avoid stack overflow")
+    func deepTreeMutationResyncAndIterativeEquality() async throws {
+        let depth = 2_000
+        func makeDeepTree(leafText: String) -> FyreSubtreeNode {
+            var current = FyreSubtreeNode(
+                id: FyreNodeID(depth),
+                kind: .text,
+                textValue: leafText
+            )
+            for id in stride(from: depth - 1, through: 2, by: -1) {
+                current = FyreSubtreeNode(
+                    id: FyreNodeID(id),
+                    kind: .element,
+                    tagName: "VStack",
+                    children: [current]
+                )
+            }
+            return FyreSubtreeNode(id: 1, kind: .document, children: [current])
+        }
+
+        let rootA = makeDeepTree(leafText: "original")
+        let rootB = makeDeepTree(leafText: "original")
+        let rootC = makeDeepTree(leafText: "different")
+
+        // Iterative Equatable must not stack-overflow at depth 2,000.
+        #expect(rootA == rootB)
+        #expect(rootA != rootC)
+
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        host.emitOps(tabID: tabID, ops: [.resetDocument(root: rootA)])
+        host.emitOps(tabID: tabID, ops: [
+            .setText(nodeID: FyreNodeID(depth), text: "updated-deep-leaf"),
+            .setAttribute(nodeID: FyreNodeID(depth - 1), name: "depth", value: "\(depth)"),
+            .setFocus(nodeID: FyreNodeID(depth - 1)),
+            .insertSubtree(
+                parentID: FyreNodeID(depth - 1),
+                previousSiblingID: FyreNodeID(depth),
+                node: FyreSubtreeNode(id: FyreNodeID(depth + 1), kind: .text, textValue: "sibling")
+            ),
+        ])
+
+        await host.requestResync(tabID: tabID)
+        guard case let .resetDocument(resynced) = delegate.commits.last?.ops.first else {
+            Issue.record("Expected resetDocument on resync")
+            return
+        }
+
+        // Walk iteratively to the bottom of the 2,000-level tree.
+        var cursor = resynced
+        var levels = 1
+        while let firstChild = cursor.children.first, cursor.id != FyreNodeID(depth - 1) {
+            cursor = firstChild
+            levels += 1
+        }
+        #expect(levels == depth - 1)
+        #expect(cursor.id == FyreNodeID(depth - 1))
+        #expect(cursor.attributes["depth"] == "\(depth)")
+        #expect(cursor.interactionStates.contains(.focus))
+        #expect(cursor.children.count == 2)
+        #expect(cursor.children[0].textValue == "updated-deep-leaf")
+        #expect(cursor.children[1].textValue == "sibling")
+
+        // Remove the inserted deep sibling and verify currentRoot matches cleanly.
+        host.emitOps(tabID: tabID, ops: [.removeNode(nodeID: FyreNodeID(depth + 1))])
+        let afterRemove = try #require(host.currentRoot(for: tabID))
+        var checkCursor = afterRemove
+        while let firstChild = checkCursor.children.first, checkCursor.id != FyreNodeID(depth - 1) {
+            checkCursor = firstChild
+        }
+        #expect(checkCursor.children.count == 1)
+    }
+
+    @Test("Post-shutdown rejection, restart via start(), closed-tab guards, and onDialogResponse")
+    func shutdownClosedTabSafetyAndDialogResponseHook() async throws {
+        struct DummyCapability: FyreCapabilityProvider {
+            let capabilityID = "dummy"
+        }
+
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+
+        let routeCalls = Mutex(0)
+        host.registerDynamicRoute("/guarded") { _ in
+            routeCalls.withLock { $0 += 1 }
+            return "<VStack><Text>Guarded</Text></VStack>"
+        }
+
+        let inputCalls = Mutex(0)
+        host.onInput { _, _, _ in
+            inputCalls.withLock { $0 += 1 }
+        }
+
+        let dialogEvents = Mutex<[(UInt64, FyreDialogResponse)]>([])
+        host.onDialogResponse { localHost, requestID, response in
+            dialogEvents.withLock { $0.append((requestID, response)) }
+            // Re-entrant call into host from onDialogResponse must not deadlock.
+            localHost.emitConsole(level: .info, message: "dialog-\(requestID)")
+        }
+
+        await host.registerCapability(DummyCapability())
+
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        _ = host.loadVML("<VStack><Text>Open</Text></VStack>", into: tabID)
+
+        // Dialog response hook fires outside lock and allows re-entrant host calls.
+        await host.respondToDialog(requestID: 77, response: .accepted(text: "Yes"))
+        let recordedDialogs = dialogEvents.withLock { $0 }
+        #expect(recordedDialogs.count == 1)
+        #expect(recordedDialogs.first?.0 == 77)
+        #expect(recordedDialogs.first?.1 == .accepted(text: "Yes"))
+        #expect(host.dialogResponse(for: 77) == .accepted(text: "Yes"))
+        #expect(delegate.consoleEntries.last == .init(level: .info, message: "dialog-77"))
+
+        // Close tab -> every per-tab operation must be a strict no-op before routes, parsing, input handlers, or delegate callbacks.
+        await host.closeTab(tabID)
+        let commitsBeforeClose = delegate.commits.count
+        let navsBeforeClose = delegate.navigations.count
+        let failuresBeforeClose = delegate.failures.count
+        let consoleBeforeClose = delegate.consoleEntries.count
+
+        let guardedURL = try #require(URL(string: "https://fyre.local/guarded"))
+        await host.navigate(tabID: tabID, url: guardedURL)
+        #expect(routeCalls.withLock { $0 } == 0)
+
+        let loadResult = host.loadVML("<Broken", into: tabID, url: guardedURL)
+        #expect(loadResult == nil)
+
+        await host.dispatchInput(tabID: tabID, event: .activate(nodeID: 1))
+        await host.dispatchInput(tabID: tabID, event: .editControl(nodeID: 1, state: .checked(true)))
+        #expect(inputCalls.withLock { $0 } == 0)
+
+        let emitResult = host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 1)])
+        #expect(emitResult.sequence == 0)
+
+        await host.requestResync(tabID: tabID)
+        await host.reload(tabID: tabID)
+        await host.goBack(tabID: tabID)
+        await host.goForward(tabID: tabID)
+        await host.goHistory(tabID: tabID, delta: -1)
+
+        #expect(delegate.commits.count == commitsBeforeClose)
+        #expect(delegate.navigations.count == navsBeforeClose)
+        #expect(delegate.failures.count == failuresBeforeClose)
+        #expect(delegate.consoleEntries.count == consoleBeforeClose)
+
+        // Shutdown clears handlers/responses/capabilities and rejects createTab.
+        await host.shutdown()
+        #expect(host.isShutdown == true)
+        #expect(host.dialogResponse(for: 77) == nil)
+
+        await host.respondToDialog(requestID: 78, response: .dismissed)
+        #expect(dialogEvents.withLock { $0.count } == 1)
+
+        await #expect(throws: LocalVMLHostError.hostShutDown) {
+            _ = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        }
+
+        // Calling start() resets isShutdown and allows creating new tabs again.
+        try await host.start()
+        #expect(host.isShutdown == false)
+        #expect(host.isStarted == true)
+        let newTab = try await host.createTab(initialURL: guardedURL, geometry: GeometrySnapshot())
+        #expect(host.currentURL(for: newTab) == guardedURL)
+        #expect(routeCalls.withLock { $0 } == 1)
+    }
+
+    @Test("LocalVMLParser preserves inline spaces and CDATA whitespace, rejects DTD entities, validates finite numbers, respects Toggle isOn=false, and skips template titles")
+    func parserHardeningAndTemplateTitleIsolation() async throws {
+        // 1. Inline spaces between elements and before comments are preserved; multiline indentation is stripped.
+        var nextID: FyreNodeID = 1
+        let inlineDoc = try LocalVMLParser.parse(
+            "<HStack><Text>A</Text> <Text>B</Text></HStack>",
+            startingNodeID: &nextID
+        )
+        let hstack = try #require(inlineDoc.children.first)
+        #expect(hstack.children.count == 3)
+        #expect(hstack.children[0].tagName == "Text")
+        #expect(hstack.children[1].kind == .text)
+        #expect(hstack.children[1].textValue == " ")
+        #expect(hstack.children[2].tagName == "Text")
+
+        let commentSpaceDoc = try LocalVMLParser.parse(
+            "<Text>   <!-- c --></Text>",
+            startingNodeID: &nextID
+        )
+        let textWithComment = try #require(commentSpaceDoc.children.first)
+        #expect(textWithComment.children.count == 2)
+        #expect(textWithComment.children[0].kind == .text)
+        #expect(textWithComment.children[0].textValue == "   ")
+        #expect(textWithComment.children[1].kind == .comment)
+
+        let crlfIndentDoc = try LocalVMLParser.parse(
+            "<VStack>\r\n  <Text>One</Text>\r\n  <Text>Two</Text>\r\n</VStack>",
+            startingNodeID: &nextID
+        )
+        let vstack = try #require(crlfIndentDoc.children.first)
+        #expect(vstack.children.count == 2)
+
+        // 2. CDATA whitespace/newlines are NEVER stripped.
+        let cdataDoc = try LocalVMLParser.parse(
+            "<VStack><Text id=\"nl\"><![CDATA[\n]]></Text><Text id=\"sp\"><![CDATA[ ]]></Text></VStack>",
+            startingNodeID: &nextID
+        )
+        let cdataStack = try #require(cdataDoc.children.first)
+        #expect(cdataStack.children[0].children.first?.textValue == "\n")
+        #expect(cdataStack.children[1].children.first?.textValue == " ")
+
+        // 3. DTD internal, external, and unparsed entity declarations are rejected without advancing startingNodeID.
+        let dtdPayloads = [
+            #"<!DOCTYPE root [<!ENTITY lol "lol">]><VStack><Text>&lol;</Text></VStack>"#,
+            #"<!DOCTYPE root [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><VStack><Text>&xxe;</Text></VStack>"#,
+            #"<!DOCTYPE root [<!ENTITY logo SYSTEM "http://example.com/logo.gif" NDATA gif>]><VStack />"#,
+        ]
+        for payload in dtdPayloads {
+            var cursorID: FyreNodeID = 42
+            do {
+                _ = try LocalVMLParser.parse(payload, startingNodeID: &cursorID)
+                Issue.record("Expected DTD entity payload to be rejected: \(payload)")
+            } catch let error as LocalVMLParseError {
+                if case .xmlParseError = error {
+                    // Expected
+                } else {
+                    Issue.record("Expected .xmlParseError for DTD entity, got \(error)")
+                }
+            }
+            #expect(cursorID == 42)
+        }
+
+        // 4. Non-finite / hex floats rejected in Slider/Stepper; Toggle isOn="false" is NOT overridden by checked="true".
+        var formID: FyreNodeID = 1
+        let formDoc = try LocalVMLParser.parse(
+            """
+            <Form>
+              <Slider value="nan" min="-inf" max="inf" step="0x1p2" />
+              <Stepper value="0X10" lowerBound="NaN" upperBound="Infinity" step="-0x1.5p1" />
+              <Toggle isOn="false" checked="true" />
+            </Form>
+            """,
+            startingNodeID: &formID
+        )
+        let form = try #require(formDoc.children.first)
+        let slider = try #require(findElement(named: "Slider", in: form))
+        #expect(slider.controlState == .numeric(value: 0, min: nil, max: nil, step: nil))
+
+        let stepper = try #require(findElement(named: "Stepper", in: form))
+        #expect(stepper.controlState == .numeric(value: 0, min: nil, max: nil, step: nil))
+
+        let toggle = try #require(findElement(named: "Toggle", in: form))
+        #expect(toggle.controlState == .checked(false))
+        #expect(!toggle.interactionStates.contains(.checked))
+
+        // 5. extractTitle skips <template> subtrees.
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        _ = host.loadVML(
+            #"<VStack><template><title>Hidden Template Title</title><VStack navigationTitle="Hidden Nav" /></template><title>Visible Title</title></VStack>"#,
+            into: tabID
+        )
+        #expect(delegate.navigations.last?.title == "Visible Title")
+
+        _ = host.loadVML(
+            #"<VStack><template><title>Only In Template</title></template><Text>Body</Text></VStack>"#,
+            into: tabID
+        )
+        #expect(delegate.navigations.last?.title == nil)
+    }
+
+    @Test("insertSubtree detaches duplicate root and descendant IDs, and emitOps advances nextNodeID safely past UInt64.max")
+    func insertSubtreeDuplicateDetachmentAndNodeIDAdvance() async throws {
+        let host = LocalVMLMockHost()
+        let delegate = RecordingDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        _ = host.loadVML("<VStack><Text>Initial</Text></VStack>", into: tabID)
+        let root = try #require(host.currentRoot(for: tabID))
+        let vstack = try #require(findElement(named: "VStack", in: root))
+
+        // Insert node 500 with child 501.
+        let subtreeA = FyreSubtreeNode(
+            id: 500,
+            kind: .element,
+            tagName: "Group",
+            children: [FyreSubtreeNode(id: 501, kind: .element, tagName: "Badge")]
+        )
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: vstack.id, previousSiblingID: nil, node: subtreeA)
+        ])
+
+        // Re-inserting node 500 detaches the stale 500 (and evicts stale descendant 501).
+        let replacement500 = FyreSubtreeNode(id: 500, kind: .element, tagName: "ReplacedGroup")
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: vstack.id, previousSiblingID: nil, node: replacement500)
+        ])
+        let afterReplace = try #require(host.currentRoot(for: tabID))
+        let vstackAfterReplace = try #require(findElement(named: "VStack", in: afterReplace))
+        #expect(vstackAfterReplace.children.filter { $0.id == 500 }.count == 1)
+        #expect(findElement(named: "ReplacedGroup", in: afterReplace) != nil)
+        #expect(findElement(named: "Badge", in: afterReplace) == nil)
+
+        // Inserting node 600 with descendant ID 500 detaches existing 500 from VStack before inserting under 600.
+        let movedWrapper = FyreSubtreeNode(
+            id: 600,
+            kind: .element,
+            tagName: "Wrapper",
+            children: [FyreSubtreeNode(id: 500, kind: .element, tagName: "MovedChild")]
+        )
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(parentID: vstack.id, previousSiblingID: nil, node: movedWrapper)
+        ])
+        let afterMove = try #require(host.currentRoot(for: tabID))
+        let vstackAfterMove = try #require(findElement(named: "VStack", in: afterMove))
+        // 500 must no longer be a direct child of VStack; it must exist only under Wrapper(600).
+        #expect(vstackAfterMove.children.contains { $0.id == 500 } == false)
+        let wrapper = try #require(findElement(named: "Wrapper", in: afterMove))
+        #expect(wrapper.children.map(\.id) == [500])
+
+        // Next loadVML must allocate IDs > 600 (advanced by emitOps).
+        let commitAfter600 = try #require(host.loadVML("<VStack><Text>Fresh</Text></VStack>", into: tabID))
+        guard case let .resetDocument(freshRoot) = commitAfter600.ops.first else {
+            Issue.record("Expected resetDocument")
+            return
+        }
+        #expect(freshRoot.id > 600)
+
+        // Inserting UInt64.max must not wrap nextNodeID to 0 or get stuck at UInt64.max.
+        let freshVStack = try #require(findElement(named: "VStack", in: freshRoot))
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(
+                parentID: freshVStack.id,
+                previousSiblingID: nil,
+                node: FyreSubtreeNode(id: UInt64.max, kind: .element, tagName: "MaxNode")
+            )
+        ])
+        let commitAfterMax = try #require(host.loadVML("<VStack><Text>AfterMax</Text></VStack>", into: tabID))
+        guard case let .resetDocument(afterMaxRoot) = commitAfterMax.ops.first else {
+            Issue.record("Expected resetDocument")
+            return
+        }
+        var stack = [afterMaxRoot]
+        while let node = stack.popLast() {
+            #expect(node.id != 0)
+            for child in node.children {
+                stack.append(child)
+            }
+        }
+
+        // Also test UInt64.max - 1 advancing nextNodeID to UInt64.max and wrapping cleanly on next loadVML.
+        let afterMaxVStack = try #require(findElement(named: "VStack", in: afterMaxRoot))
+        host.emitOps(tabID: tabID, ops: [
+            .insertSubtree(
+                parentID: afterMaxVStack.id,
+                previousSiblingID: nil,
+                node: FyreSubtreeNode(id: UInt64.max - 1, kind: .element, tagName: "NearMaxNode")
+            )
+        ])
+        let commitAfterNearMax = try #require(host.loadVML("<VStack><Text>WrappedCleanly</Text></VStack>", into: tabID))
+        guard case let .resetDocument(wrappedRoot) = commitAfterNearMax.ops.first else {
+            Issue.record("Expected resetDocument")
+            return
+        }
+        #expect(wrappedRoot.id == 1)
+    }
 }

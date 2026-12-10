@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import Synchronization
 import FyreBridge
 
 /// A non-blocking diagnostic message surfaced for debugging in development builds.
@@ -33,12 +34,17 @@ public struct FyreDebugDiagnostic: Identifiable, Sendable, Equatable {
 }
 
 /// Manages the reactive document store, layout geometry, navigation coordinator,
-/// modal dialogs, and non-blocking event dispatch for a single browser tab.
+/// modal dialogs, and strictly serialized non-blocking event dispatch for a single browser tab.
 @Observable
 @MainActor
 public final class FyreTabSession: Identifiable {
     private static let logger = Logger(subsystem: "FyreSwiftUI", category: "TabSession")
     private static let maxDiagnostics = 20
+
+    private struct LifecycleState: Sendable {
+        var isInvalidated: Bool = false
+        var watchdogTasks: [String: Task<Void, Never>] = [:]
+    }
 
     public let id: FyreTabID
     public let engine: FyreEngine
@@ -55,11 +61,32 @@ public final class FyreTabSession: Identifiable {
     /// Description of the most recent navigation failure, cleared on successful navigation.
     public var lastNavigationError: String?
 
+    /// URL of the most recent failed navigation, used by Retry actions and cleared on success.
+    public private(set) var lastFailedNavigationURL: URL?
+
+    /// Whether at least one `NavigationStack` destination view is currently mounted for this session.
+    public private(set) var hasMountedDestination: Bool = false
+
+    @ObservationIgnored
+    private let hostRef: any FyreEngineHost
+
+    @ObservationIgnored
+    private let lifecycleLock: Mutex<LifecycleState>
+
+    @ObservationIgnored
+    private let outboundContinuation: AsyncStream<@Sendable () async -> Void>.Continuation
+
+    @ObservationIgnored
+    private let outboundPumpTask: Task<Void, Never>
+
+    @ObservationIgnored
+    private var pendingDialogs: [FyreDialogRequest] = []
+
     @ObservationIgnored
     private var layoutUpdatePending: Bool = false
 
     @ObservationIgnored
-    private var pendingOutgoingSnapshot: FyreNodeSnapshot?
+    private var pendingOutgoingSnapshot: (key: String, snapshot: FyreNodeSnapshot)?
 
     /// Watchdog delay before flagging a SwiftUI sheet or pop transition that never materialized.
     @ObservationIgnored
@@ -74,8 +101,10 @@ public final class FyreTabSession: Identifiable {
     @ObservationIgnored
     private var mountedDestinationIDs: Set<String> = []
 
-    @ObservationIgnored
-    private var watchdogTasks: [String: Task<Void, Never>] = [:]
+    /// Number of dialogs currently queued behind ``activeDialog``.
+    public var pendingDialogCount: Int {
+        pendingDialogs.count
+    }
 
     public init(
         id: FyreTabID,
@@ -84,13 +113,27 @@ public final class FyreTabSession: Identifiable {
     ) {
         self.id = id
         self.engine = engine
+        self.hostRef = engine.host
         self.geometry = geometry
         self.store = FyreNodeStore(geometry: geometry)
         self.navigation = NavigationCoordinator()
+        self.lifecycleLock = Mutex(LifecycleState())
+
+        let (stream, continuation) = AsyncStream<@Sendable () async -> Void>.makeStream()
+        self.outboundContinuation = continuation
+        self.outboundPumpTask = Task {
+            for await operation in stream {
+                if Task.isCancelled { break }
+                await operation()
+            }
+        }
+
         self.navigation.onUserPop = { [weak self] popCount in
-            guard let self else { return }
-            for _ in 0..<popCount {
+            guard let self, popCount > 0 else { return }
+            if popCount == 1 {
                 self.goBack()
+            } else {
+                self.goHistory(delta: -popCount)
             }
         }
         self.navigation.onUserDismissSheet = { [weak self] in
@@ -101,22 +144,118 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
+    deinit {
+        outboundContinuation.finish()
+        let (wasInvalidated, tasks) = lifecycleLock.withLock { state -> (Bool, [Task<Void, Never>]) in
+            let prev = state.isInvalidated
+            state.isInvalidated = true
+            let all = Array(state.watchdogTasks.values)
+            state.watchdogTasks.removeAll()
+            return (prev, all)
+        }
+        for task in tasks {
+            task.cancel()
+        }
+        if !wasInvalidated {
+            let host = hostRef
+            let tabID = id
+            Task {
+                await host.closeTab(tabID)
+            }
+        }
+    }
+
+    // MARK: - Lifecycle & Memory Pressure
+
+    /// Cancels watchdogs, dismisses active/queued dialogs, and finishes the outbound FIFO pump.
+    func invalidate() {
+        let alreadyInvalidated = lifecycleLock.withLock { state -> Bool in
+            if state.isInvalidated { return true }
+            state.isInvalidated = true
+            return false
+        }
+        guard !alreadyInvalidated else { return }
+
+        cancelAllWatchdogs()
+        pendingOutgoingSnapshot = nil
+        layoutUpdatePending = false
+        isMountedInFyreView = false
+        mountedModalIDs.removeAll()
+        mountedDestinationIDs.removeAll()
+        if hasMountedDestination {
+            hasMountedDestination = false
+        }
+
+        var dialogsToDismiss: [FyreDialogRequest] = []
+        if let active = activeDialog {
+            dialogsToDismiss.append(active)
+            activeDialog = nil
+        }
+        if !pendingDialogs.isEmpty {
+            dialogsToDismiss.append(contentsOf: pendingDialogs)
+            pendingDialogs.removeAll()
+        }
+
+        if !dialogsToDismiss.isEmpty {
+            let host = engine.host
+            for request in dialogsToDismiss {
+                let requestID = request.id
+                outboundContinuation.yield {
+                    await host.respondToDialog(requestID: requestID, response: .dismissed)
+                }
+            }
+        }
+
+        outboundContinuation.finish()
+    }
+
+    func handleMemoryPressure() {
+        pendingOutgoingSnapshot = nil
+        navigation.evictAllSnapshots()
+        store.shrinkIfNeeded()
+    }
+
+    private var isInvalidated: Bool {
+        lifecycleLock.withLock { $0.isInvalidated }
+    }
+
     // MARK: - Engine-Inbound Handlers
 
     func receiveCommit(_ commit: RenderCommit) {
-        let containsReset = commit.ops.contains { op in
-            if case .resetDocument = op { return true }
-            return false
+        guard !isInvalidated else { return }
+
+        let startsWithReset: Bool
+        if case .resetDocument = commit.ops.first {
+            startsWithReset = true
+        } else {
+            startsWithReset = false
         }
 
-        if containsReset, navigation.rootEntry != nil, let previousRoot = store.root {
-            pendingOutgoingSnapshot = previousRoot.frozenSnapshot()
-        } else if !containsReset {
-            pendingOutgoingSnapshot = nil
+        let isStaleReset = startsWithReset
+            && store.lastSequence > 0
+            && commit.sequence <= store.lastSequence
+
+        var candidateOutgoing: (key: String, snapshot: FyreNodeSnapshot)?
+        if startsWithReset,
+           !isStaleReset,
+           navigation.maxSnapshots > 0,
+           navigation.rootEntry != nil,
+           let previousRoot = store.root,
+           let outgoingKey = navigation.activeCommittedEntryKey ?? navigation.activeEntryKey
+        {
+            candidateOutgoing = (key: outgoingKey, snapshot: previousRoot.frozenSnapshot())
         }
 
         let result = store.apply(commit)
-        if case .sequenceGap(let expected, let received) = result {
+        switch result {
+        case .applied:
+            if let candidateOutgoing {
+                pendingOutgoingSnapshot = candidateOutgoing
+            }
+            // Note: do NOT clear `pendingOutgoingSnapshot` on intervening incremental commits
+            // arriving before the matching navigation event.
+
+        case .sequenceGap(let expected, let received):
             pendingOutgoingSnapshot = nil
             FyreDiagnostics.emit(
                 severity: .warning,
@@ -128,18 +267,30 @@ public final class FyreTabSession: Identifiable {
             )
             let host = engine.host
             let tabID = id
-            Task {
+            enqueueOutbound {
                 await host.requestResync(tabID: tabID)
             }
         }
     }
 
     func receiveNavigation(_ event: FyreNavigationEvent) {
-        lastNavigationError = nil
+        guard !isInvalidated else { return }
+
+        if lastNavigationError != nil {
+            lastNavigationError = nil
+        }
+        if lastFailedNavigationURL != nil {
+            lastFailedNavigationURL = nil
+        }
+
         let previousPathEntries = navigation.path
-        if let preResetSnapshot = pendingOutgoingSnapshot {
+        if let pending = pendingOutgoingSnapshot {
             pendingOutgoingSnapshot = nil
-            navigation.handleNavigationEvent(event, outgoingSnapshot: preResetSnapshot)
+            navigation.handleNavigationEvent(
+                event,
+                outgoingSnapshot: pending.snapshot,
+                outgoingEntryKey: pending.key
+            )
         } else {
             navigation.handleNavigationEvent(event, currentRoot: store.root)
         }
@@ -147,10 +298,29 @@ public final class FyreTabSession: Identifiable {
     }
 
     func receiveDialog(_ request: FyreDialogRequest) {
-        activeDialog = request
+        guard !isInvalidated else {
+            let host = engine.host
+            let requestID = request.id
+            Task {
+                await host.respondToDialog(requestID: requestID, response: .dismissed)
+            }
+            return
+        }
+
+        if activeDialog == nil && pendingDialogs.isEmpty {
+            activeDialog = request
+        } else {
+            pendingDialogs.append(request)
+            if activeDialog == nil {
+                promoteNextPendingDialogIfNeeded()
+            }
+        }
     }
 
     func receiveNavigationFailure(url: URL, errorDescription: String) {
+        guard !isInvalidated else { return }
+
+        lastFailedNavigationURL = url
         lastNavigationError = errorDescription
         FyreDiagnostics.emit(
             severity: .error,
@@ -168,12 +338,17 @@ public final class FyreTabSession: Identifiable {
         isMountedInFyreView = mounted
         if !mounted {
             cancelAllWatchdogs()
+            mountedModalIDs.removeAll()
+            mountedDestinationIDs.removeAll()
+            if hasMountedDestination {
+                hasMountedDestination = false
+            }
         }
     }
 
     func noteModalMounted(entryID: String) {
         mountedModalIDs.insert(entryID)
-        watchdogTasks.removeValue(forKey: "modal:\(entryID)")?.cancel()
+        cancelWatchdog(forKey: "modal:\(entryID)")
     }
 
     func noteModalUnmounted(entryID: String) {
@@ -182,33 +357,65 @@ public final class FyreTabSession: Identifiable {
 
     func noteDestinationMounted(entryID: String) {
         mountedDestinationIDs.insert(entryID)
+        if !hasMountedDestination {
+            hasMountedDestination = true
+        }
     }
 
     func noteDestinationUnmounted(entryID: String) {
         mountedDestinationIDs.remove(entryID)
-        watchdogTasks.removeValue(forKey: "pop:\(entryID)")?.cancel()
+        cancelWatchdog(forKey: "pop:\(entryID)")
+        let stillHasMounted = !mountedDestinationIDs.isEmpty
+        if hasMountedDestination != stillHasMounted {
+            hasMountedDestination = stillHasMounted
+        }
+    }
+
+    private func setWatchdog(_ task: Task<Void, Never>, forKey key: String) {
+        let previous = lifecycleLock.withLock { state -> Task<Void, Never>? in
+            let prev = state.watchdogTasks[key]
+            state.watchdogTasks[key] = task
+            return prev
+        }
+        previous?.cancel()
+    }
+
+    private func cancelWatchdog(forKey key: String) {
+        let task = lifecycleLock.withLock { state in
+            state.watchdogTasks.removeValue(forKey: key)
+        }
+        task?.cancel()
+    }
+
+    private func removeWatchdogEntry(forKey key: String) {
+        lifecycleLock.withLock { state in
+            _ = state.watchdogTasks.removeValue(forKey: key)
+        }
     }
 
     private func cancelAllWatchdogs() {
-        for task in watchdogTasks.values {
+        let tasks = lifecycleLock.withLock { state -> [Task<Void, Never>] in
+            let all = Array(state.watchdogTasks.values)
+            state.watchdogTasks.removeAll()
+            return all
+        }
+        for task in tasks {
             task.cancel()
         }
-        watchdogTasks.removeAll()
     }
 
     private func scheduleNavigationWatchdogs(previousPathEntries: [NavigationCoordinator.StackEntry]) {
-        guard isMountedInFyreView else { return }
+        guard isMountedInFyreView, !isInvalidated else { return }
 
         // 1. Verify requested modal sheet / full-screen cover actually mounts in SwiftUI.
         if let modalEntry = navigation.activeFullScreenCover ?? navigation.activeSheet {
             let modalKind = (navigation.activeFullScreenCover != nil) ? "fullScreenCover" : "sheet"
             let key = "modal:\(modalEntry.id)"
-            watchdogTasks[key]?.cancel()
             let delay = presentationWatchdogDelay
-            watchdogTasks[key] = Task { @MainActor [weak self] in
+            let task = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: delay)
-                guard !Task.isCancelled, let self, self.isMountedInFyreView else { return }
-                self.watchdogTasks.removeValue(forKey: key)
+                guard !Task.isCancelled, let self, self.isMountedInFyreView, !self.isInvalidated else { return }
+                self.removeWatchdogEntry(forKey: key)
                 let stillRequested =
                     self.navigation.activeSheet?.id == modalEntry.id
                     || self.navigation.activeFullScreenCover?.id == modalEntry.id
@@ -223,6 +430,7 @@ public final class FyreTabSession: Identifiable {
                     dedupeKey: "watchdog-modal:\(modalEntry.id)"
                 )
             }
+            setWatchdog(task, forKey: key)
         }
 
         // 2. Verify popped NavigationStack destinations actually unmount in SwiftUI.
@@ -230,12 +438,11 @@ public final class FyreTabSession: Identifiable {
         for entry in previousPathEntries where !currentPathIDs.contains(entry.id) {
             guard mountedDestinationIDs.contains(entry.id) else { continue }
             let key = "pop:\(entry.id)"
-            watchdogTasks[key]?.cancel()
             let delay = presentationWatchdogDelay
-            watchdogTasks[key] = Task { @MainActor [weak self] in
+            let task = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: delay)
-                guard !Task.isCancelled, let self, self.isMountedInFyreView else { return }
-                self.watchdogTasks.removeValue(forKey: key)
+                guard !Task.isCancelled, let self, self.isMountedInFyreView, !self.isInvalidated else { return }
+                self.removeWatchdogEntry(forKey: key)
                 let stillPopped = !self.navigation.path.contains { $0.id == entry.id }
                 guard stillPopped, self.mountedDestinationIDs.contains(entry.id) else { return }
                 FyreDiagnostics.emit(
@@ -248,6 +455,7 @@ public final class FyreTabSession: Identifiable {
                     dedupeKey: "watchdog-pop:\(entry.id)"
                 )
             }
+            setWatchdog(task, forKey: key)
         }
     }
 
@@ -260,7 +468,9 @@ public final class FyreTabSession: Identifiable {
 
     /// Dispatches a live form control edit and optimistically mirrors it on the node.
     public func editControl(_ nodeID: FyreNodeID, state: FyreControlState) {
-        store.node(for: nodeID)?.controlState = state
+        if let node = store.node(for: nodeID), node.controlState != state {
+            node.controlState = state
+        }
         dispatchInput(.editControl(nodeID: nodeID, state: state))
     }
 
@@ -351,9 +561,9 @@ public final class FyreTabSession: Identifiable {
     ) {
         if let node = store.node(for: nodeID) {
             if let value {
-                node.attributes[attributeName] = value
+                node.setAttribute(attributeName, value: value)
             } else {
-                node.attributes.removeValue(forKey: attributeName)
+                node.removeAttribute(attributeName)
             }
         }
 
@@ -374,7 +584,7 @@ public final class FyreTabSession: Identifiable {
     public func navigate(to url: URL) {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.navigate(tabID: tabID, url: url)
         }
     }
@@ -383,7 +593,7 @@ public final class FyreTabSession: Identifiable {
     public func goBack() {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.goBack(tabID: tabID)
         }
     }
@@ -392,8 +602,19 @@ public final class FyreTabSession: Identifiable {
     public func goForward() {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.goForward(tabID: tabID)
+        }
+    }
+
+    /// Traverses this tab's session history atomically by `delta` steps
+    /// (negative for back, positive for forward).
+    public func goHistory(delta: Int) {
+        guard delta != 0 else { return }
+        let host = engine.host
+        let tabID = id
+        enqueueOutbound {
+            await host.goHistory(tabID: tabID, delta: delta)
         }
     }
 
@@ -401,20 +622,38 @@ public final class FyreTabSession: Identifiable {
     public func reload() {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.reload(tabID: tabID)
         }
     }
 
-    /// Delivers the user's response to ``activeDialog`` and clears the active prompt.
+    /// Delivers the user's response to ``activeDialog``, clears the active prompt,
+    /// and promotes the next queued dialog (if any) on the next main-actor turn.
     public func respondToDialog(_ response: FyreDialogResponse) {
         guard let request = activeDialog else { return }
         activeDialog = nil
 
         let host = engine.host
         let requestID = request.id
-        Task {
+        enqueueOutbound {
             await host.respondToDialog(requestID: requestID, response: response)
+        }
+
+        promoteNextPendingDialogIfNeeded()
+    }
+
+    private func promoteNextPendingDialogIfNeeded() {
+        guard !isInvalidated, activeDialog == nil, !pendingDialogs.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self,
+                  !self.isInvalidated,
+                  self.activeDialog == nil,
+                  !self.pendingDialogs.isEmpty
+            else {
+                return
+            }
+            self.activeDialog = self.pendingDialogs.removeFirst()
         }
     }
 
@@ -424,7 +663,7 @@ public final class FyreTabSession: Identifiable {
     public func setVisibility(_ visible: Bool) {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.setVisibility(tabID: tabID, visible: visible)
         }
     }
@@ -434,7 +673,7 @@ public final class FyreTabSession: Identifiable {
         geometry.updateViewport(metrics)
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.setViewport(tabID: tabID, metrics: metrics)
         }
     }
@@ -443,7 +682,7 @@ public final class FyreTabSession: Identifiable {
     public func setCSSEnv(_ env: FyreCSSEnv) {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.setCSSEnv(tabID: tabID, env: env)
         }
     }
@@ -451,28 +690,42 @@ public final class FyreTabSession: Identifiable {
     /// Coalesces bursts of layout geometry updates into a single `notifyLayoutUpdated`
     /// notification per main-actor turn.
     public func notifyLayoutUpdated() {
-        guard !layoutUpdatePending else { return }
+        guard !isInvalidated, !layoutUpdatePending else { return }
         layoutUpdatePending = true
 
         Task { @MainActor [weak self] in
             await Task.yield()
-            guard let self else { return }
+            guard let self, !self.isInvalidated else { return }
             self.layoutUpdatePending = false
-            await self.engine.host.notifyLayoutUpdated(tabID: self.id)
+            let host = self.engine.host
+            let tabID = self.id
+            self.enqueueOutbound {
+                await host.notifyLayoutUpdated(tabID: tabID)
+            }
         }
     }
 
     // MARK: - Diagnostics
 
-    /// Records a diagnostic entry (capped at 20 entries) and logs it via `os.Logger`.
+    /// Records a diagnostic entry (capped at 20 entries) and optionally logs it via `os.Logger`.
     public func recordDiagnostic(
         _ message: String,
         category: String = "general",
         severity: FyreDiagnosticSeverity = .warning,
         code: String? = nil,
-        hint: String? = nil
+        hint: String? = nil,
+        logToOSLog: Bool = true
     ) {
-        Self.logger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
+        if logToOSLog {
+            switch severity {
+            case .info:
+                Self.logger.info("[\(category, privacy: .public)] \(message, privacy: .public)")
+            case .warning:
+                Self.logger.warning("[\(category, privacy: .public)] \(message, privacy: .public)")
+            case .error:
+                Self.logger.error("[\(category, privacy: .public)] \(message, privacy: .public)")
+            }
+        }
         debugDiagnostics.append(
             FyreDebugDiagnostic(
                 severity: severity,
@@ -492,37 +745,48 @@ public final class FyreTabSession: Identifiable {
         debugDiagnostics.removeAll()
     }
 
-    /// Clears ``lastNavigationError`` (for example, when the user dismisses an inline error banner).
+    /// Clears ``lastNavigationError`` and ``lastFailedNavigationURL`` (for example,
+    /// when the user dismisses an inline error banner).
     public func clearNavigationError() {
         lastNavigationError = nil
+        lastFailedNavigationURL = nil
     }
 
-    /// Schedules ``recordDiagnostic(_:category:severity:code:hint:)`` asynchronously on the main actor so
-    /// callers inside a SwiftUI `View.body` never mutate `@Observable` state during a view update.
+    /// Schedules ``recordDiagnostic(_:category:severity:code:hint:logToOSLog:)`` asynchronously
+    /// on the main actor so callers inside a SwiftUI `View.body` never mutate `@Observable` state
+    /// during a view update.
     public func scheduleDiagnostic(
         _ message: String,
         category: String = "resiliency",
         severity: FyreDiagnosticSeverity = .warning,
         code: String? = nil,
-        hint: String? = nil
+        hint: String? = nil,
+        logToOSLog: Bool = true
     ) {
         Task { @MainActor [weak self] in
-            self?.recordDiagnostic(
+            guard let self, !self.isInvalidated else { return }
+            self.recordDiagnostic(
                 message,
                 category: category,
                 severity: severity,
                 code: code,
-                hint: hint
+                hint: hint,
+                logToOSLog: logToOSLog
             )
         }
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Private Serialized Outbound FIFO Pump
+
+    private func enqueueOutbound(_ operation: @escaping @Sendable () async -> Void) {
+        guard !isInvalidated else { return }
+        outboundContinuation.yield(operation)
+    }
 
     private func dispatchInput(_ event: FyreInputEvent) {
         let host = engine.host
         let tabID = id
-        Task {
+        enqueueOutbound {
             await host.dispatchInput(tabID: tabID, event: event)
         }
     }

@@ -614,4 +614,236 @@ struct NavigationCoordinatorTests {
         #expect(coordinator.currentEntryIndex == 0)
         #expect(coordinator.snapshotCount == 0)
     }
+
+    // MARK: - Multi-Step User Pop, Swipe-Back Snapshots, Modals & LRU Regressions
+
+    @Test("Multi-step interactive user pop suppresses intermediate goBack bounce-backs without flickering path")
+    func multiStepUserPopSuppressesIntermediateBounceBacks() throws {
+        let coordinator = NavigationCoordinator()
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/1", entryIndex: 1, entryKey: "k1"),
+            currentRoot: makeRootNode(id: 1, label: "P0")
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/2", entryIndex: 2, entryKey: "k2"),
+            currentRoot: makeRootNode(id: 10, label: "P1")
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/3", entryIndex: 3, entryKey: "k3"),
+            currentRoot: makeRootNode(id: 20, label: "P2")
+        )
+        #expect(coordinator.path.map(\.id) == ["k1", "k2", "k3"])
+
+        // User pops 3 levels directly back to root via SwiftUI path binding.
+        var popCountReported = 0
+        coordinator.onUserPop = { popCountReported = $0 }
+        coordinator.path = []
+        #expect(popCountReported == 3)
+        #expect(coordinator.currentEntryIndex == 0)
+
+        // Engine responds to 3 sequential goBack() calls: index 2, index 1, index 0.
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/2", entryIndex: 2, entryKey: "k2"),
+            currentRoot: makeRootNode(id: 30, label: "P3")
+        )
+        #expect(coordinator.path.isEmpty)
+        #expect(coordinator.snapshot(for: "k3")?.toFyreNode().textContent == "P3")
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/1", entryIndex: 1, entryKey: "k1"),
+            currentRoot: makeRootNode(id: 40, label: "P2-back")
+        )
+        #expect(coordinator.path.isEmpty)
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: makeRootNode(id: 50, label: "P1-back")
+        )
+        #expect(coordinator.path.isEmpty)
+        #expect(coordinator.rootEntry?.id == "k0")
+        #expect(coordinator.activeCommittedEntryKey == "k0")
+        #expect(coordinator.currentEntryIndex == 0)
+    }
+
+    @Test("Interactive swipe-back captures outgoing snapshot under popped entry key rather than target root key")
+    func interactiveSwipeBackCapturesSnapshotUnderPoppedKey() throws {
+        let coordinator = NavigationCoordinator()
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/1", entryIndex: 1, entryKey: "k1"),
+            currentRoot: makeRootNode(id: 1, label: "Home")
+        )
+        #expect(coordinator.path.map(\.id) == ["k1"])
+
+        // Interactive swipe-back empties path before engine responds.
+        coordinator.path = []
+        #expect(coordinator.path.isEmpty)
+
+        // Engine responds with root k0 while outgoing DOM is still Detail (k1).
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: makeRootNode(id: 10, label: "Detail Outgoing")
+        )
+        #expect(coordinator.snapshot(for: "k1")?.toFyreNode().textContent == "Detail Outgoing")
+        #expect(coordinator.snapshot(for: "k0")?.toFyreNode().textContent == "Home")
+    }
+
+    @Test("Transitioning from fullScreenCover to sheet clears cover; forward traverse clears both modals")
+    func modalTransitionsAndForwardTraversalClearStaleModals() throws {
+        let coordinator = NavigationCoordinator()
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/cover", entryIndex: 1, entryKey: "k1", hint: .fullScreenCover),
+            currentRoot: nil
+        )
+        #expect(coordinator.activeFullScreenCover?.id == "k1")
+
+        // Transitioning to .sheet clears activeFullScreenCover.
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/sheet", entryIndex: 2, entryKey: "k2", hint: .sheet),
+            currentRoot: nil
+        )
+        #expect(coordinator.activeFullScreenCover == nil)
+        #expect(coordinator.activeSheet?.id == "k2")
+
+        // Stack a cover over sheet, then forward-traverse to regular .push -> clears both modals.
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/cover2", entryIndex: 3, entryKey: "k3", hint: .fullScreenCover),
+            currentRoot: nil
+        )
+        #expect(coordinator.activeSheet?.id == "k2")
+        #expect(coordinator.activeFullScreenCover?.id == "k3")
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .sameDocumentTraverse, path: "/next", entryIndex: 4, entryKey: "k4", hint: .push),
+            currentRoot: nil
+        )
+        #expect(coordinator.activeSheet == nil)
+        #expect(coordinator.activeFullScreenCover == nil)
+        #expect(coordinator.path.map(\.id) == ["k4"])
+    }
+
+    @Test("Sheet dismissal while fullScreenCover is active restores currentEntryIndex from cover first")
+    func sheetDismissalRestoresCoverIndexFirst() throws {
+        let coordinator = NavigationCoordinator()
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/sheet", entryIndex: 1, entryKey: "k1", hint: .sheet),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/cover", entryIndex: 2, entryKey: "k2", hint: .fullScreenCover),
+            currentRoot: nil
+        )
+
+        var dismissed = false
+        coordinator.handleSheetDismissed { dismissed = true }
+        #expect(dismissed == true)
+        #expect(coordinator.activeSheet == nil)
+        #expect(coordinator.activeFullScreenCover?.id == "k2")
+        #expect(coordinator.currentEntryIndex == 2)
+    }
+
+    @Test("Empty entryKey synthesizes unique fallback IDs and path deduplicates entries with monotonic entryIndex")
+    func emptyEntryKeySynthesisAndPathDeduplication() throws {
+        let coordinator = NavigationCoordinator()
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: ""),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/1", entryIndex: 1, entryKey: ""),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/2", entryIndex: 2, entryKey: ""),
+            currentRoot: nil
+        )
+
+        let rootID = try #require(coordinator.rootEntry?.id)
+        #expect(!rootID.isEmpty)
+        #expect(coordinator.path.count == 2)
+        #expect(Set([rootID] + coordinator.path.map(\.id)).count == 3)
+
+        // Pushing a duplicate ID already in path deduplicates instead of appending a second copy.
+        let firstPathID = coordinator.path[0].id
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .sameDocumentPush, path: "/1-updated", title: "Updated", entryIndex: 1, entryKey: firstPathID),
+            currentRoot: nil
+        )
+        #expect(coordinator.path.count == 1)
+        #expect(coordinator.path[0].id == firstPathID)
+        #expect(coordinator.path[0].title == "Updated")
+    }
+
+    @Test("LRU snapshot(for:) refreshes recency, observable snapshotCount updates, and replace/popToRoot skip/evict snapshots")
+    func lruRecencyRefreshObservableCountAndPopToRootEviction() throws {
+        let coordinator = NavigationCoordinator(maxSnapshots: 2)
+        let spy = NavigationObservationSpy()
+        withObservationTracking {
+            _ = coordinator.snapshotCount
+        } onChange: {
+            spy.markFired()
+        }
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/0", entryIndex: 0, entryKey: "k0"),
+            currentRoot: nil
+        )
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .sameDocumentPush, path: "/1", entryIndex: 1, entryKey: "k1"),
+            currentRoot: makeRootNode(id: 1, label: "P0")
+        )
+        #expect(spy.fired == true)
+        #expect(coordinator.snapshotCount == 1)
+
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .sameDocumentPush, path: "/2", entryIndex: 2, entryKey: "k2"),
+            currentRoot: makeRootNode(id: 10, label: "P1")
+        )
+        #expect(coordinator.snapshotCount == 2)
+
+        // Touch k0 via snapshot(for:) so k0 becomes MRU and k1 becomes LRU!
+        #expect(coordinator.snapshot(for: "k0") != nil)
+
+        // Push k3 -> evicts LRU (k1) while keeping MRU (k0) and new (k2)!
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .sameDocumentPush, path: "/3", entryIndex: 3, entryKey: "k3"),
+            currentRoot: makeRootNode(id: 20, label: "P2")
+        )
+        #expect(coordinator.snapshotCount == 2)
+        #expect(coordinator.snapshot(for: "k1") == nil)
+        #expect(coordinator.snapshot(for: "k0") != nil)
+        #expect(coordinator.snapshot(for: "k2") != nil)
+
+        // .sameDocumentReplace must NOT snapshot outgoing k3.
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .sameDocumentReplace, path: "/3b", entryIndex: 3, entryKey: "k3b"),
+            currentRoot: makeRootNode(id: 30, label: "P3")
+        )
+        #expect(coordinator.snapshot(for: "k3") == nil)
+
+        // .popToRoot skips snapshotting k3b and evicts unreachable snapshots.
+        coordinator.handleNavigationEvent(
+            try makeEvent(kind: .committed, path: "/root-new", entryIndex: 0, entryKey: "k-root", hint: .popToRoot),
+            currentRoot: makeRootNode(id: 40, label: "P3b")
+        )
+        #expect(coordinator.snapshotCount == 0)
+    }
 }

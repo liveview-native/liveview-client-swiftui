@@ -9,7 +9,7 @@ import SwiftUI
 struct ToolbarItemGroup: ToolbarContent {
     let node: FyreNode
 
-    private var placement: ToolbarItemPlacement {
+    var placement: ToolbarItemPlacement {
         node.attributeValue(for: "placement", strategy: ToolbarItemPlacementParseStrategy()) ?? .automatic
     }
 
@@ -17,12 +17,15 @@ struct ToolbarItemGroup: ToolbarContent {
         if node.hasTemplate("label") {
             SwiftUI.ToolbarItemGroup(placement: placement) {
                 node.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
             } label: {
                 node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
             }
         } else {
             SwiftUI.ToolbarItemGroup(placement: placement) {
                 node.childrenViews(in: "content", default: true)
+                    .environment(\.fyreStackAxis, nil)
             }
         }
     }
@@ -30,7 +33,7 @@ struct ToolbarItemGroup: ToolbarContent {
 
 struct ToolbarItemPlacementParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> ToolbarItemPlacement {
-        let name = value.hasPrefix(".") ? String(value.dropFirst()) : value
+        let name = FyreContainerParsing.normalizeToken(value)
         switch name {
         case "automatic":
             return .automatic
@@ -56,17 +59,21 @@ struct ToolbarItemPlacementParseStrategy: ParseStrategy, Sendable {
             return .cancellationAction
         case "destructiveAction":
             return .destructiveAction
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         case "keyboard":
             return .keyboard
         #endif
-        #if os(iOS) || os(visionOS)
+        #if !os(macOS)
         case "topBarLeading", "navigationBarLeading":
             return .topBarLeading
         case "topBarTrailing", "navigationBarTrailing":
             return .topBarTrailing
         case "bottomBar":
             return .bottomBar
+        #endif
+        #if os(visionOS)
+        case "bottomOrnament":
+            return .bottomOrnament
         #endif
         #if os(iOS)
         case "title":

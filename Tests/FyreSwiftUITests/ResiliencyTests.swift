@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import SwiftSyntax
 import SwiftUI
 import Synchronization
 #if os(macOS)
@@ -7,6 +9,174 @@ import AppKit
 import Testing
 @testable import FyreBridge
 @testable import FyreSwiftUI
+
+private final class EnvProbeRecorder: Sendable {
+    private struct State: Sendable {
+        var modifierNodeIDs: [FyreNodeID] = []
+        var contextNodeIDs: [FyreNodeID] = []
+        var enabledStates: [FyreNodeID: Bool] = [:]
+    }
+
+    private let state = Mutex(State())
+
+    func recordModifier(nodeID: FyreNodeID?, contextNodeID: FyreNodeID?) {
+        state.withLock { s in
+            if let nodeID { s.modifierNodeIDs.append(nodeID) }
+            if let contextNodeID { s.contextNodeIDs.append(contextNodeID) }
+        }
+    }
+
+    func recordEnabled(nodeID: FyreNodeID, isEnabled: Bool) {
+        state.withLock { $0.enabledStates[nodeID] = isEnabled }
+    }
+
+    var modifierNodeIDs: [FyreNodeID] { state.withLock { $0.modifierNodeIDs } }
+    var contextNodeIDs: [FyreNodeID] { state.withLock { $0.contextNodeIDs } }
+    var enabledStates: [FyreNodeID: Bool] { state.withLock { $0.enabledStates } }
+}
+
+@MainActor
+private struct NodeEnvProbeModifier: RuntimeViewModifier {
+    static var baseName: String { "nodeEnvProbe" }
+    static var activeRecorder: EnvProbeRecorder?
+
+    init(syntax: FunctionCallExprSyntax) throws {}
+
+    func body(content: Content) -> some View {
+        NodeEnvProbeBody(content: content)
+    }
+}
+
+private struct NodeEnvProbeBody<Content: View>: View {
+    let content: Content
+    @Environment(FyreNode.self) private var node: FyreNode?
+    @Environment(\.fyreContext) private var fyreContext
+
+    var body: some View {
+        let _ = NodeEnvProbeModifier.activeRecorder?.recordModifier(
+            nodeID: node?.id,
+            contextNodeID: fyreContext.node?.id
+        )
+        content.background(SwiftUI.Color.clear)
+    }
+}
+
+private struct DisabledEnvProbeView: View {
+    let node: FyreNode
+    let recorder: EnvProbeRecorder
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let _ = recorder.recordEnabled(nodeID: node.id, isEnabled: isEnabled)
+        SwiftUI.Text("Probe \(node.id)")
+    }
+}
+
+@Observable
+@MainActor
+private final class FyreViewMountState {
+    var isMounted: Bool = true
+}
+
+private struct FyreViewToggleHost: View {
+    let mountState: FyreViewMountState
+    let url: URL
+    let engine: FyreEngine
+
+    var body: some View {
+        if mountState.isMounted {
+            FyreView(url: url, engine: engine)
+        } else {
+            SwiftUI.EmptyView()
+        }
+    }
+}
+
+private final class SlowCreateTabHost: FyreEngineHost, Sendable {
+    private struct State: Sendable {
+        var holdGate: CheckedContinuation<Void, Never>?
+        var enteredGate: CheckedContinuation<Void, Never>?
+        var isHolding: Bool = true
+        var closedTabs: [FyreTabID] = []
+    }
+
+    private let inner = ProgrammaticMockHost()
+    private let state = Mutex(State())
+
+    var delegate: (any FyreHostDelegate)? {
+        get { inner.delegate }
+        set { inner.delegate = newValue }
+    }
+
+    var openTabs: [FyreTabID] { inner.openTabs }
+    var closedTabs: [FyreTabID] { state.withLock { $0.closedTabs } }
+
+    func waitUntilCreateTabEntered() async {
+        let already = state.withLock { $0.holdGate != nil }
+        if already { return }
+        await withCheckedContinuation { cont in
+            let resumeNow = state.withLock { s -> Bool in
+                if s.holdGate != nil { return true }
+                s.enteredGate = cont
+                return false
+            }
+            if resumeNow { cont.resume() }
+        }
+    }
+
+    func releaseCreateTab() {
+        let cont = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            s.isHolding = false
+            let c = s.holdGate
+            s.holdGate = nil
+            return c
+        }
+        cont?.resume()
+    }
+
+    func start() async throws { try await inner.start() }
+    func shutdown() async { await inner.shutdown() }
+
+    func createTab(initialURL: URL?, geometry: GeometrySnapshot) async throws -> FyreTabID {
+        let shouldHold = state.withLock { $0.isHolding }
+        if shouldHold {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let (entered, releaseNow) = state.withLock { s -> (CheckedContinuation<Void, Never>?, Bool) in
+                    if !s.isHolding { return (nil, true) }
+                    s.holdGate = cont
+                    let e = s.enteredGate
+                    s.enteredGate = nil
+                    return (e, false)
+                }
+                if releaseNow { cont.resume() } else { entered?.resume() }
+            }
+        }
+        return try await inner.createTab(initialURL: initialURL, geometry: geometry)
+    }
+
+    func closeTab(_ tabID: FyreTabID) async {
+        state.withLock { $0.closedTabs.append(tabID) }
+        await inner.closeTab(tabID)
+    }
+
+    func navigate(tabID: FyreTabID, url: URL) async { await inner.navigate(tabID: tabID, url: url) }
+    func reload(tabID: FyreTabID) async { await inner.reload(tabID: tabID) }
+    func goBack(tabID: FyreTabID) async { await inner.goBack(tabID: tabID) }
+    func goForward(tabID: FyreTabID) async { await inner.goForward(tabID: tabID) }
+    func goHistory(tabID: FyreTabID, delta: Int) async { await inner.goHistory(tabID: tabID, delta: delta) }
+    func requestResync(tabID: FyreTabID) async { await inner.requestResync(tabID: tabID) }
+    func dispatchInput(tabID: FyreTabID, event: FyreInputEvent) async { await inner.dispatchInput(tabID: tabID, event: event) }
+    func respondToDialog(requestID: UInt64, response: FyreDialogResponse) async { await inner.respondToDialog(requestID: requestID, response: response) }
+    func notifyLayoutUpdated(tabID: FyreTabID) async { await inner.notifyLayoutUpdated(tabID: tabID) }
+    func setVisibility(tabID: FyreTabID, visible: Bool) async { await inner.setVisibility(tabID: tabID, visible: visible) }
+    func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async { await inner.setViewport(tabID: tabID, metrics: metrics) }
+    func setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) async { await inner.setCSSEnv(tabID: tabID, env: env) }
+    func setPreferences(_ preferences: FyreUserPreferences) async { await inner.setPreferences(preferences) }
+    func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async { await inner.notifyMemoryPressure(level) }
+    func flushStorage() async { await inner.flushStorage() }
+    func registerCapability(_ provider: any FyreCapabilityProvider) async { await inner.registerCapability(provider) }
+    func unregisterCapability(id: String) async { await inner.unregisterCapability(id: id) }
+}
 
 private enum MockViewBuildError: Error, LocalizedError {
     case boom
@@ -865,14 +1035,10 @@ struct FyreDiagnosticsTests {
     @Test("Emits actionable FYRE-TAG-002 casing suggestion and FYRE-TAG-001 for unknown tags")
     func unknownAndMiscasedTagsEmitActionableDiagnostics() async throws {
         FyreDiagnostics.resetDeduplication()
-        let prevStderr = FyreDiagnostics.mirrorToStderr
-        FyreDiagnostics.mirrorToStderr = false
         var events: [FyreDiagnosticEvent] = []
-        FyreDiagnostics.onEvent = { events.append($0) }
+        let token = FyreDiagnostics.addObserver { events.append($0) }
         defer {
-            FyreDiagnostics.onEvent = nil
-            FyreDiagnostics.mirrorToStderr = prevStderr
-            FyreDiagnostics.resetDeduplication()
+            FyreDiagnostics.removeObserver(token)
         }
 
         let host = LocalVMLMockHost()
@@ -890,6 +1056,11 @@ struct FyreDiagnosticsTests {
         let renderer = ImageRenderer(content: FyreView(session: session).frame(width: 400, height: 300))
         #expect(renderer.cgImage != nil)
 
+        #expect(await waitUntil {
+            events.contains { $0.code == "FYRE-TAG-002" && $0.message.contains("vstack") }
+                && events.contains { $0.code == "FYRE-TAG-001" && $0.message.contains("NonExistentWidget") }
+        } == true)
+
         let caseEvent = try #require(events.first { $0.code == "FYRE-TAG-002" && $0.message.contains("vstack") })
         #expect(caseEvent.message.contains("Did you mean '<VStack>'?"))
         #expect(caseEvent.nodeSummary?.contains("bad-case") == true)
@@ -904,14 +1075,10 @@ struct FyreDiagnosticsTests {
     @Test("Distinguishes unknown modifiers (FYRE-MOD-001), bad arguments (FYRE-MOD-002), and ordering mismatches (FYRE-MOD-003)")
     func modifierResolutionDiagnosticsCoverUnknownBadArgsAndOrdering() async throws {
         FyreDiagnostics.resetDeduplication()
-        let prevStderr = FyreDiagnostics.mirrorToStderr
-        FyreDiagnostics.mirrorToStderr = false
         var events: [FyreDiagnosticEvent] = []
-        FyreDiagnostics.onEvent = { events.append($0) }
+        let token = FyreDiagnostics.addObserver { events.append($0) }
         defer {
-            FyreDiagnostics.onEvent = nil
-            FyreDiagnostics.mirrorToStderr = prevStderr
-            FyreDiagnostics.resetDeduplication()
+            FyreDiagnostics.removeObserver(token)
         }
 
         let host = LocalVMLMockHost()
@@ -929,41 +1096,54 @@ struct FyreDiagnosticsTests {
         let renderer = ImageRenderer(content: FyreView(session: session).frame(width: 400, height: 300))
         #expect(renderer.cgImage != nil)
 
-        #expect(events.contains { $0.code == "FYRE-MOD-001" && $0.message.contains("madeUpModifier") })
-        #expect(events.contains { $0.code == "FYRE-MOD-002" && $0.message.contains("opacity") })
-        #expect(events.contains { $0.code == "FYRE-MOD-003" && $0.message.contains("resizable") })
+        #expect(await waitUntil {
+            events.contains { $0.code == "FYRE-MOD-001" && $0.message.contains("madeUpModifier") }
+                && events.contains { $0.code == "FYRE-MOD-002" && $0.message.contains("opacity") }
+                && events.contains { $0.code == "FYRE-MOD-003" && $0.message.contains("resizable") }
+        } == true)
 
         await engine.shutdown()
     }
 
     @Test("Malformed attributes (FYRE-ATTR-001), missing slots (FYRE-TAG-003), and detached contexts (FYRE-ENV-001) emit diagnostics with deduplication")
-    func attributeSlotDetachedAndDeduplicationDiagnostics() {
+    func attributeSlotDetachedAndDeduplicationDiagnostics() async {
         FyreDiagnostics.resetDeduplication()
-        let prevStderr = FyreDiagnostics.mirrorToStderr
-        FyreDiagnostics.mirrorToStderr = false
         var events: [FyreDiagnosticEvent] = []
-        FyreDiagnostics.onEvent = { events.append($0) }
+        let token = FyreDiagnostics.addObserver { events.append($0) }
         defer {
-            FyreDiagnostics.onEvent = nil
-            FyreDiagnostics.mirrorToStderr = prevStderr
-            FyreDiagnostics.resetDeduplication()
+            FyreDiagnostics.removeObserver(token)
         }
 
         let node = FyreNode(
             id: 77,
             kind: .element,
             tagName: "Slider",
-            attributes: ["value": "NaN", "spacing": "-8", "min": "100", "max": "10"]
+            attributes: ["value": "NaN", "spacing": "-8", "min": "100", "max": "10", "hex": "0x1p10"]
         )
-        _ = node.finiteDouble(for: "value")
-        _ = node.finiteDouble(for: "value") // duplicate — must dedupe!
-        _ = node.nonNegativeCGFloat(for: "spacing")
+        #expect(node.finiteDouble(for: "value") == nil)
+        #expect(node.finiteDouble(for: "value") == nil) // duplicate — must dedupe!
+        #expect(node.finiteDouble(for: "hex") == nil) // C99 hex float rejected!
+        #expect(node.nonNegativeCGFloat(for: "spacing") == nil)
         _ = node.safeClosedRange(minAttribute: "min", maxAttribute: "max")
+        // Sanitized invalid defaultMin / defaultMax never traps.
+        #expect(
+            node.safeClosedRange(
+                minAttribute: "missingMin",
+                maxAttribute: "missingMax",
+                defaultMin: .nan,
+                defaultMax: .infinity
+            ) == 0.0...1.0
+        )
+
+        #expect(await waitUntil {
+            events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("value=\"NaN\"") }
+                && events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("hex=\"0x1p10\"") }
+                && events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("negative") }
+                && events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("inverted range") }
+        } == true)
 
         let nanEvents = events.filter { $0.code == "FYRE-ATTR-001" && $0.message.contains("value=\"NaN\"") }
         #expect(nanEvents.count == 1)
-        #expect(events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("negative") })
-        #expect(events.contains { $0.code == "FYRE-ATTR-001" && $0.message.contains("inverted range") })
 
         // Missing template slot via ViewReference
         let slotRenderer = ImageRenderer(
@@ -972,24 +1152,30 @@ struct FyreDiagnosticsTests {
                 .frame(width: 200, height: 100)
         )
         #expect(slotRenderer.cgImage != nil)
-        #expect(events.contains { $0.code == "FYRE-TAG-003" && $0.message.contains("missingHeader") })
+        #expect(await waitUntil {
+            events.contains { $0.code == "FYRE-TAG-003" && $0.message.contains("missingHeader") }
+        } == true)
 
-        // Detached activation
+        // Detached activation, updateBinding, dispatchCustomEvent, and navigate all emit FYRE-ENV-001.
         FyreRenderContext.detached.activate(77)
-        #expect(events.contains { $0.code == "FYRE-ENV-001" && $0.severity == .error })
+        FyreRenderContext.detached.updateBinding(77, attributeName: "value", value: "x", eventName: "change")
+        FyreRenderContext.detached.dispatchCustomEvent(77, name: "ping")
+        if let url = URL(string: "https://fyre.local/detached") {
+            FyreRenderContext.detached.navigate(to: url)
+        }
+        #expect(events.contains { $0.code == "FYRE-ENV-001" && $0.message.contains("activate(77)") })
+        #expect(events.contains { $0.code == "FYRE-ENV-001" && $0.message.contains("updateBinding(77") })
+        #expect(events.contains { $0.code == "FYRE-ENV-001" && $0.message.contains("dispatchCustomEvent(77") })
+        #expect(events.contains { $0.code == "FYRE-ENV-001" && $0.message.contains("navigate(to:") })
     }
 
     @Test("Presentation & pop watchdogs flag stalled SwiftUI sheets (FYRE-NAV-001) and stuck destinations (FYRE-NAV-002)")
     func navigationWatchdogsFlagStalledSheetAndPopTransitions() async throws {
         FyreDiagnostics.resetDeduplication()
-        let prevStderr = FyreDiagnostics.mirrorToStderr
-        FyreDiagnostics.mirrorToStderr = false
         var events: [FyreDiagnosticEvent] = []
-        FyreDiagnostics.onEvent = { events.append($0) }
+        let token = FyreDiagnostics.addObserver { events.append($0) }
         defer {
-            FyreDiagnostics.onEvent = nil
-            FyreDiagnostics.mirrorToStderr = prevStderr
-            FyreDiagnostics.resetDeduplication()
+            FyreDiagnostics.removeObserver(token)
         }
 
         let host = LocalVMLMockHost()
@@ -1040,4 +1226,286 @@ struct FyreDiagnosticsTests {
         session.noteFyreViewMounted(false)
         await engine.shutdown()
     }
+
+    // MARK: - P0/P1 Core & Rendering Audit Regressions
+
+    @Test("NodeView injects node and fyreContext BEFORE style modifiers so modifiers see the element's own node, not parent")
+    func nodeViewStyleModifiersReceiveOwnNodeEnvironment() async throws {
+        let recorder = EnvProbeRecorder()
+        NodeEnvProbeModifier.activeRecorder = recorder
+        defer { NodeEnvProbeModifier.activeRecorder = nil }
+
+        let registry = FyreElementRegistry.standard()
+        registry.registerViewModifier(NodeEnvProbeModifier.self)
+
+        let host = LocalVMLMockHost()
+        host.registerRoute("/env-order", vml: """
+        <VStack id="parent-stack">
+            <Button id="child-btn" style="nodeEnvProbe()">
+                <Text>Tap</Text>
+            </Button>
+        </VStack>
+        """)
+        let engine = FyreEngine(host: host, registry: registry)
+        let url = try #require(URL(string: "https://fyre.local/env-order"))
+        let session = try await engine.openTab(url: url)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        func findID(_ explicitID: String, in node: FyreNode) -> FyreNodeID? {
+            if node.explicitID == explicitID { return node.id }
+            for c in node.children { if let m = findID(explicitID, in: c) { return m } }
+            return nil
+        }
+        let root = try #require(session.store.root)
+        let parentID = try #require(findID("parent-stack", in: root))
+        let childID = try #require(findID("child-btn", in: root))
+        #expect(parentID != childID)
+
+        let renderer = ImageRenderer(content: FyreView(session: session).frame(width: 320, height: 200))
+        #expect(renderer.cgImage != nil)
+        #expect(recorder.modifierNodeIDs.contains(childID))
+        #expect(!recorder.modifierNodeIDs.contains(parentID))
+        #expect(recorder.contextNodeIDs.contains(childID))
+        #expect(!recorder.contextNodeIDs.contains(parentID))
+
+        await engine.shutdown()
+    }
+
+    @Test("NodeView applies .disabled(node.isDisabled) centrally from attribute and interactionStates")
+    func nodeViewAppliesDisabledCentrally() async throws {
+        let recorder = EnvProbeRecorder()
+        let registry = FyreElementRegistry.standard()
+        registry.registerView("DisabledProbe") { node in
+            DisabledEnvProbeView(node: node, recorder: recorder)
+        }
+
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host, registry: registry)
+        let session = try await engine.openTab()
+
+        let doc = FyreSubtreeNode(
+            id: 1,
+            kind: .document,
+            children: [
+                FyreSubtreeNode(
+                    id: 2,
+                    kind: .element,
+                    tagName: "VStack",
+                    children: [
+                        FyreSubtreeNode(id: 10, kind: .element, tagName: "DisabledProbe"),
+                        FyreSubtreeNode(id: 11, kind: .element, tagName: "DisabledProbe", attributes: ["disabled": "true"]),
+                        FyreSubtreeNode(id: 12, kind: .element, tagName: "DisabledProbe", interactionStates: [.disabled]),
+                    ]
+                ),
+            ]
+        )
+        host.emitOps(tabID: session.id, ops: [.resetDocument(root: doc)])
+        #expect(await waitUntil { session.store.node(for: 12) != nil } == true)
+
+        let renderer = ImageRenderer(content: FyreView(session: session).frame(width: 300, height: 200))
+        #expect(renderer.cgImage != nil)
+
+        #expect(recorder.enabledStates[10] == true)
+        #expect(recorder.enabledStates[11] == false)
+        #expect(recorder.enabledStates[12] == false)
+
+        await engine.shutdown()
+    }
+
+    #if os(macOS)
+    @Test("NodeView.onDisappear does NOT resurrect deleted or reset node geometry in GeometrySnapshot")
+    func nodeViewOnDisappearNeverResurrectsDeletedGeometry() async throws {
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+
+        let doc = FyreSubtreeNode(
+            id: 1,
+            kind: .document,
+            children: [
+                FyreSubtreeNode(
+                    id: 2,
+                    kind: .element,
+                    tagName: "VStack",
+                    children: [
+                        FyreSubtreeNode(
+                            id: 10,
+                            kind: .element,
+                            tagName: "Text",
+                            children: [FyreSubtreeNode(id: 11, kind: .text, textValue: "Ephemeral")]
+                        ),
+                        FyreSubtreeNode(
+                            id: 20,
+                            kind: .element,
+                            tagName: "Text",
+                            children: [FyreSubtreeNode(id: 21, kind: .text, textValue: "Survivor")]
+                        ),
+                    ]
+                ),
+            ]
+        )
+        host.emitOps(tabID: session.id, ops: [.resetDocument(root: doc)])
+        #expect(await waitUntil { session.store.node(for: 10) != nil } == true)
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+
+        func spinMainRunLoop(_ seconds: TimeInterval) {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(seconds))
+        }
+        func pumpUI(_ ticks: Int = 15) async {
+            for _ in 0..<ticks {
+                spinMainRunLoop(0.015)
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }
+
+        let hosting = NSHostingView(
+            rootView: FyreView(session: session)
+                .frame(width: 400, height: 300)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 300),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+        await pumpUI(20)
+
+        #expect(session.geometry.layoutBox(for: 10) != nil)
+        #expect(session.geometry.isRendered(10) == true)
+
+        // Remove node 10 from the store; SwiftUI unmounts its NodeView and fires .onDisappear.
+        host.emitOps(tabID: session.id, ops: [.removeNode(nodeID: 10)])
+        await pumpUI(20)
+
+        #expect(session.store.node(for: 10) == nil)
+        #expect(session.geometry.layoutBox(for: 10) == nil)
+        #expect(session.geometry.isRendered(10) == false)
+        #expect(session.geometry.layoutBox(for: 20) != nil)
+
+        window.orderOut(nil)
+        await engine.shutdown()
+    }
+
+    @Test("FyreSessionModalHost presents sheets without NavigationStack even when navigation.path is non-empty")
+    func modalHostPresentsSheetWithoutNavigationStackAndNonEmptyPath() async throws {
+        let host = LocalVMLMockHost()
+        let page1VML = "<VStack><Text>Page 1</Text></VStack>"
+        let page2VML = "<VStack><Text>Page 2</Text></VStack>"
+        let sheetVML = "<VStack style=\"padding(24)\"><Text>NO_NAVSTACK_SHEET</Text></VStack>"
+
+        let url1 = try #require(URL(string: "https://fyre.local/plain1"))
+        let url2 = try #require(URL(string: "https://fyre.local/plain2"))
+        let sheetURL = try #require(URL(string: "https://fyre.local/plain-sheet"))
+
+        host.registerRoute("/plain1", vml: page1VML)
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab(url: url1)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+
+        func spinMainRunLoop(_ seconds: TimeInterval) {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(seconds))
+        }
+        func pumpUI(_ ticks: Int = 20) async {
+            for _ in 0..<ticks {
+                spinMainRunLoop(0.015)
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+        }
+
+        let hosting = NSHostingView(
+            rootView: FyreView(session: session).frame(width: 500, height: 400)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 500, height: 400),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        await pumpUI(15)
+
+        // Push Page 2 (no NavigationStack anywhere -> path.count == 1, hasMountedDestination == false).
+        _ = host.loadVML(page2VML, into: session.id, url: url2, presentationHint: .push)
+        await pumpUI(15)
+        #expect(session.navigation.path.count == 1)
+        #expect(session.hasMountedDestination == false)
+
+        // Present sheet: FyreSessionModalHost must present it because no NavigationDestinationContentView is mounted!
+        _ = host.loadVML(sheetVML, into: session.id, url: sheetURL, presentationHint: .sheet)
+        await pumpUI(25)
+
+        #expect(session.navigation.activeSheet != nil)
+        #expect(window.sheets.count == 1)
+
+        window.orderOut(nil)
+        await engine.shutdown()
+    }
+
+    @Test("FyreView(url:engine:) unmounting mid-open cancels openTab cleanly without leaking a host tab")
+    func fyreViewUnmountCancelsInFlightOpenTab() async throws {
+        let host = SlowCreateTabHost()
+        defer { host.releaseCreateTab() }
+        let engine = FyreEngine(host: host, registry: .standard())
+        try await engine.start()
+
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+
+        let mountState = FyreViewMountState()
+        let url = try #require(URL(string: "https://fyre.local/slow"))
+        let hosting = NSHostingView(
+            rootView: FyreViewToggleHost(mountState: mountState, url: url, engine: engine)
+                .frame(width: 400, height: 300)
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 300),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.makeKeyAndOrderFront(nil)
+        hosting.layoutSubtreeIfNeeded()
+
+        func spinMainRunLoop(_ seconds: TimeInterval) {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(seconds))
+        }
+
+        // Pump run loop until SwiftUI starts `.task(id: initialURL)` and enters host.createTab.
+        let enteredTask = Task { await host.waitUntilCreateTabEntered() }
+        for _ in 0..<25 {
+            spinMainRunLoop(0.01)
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        await enteredTask.value
+
+        // Unmount FyreView inside the live SwiftUI hierarchy before createTab finishes.
+        mountState.isMounted = false
+        for _ in 0..<15 {
+            spinMainRunLoop(0.01)
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Release createTab -> FyreEngine must immediately close the zombie tab.
+        host.releaseCreateTab()
+        let cleaned = await waitUntil { host.openTabs.isEmpty && !host.closedTabs.isEmpty }
+        #expect(cleaned == true)
+        #expect(host.openTabs.isEmpty)
+
+        window.orderOut(nil)
+        await engine.shutdown()
+    }
+    #endif
 }

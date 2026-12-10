@@ -6,38 +6,116 @@ import Symbols
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 extension SymbolEffectOptions: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        // Handle member access like .default, .nonRepeating, .repeating
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
+    private enum OptionTransform {
+        case nonRepeating
+        case repeating
+        case speed(Double)
+        case repeatCount(Int)
+    }
 
-            switch name {
-            case "default": self = .default
-            case "nonRepeating": self = .nonRepeating
-            case "repeating": self = .repeating
-            default: return nil
+    public init?(syntax: some SyntaxProtocol) {
+        var transforms: [OptionTransform] = []
+        var current: Syntax = Syntax(syntax)
+
+        while true {
+            if let memberAccess = current.as(MemberAccessExprSyntax.self),
+               let base = memberAccess.base {
+                let name = memberAccess.declName.baseName.text
+                switch name {
+                case "nonRepeating":
+                    transforms.append(.nonRepeating)
+                    current = Syntax(base)
+                    continue
+                case "repeating":
+                    transforms.append(.repeating)
+                    current = Syntax(base)
+                    continue
+                default:
+                    return nil
+                }
+            } else if let functionCall = current.as(FunctionCallExprSyntax.self),
+                      let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
+                      let base = memberAccess.base {
+                let name = memberAccess.declName.baseName.text
+                switch name {
+                case "speed":
+                    guard functionCall.arguments.count == 1,
+                          let speedArg = functionCall.unlabeledArgument(at: 0),
+                          let speed = Double(syntax: speedArg.expression),
+                          speed.isFinite, speed > 0 else {
+                        return nil
+                    }
+                    transforms.append(.speed(speed))
+                    current = Syntax(base)
+                    continue
+                case "repeat":
+                    guard functionCall.arguments.count == 1,
+                          let countArg = functionCall.unlabeledArgument(at: 0),
+                          let count = Int(syntax: countArg.expression),
+                          count > 0 else {
+                        return nil
+                    }
+                    transforms.append(.repeatCount(count))
+                    current = Syntax(base)
+                    continue
+                default:
+                    return nil
+                }
             }
-            return
+            break
         }
 
-        // Handle function calls like .speed(2.0), .repeat(3)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
+        guard var options = Self.parseBaseOption(current) else {
+            return nil
+        }
 
-            switch name {
+        for transform in transforms.reversed() {
+            switch transform {
+            case .nonRepeating:
+                options = options.nonRepeating
+            case .repeating:
+                options = options.repeating
+            case .speed(let speed):
+                options = options.speed(speed)
+            case .repeatCount(let count):
+                options = options.repeat(count)
+            }
+        }
+
+        self = options
+    }
+
+    private static func parseBaseOption(_ syntax: Syntax) -> SymbolEffectOptions? {
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil {
+            switch memberAccess.declName.baseName.text {
+            case "default": return .default
+            case "nonRepeating": return .nonRepeating
+            case "repeating": return .repeating
+            default: return nil
+            }
+        }
+
+        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
+           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil {
+            switch memberAccess.declName.baseName.text {
             case "speed":
-                if let speedArg = functionCall.arguments.first,
-                   let speed = Double(syntax: speedArg.expression) {
-                    self = .speed(speed)
-                    return
+                guard functionCall.arguments.count == 1,
+                      let speedArg = functionCall.unlabeledArgument(at: 0),
+                      let speed = Double(syntax: speedArg.expression),
+                      speed.isFinite, speed > 0 else {
+                    return nil
                 }
+                return .speed(speed)
             case "repeat":
-                if let countArg = functionCall.arguments.first,
-                   let count = Int(syntax: countArg.expression) {
-                    self = .repeat(count)
-                    return
+                guard functionCall.arguments.count == 1,
+                      let countArg = functionCall.unlabeledArgument(at: 0),
+                      let count = Int(syntax: countArg.expression),
+                      count > 0 else {
+                    return nil
                 }
+                return .repeat(count)
             default:
                 return nil
             }
@@ -52,7 +130,7 @@ extension SymbolEffectOptions: SyntaxConvertible {
 /// A type-erased symbol effect that can store any discrete or indefinite symbol effect.
 /// This allows parsing symbol effects from syntax and applying them to views at runtime.
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
-public enum AnySymbolEffect: Sendable {
+public enum AnySymbolEffect: Sendable, Equatable {
     // Discrete effects (triggered by value change)
     case bounce
     case bounceUp
@@ -279,8 +357,9 @@ public enum AnySymbolEffect: Sendable {
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 extension AnySymbolEffect: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
-        // Handle simple member access like .bounce, .pulse, .variableColor
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
+        // Handle simple member access like .bounce, .pulse, .variableColor (base MUST be nil)
+        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
+           memberAccess.base == nil {
             let name = memberAccess.declName.baseName.text
 
             switch name {
@@ -297,9 +376,9 @@ extension AnySymbolEffect: SyntaxConvertible {
         }
 
         // Handle chained member access like .bounce.up, .variableColor.iterative
-        // These appear as nested MemberAccessExprSyntax structures
         if let outerAccess = syntax.as(MemberAccessExprSyntax.self),
-           let innerAccess = outerAccess.base?.as(MemberAccessExprSyntax.self) {
+           let innerAccess = outerAccess.base?.as(MemberAccessExprSyntax.self),
+           innerAccess.base == nil {
             let baseName = innerAccess.declName.baseName.text
             let modifierName = outerAccess.declName.baseName.text
 
@@ -345,45 +424,22 @@ extension AnySymbolEffect: SyntaxConvertible {
 
         // Handle function calls like .wiggle.custom(angle: .degrees(45))
         if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
+           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
+           let baseAccess = memberAccess.base?.as(MemberAccessExprSyntax.self),
+           baseAccess.base == nil {
+            let baseName = baseAccess.declName.baseName.text
             let functionName = memberAccess.declName.baseName.text
 
-            // Check if base is another member access (e.g., .wiggle.custom)
-            if let baseAccess = memberAccess.base?.as(MemberAccessExprSyntax.self) {
-                let baseName = baseAccess.declName.baseName.text
-
-                if baseName == "wiggle" && functionName == "custom" {
-                    // Parse .wiggle.custom(angle: .degrees(45))
-                    if let angleArg = functionCall.argument(named: "angle"),
-                       let angle = Self.parseAngleDegrees(angleArg.expression) {
-                        self = .wiggleCustom(angle)
-                        return
-                    }
-                }
+            if baseName == "wiggle" && functionName == "custom",
+               functionCall.arguments.count == 1,
+               let angleArg = functionCall.argument(named: "angle"),
+               let angle = Angle(syntax: angleArg.expression),
+               angle.degrees.isFinite {
+                self = .wiggleCustom(angle.degrees)
+                return
             }
         }
 
-        return nil
-    }
-
-    /// Parse an angle expression like .degrees(45) or .radians(0.5)
-    private static func parseAngleDegrees(_ syntax: ExprSyntax) -> Double? {
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
-
-            if let valueArg = functionCall.arguments.first,
-               let value = Double(syntax: valueArg.expression) {
-                switch name {
-                case "degrees":
-                    return value
-                case "radians":
-                    return value * 180.0 / .pi
-                default:
-                    return nil
-                }
-            }
-        }
         return nil
     }
 }

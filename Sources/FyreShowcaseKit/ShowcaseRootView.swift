@@ -20,22 +20,29 @@ import FyreSwiftUI
 /// - **tvOS (Apple TV):** Focus-friendly `NavigationSplitView` + VML source sheet.
 /// - **watchOS (Apple Watch):** Wrist-first full-bleed `FyreView` with compact demo picker sheet
 ///   and Digital Crown scrolling (zero nested `NavigationStack`).
+#if os(iOS)
+private enum CompactSheet: String, Identifiable {
+    case catalog
+    case inspector
+
+    var id: String { rawValue }
+}
+#endif
+
 @MainActor
 public struct ShowcaseRootView: View {
     @State private var controller: ShowcaseController
     @State private var showVMLInspector: Bool = false
-    @State private var showCatalogSheet: Bool = false
     @State private var searchText: String = ""
+    #if os(iOS)
+    @State private var activeCompactSheet: CompactSheet?
+    #endif
+    #if os(tvOS)
+    @FocusState private var focusedTVRoute: ShowcaseRoute?
+    #endif
     #if os(watchOS)
-    @State private var watchPath: [ShowcaseRoute] = {
-        if let route = ShowcaseController.routeFromLaunchArguments(), route != .navigation {
-            return [route]
-        }
-        return []
-    }()
-    @State private var showWatchNavigationDemo: Bool = {
-        ShowcaseController.routeFromLaunchArguments() == .navigation
-    }()
+    @State private var watchPath: [ShowcaseRoute]
+    @State private var showWatchNavigationDemo: Bool
     #endif
 
     #if os(iOS)
@@ -43,15 +50,44 @@ public struct ShowcaseRootView: View {
     #endif
 
     public init() {
-        _controller = State(initialValue: ShowcaseController())
+        self.init(controller: ShowcaseController())
     }
 
     public init(controller: ShowcaseController) {
         _controller = State(initialValue: controller)
+        #if os(watchOS)
+        let presentation = Self.initialWatchPresentation(for: controller)
+        _watchPath = State(initialValue: presentation.path)
+        _showWatchNavigationDemo = State(initialValue: presentation.showNavigationModal)
+        #endif
     }
 
+    #if os(watchOS)
+    private static func initialWatchPresentation(
+        for controller: ShowcaseController
+    ) -> (path: [ShowcaseRoute], showNavigationModal: Bool) {
+        let initialRoute: ShowcaseRoute?
+        if controller.selectedRoute != .counter {
+            initialRoute = controller.selectedRoute
+        } else if let launchRoute = ShowcaseController.routeFromLaunchArguments() {
+            initialRoute = launchRoute
+        } else {
+            initialRoute = nil
+        }
+
+        switch initialRoute {
+        case .navigation:
+            return ([], true)
+        case let route?:
+            return ([route], false)
+        case nil:
+            return ([], false)
+        }
+    }
+    #endif
+
     public var body: some View {
-        Group {
+        ZStack {
             #if os(watchOS)
             watchShell
             #elseif os(tvOS)
@@ -79,6 +115,13 @@ public struct ShowcaseRootView: View {
                 }
             }
         }
+        #if os(macOS) || os(iOS) || os(visionOS)
+        .onDisappear {
+            Task { @MainActor in
+                await controller.shutdown()
+            }
+        }
+        #endif
     }
 
     // MARK: - Regular Width Shell (macOS, iPadOS, visionOS)
@@ -198,6 +241,16 @@ public struct ShowcaseRootView: View {
     private var compactPhoneShell: some View {
         let route = controller.selectedRoute
         let session = controller.sessionsByRoute[route]
+        let compactInspectorBinding = Binding<Bool>(
+            get: { activeCompactSheet == .inspector },
+            set: { isPresented in
+                if isPresented {
+                    activeCompactSheet = .inspector
+                } else if activeCompactSheet == .inspector {
+                    activeCompactSheet = nil
+                }
+            }
+        )
 
         return VStack(spacing: 0) {
             compactHeaderBar(route: route, session: session)
@@ -206,25 +259,27 @@ public struct ShowcaseRootView: View {
             ShowcaseRouteDetailView(
                 route: route,
                 controller: controller,
-                showVMLInspector: $showVMLInspector,
+                showVMLInspector: compactInspectorBinding,
                 includeNavigationToolbar: false
             )
         }
-        .sheet(isPresented: $showCatalogSheet) {
-            ShowcaseCatalogSheet(
-                selectedRoute: $controller.selectedRoute,
-                engine: controller.engine,
-                onDismiss: { showCatalogSheet = false }
-            )
-        }
-        .sheet(isPresented: $showVMLInspector) {
-            VMLSourceInspectorView(
-                route: route,
-                controller: controller,
-                onDismiss: { showVMLInspector = false }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+        .sheet(item: $activeCompactSheet) { sheet in
+            switch sheet {
+            case .catalog:
+                ShowcaseCatalogSheet(
+                    selectedRoute: $controller.selectedRoute,
+                    engine: controller.engine,
+                    onDismiss: { activeCompactSheet = nil }
+                )
+            case .inspector:
+                VMLSourceInspectorView(
+                    route: controller.selectedRoute,
+                    controller: controller,
+                    onDismiss: { activeCompactSheet = nil }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
         }
     }
 
@@ -245,7 +300,7 @@ public struct ShowcaseRootView: View {
             }
 
             Button {
-                showCatalogSheet = true
+                activeCompactSheet = .catalog
             } label: {
                 HStack(spacing: 7) {
                     Image(systemName: route.systemImage)
@@ -301,7 +356,7 @@ public struct ShowcaseRootView: View {
             .accessibilityLabel("Reload Demo")
 
             Button {
-                showVMLInspector = true
+                activeCompactSheet = .inspector
             } label: {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.caption.weight(.semibold))
@@ -347,72 +402,88 @@ public struct ShowcaseRootView: View {
                 .padding(.top, 42)
                 .padding(.bottom, 20)
 
-                List {
-                    ForEach(ShowcaseSection.allCases) { section in
-                        Section(section.rawValue) {
-                            ForEach(section.routes) { item in
-                                Button {
-                                    controller.selectedRoute = item
-                                } label: {
-                                    HStack(spacing: 16) {
-                                        Image(systemName: item.systemImage)
-                                            .font(.callout.weight(.semibold))
-                                            .foregroundStyle(item.tintColor)
-                                            .frame(width: 38, height: 38)
-                                            .background(
-                                                item.tintColor.opacity(0.18),
-                                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            )
+                ScrollViewReader { proxy in
+                    List {
+                        ForEach(ShowcaseSection.allCases) { section in
+                            Section(section.rawValue) {
+                                ForEach(section.routes) { item in
+                                    Button {
+                                        controller.selectedRoute = item
+                                    } label: {
+                                        HStack(spacing: 16) {
+                                            Image(systemName: item.systemImage)
+                                                .font(.callout.weight(.semibold))
+                                                .foregroundStyle(item.tintColor)
+                                                .frame(width: 38, height: 38)
+                                                .background(
+                                                    item.tintColor.opacity(0.18),
+                                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                )
 
-                                        Text(item.title)
-                                            .font(.callout.weight(item == controller.selectedRoute ? .semibold : .regular))
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.88)
+                                            Text(item.title)
+                                                .font(.callout.weight(item == controller.selectedRoute ? .semibold : .regular))
+                                                .lineLimit(1)
+                                                .minimumScaleFactor(0.88)
 
-                                        Spacer(minLength: 10)
+                                            Spacer(minLength: 10)
 
-                                        if item == controller.selectedRoute {
-                                            Circle()
-                                                .fill(item.tintColor)
-                                                .frame(width: 10, height: 10)
+                                            if item == controller.selectedRoute {
+                                                Circle()
+                                                    .fill(item.tintColor)
+                                                    .frame(width: 10, height: 10)
+                                            }
                                         }
+                                        .padding(.vertical, 6)
                                     }
-                                    .padding(.vertical, 6)
+                                    .id(item)
+                                    .focused($focusedTVRoute, equals: item)
                                 }
+                            }
+                        }
+
+                        Section("Tools") {
+                            Button {
+                                controller.reloadActiveRoute()
+                            } label: {
+                                Label("Reload Demo", systemImage: "arrow.clockwise")
+                                    .padding(.vertical, 4)
+                            }
+                            .disabled(session == nil)
+
+                            Button {
+                                showVMLInspector = true
+                            } label: {
+                                Label("Inspect VML Source", systemImage: "chevron.left.forwardslash.chevron.right")
+                                    .padding(.vertical, 4)
+                            }
+
+                            if route == .benchmark, let session {
+                                Button {
+                                    Task {
+                                        await controller.runBenchmarkBursts(
+                                            count: 1,
+                                            tabID: session.id,
+                                            session: session
+                                        )
+                                    }
+                                } label: {
+                                    Label("Run 200-Op Burst", systemImage: "bolt.fill")
+                                        .padding(.vertical, 4)
+                                }
+                                .disabled(controller.isRunningBenchmark)
                             }
                         }
                     }
-
-                    Section("Tools") {
-                        Button {
-                            controller.reloadActiveRoute()
-                        } label: {
-                            Label("Reload Demo", systemImage: "arrow.clockwise")
-                                .padding(.vertical, 4)
-                        }
-                        .disabled(session == nil)
-
-                        Button {
-                            showVMLInspector = true
-                        } label: {
-                            Label("Inspect VML Source", systemImage: "chevron.left.forwardslash.chevron.right")
-                                .padding(.vertical, 4)
-                        }
-
-                        if route == .benchmark, let session {
-                            Button {
-                                Task {
-                                    await controller.runBenchmarkBursts(
-                                        count: 1,
-                                        tabID: session.id,
-                                        session: session
-                                    )
-                                }
-                            } label: {
-                                Label("Run 200-Op Burst", systemImage: "bolt.fill")
-                                    .padding(.vertical, 4)
-                            }
-                            .disabled(controller.isRunningBenchmark)
+                    .task {
+                        let target = controller.selectedRoute
+                        proxy.scrollTo(target, anchor: .center)
+                        await Task.yield()
+                        proxy.scrollTo(target, anchor: .center)
+                        focusedTVRoute = target
+                    }
+                    .onChange(of: controller.selectedRoute) { _, newRoute in
+                        withAnimation {
+                            proxy.scrollTo(newRoute, anchor: .center)
                         }
                     }
                 }
@@ -445,7 +516,7 @@ public struct ShowcaseRootView: View {
                 }
 
                 if let session {
-                    tvTelemetryPill(route: route, session: session)
+                    TVTelemetryPill(route: route, session: session, controller: controller)
                         .padding(.top, 34)
                         .padding(.trailing, 56)
                         .allowsHitTesting(false)
@@ -462,35 +533,6 @@ public struct ShowcaseRootView: View {
                 onDismiss: { showVMLInspector = false }
             )
         }
-    }
-
-    @ViewBuilder
-    private func tvTelemetryPill(route: ShowcaseRoute, session: FyreTabSession) -> some View {
-        let path = session.navigation.path.last?.url.path ?? route.rawValue
-        let nodes = session.store.nodeCount
-        let latency = controller.latestCommitLatencyMs.map { String(format: "%.1f ms", $0) } ?? "--"
-
-        HStack(spacing: 14) {
-            Circle()
-                .fill(Color.green)
-                .frame(width: 9, height: 9)
-            Text(path)
-                .font(.caption2.monospaced())
-                .foregroundStyle(.secondary)
-            Text("·")
-                .foregroundStyle(.tertiary)
-            Text("\(nodes) nodes")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-            Text("·")
-                .foregroundStyle(.tertiary)
-            Text(latency)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
     }
     #endif
 
@@ -549,6 +591,45 @@ public struct ShowcaseRootView: View {
     }
     #endif
 }
+
+#if os(tvOS)
+@MainActor
+private struct TVTelemetryPill: View {
+    let route: ShowcaseRoute
+    let session: FyreTabSession
+    let controller: ShowcaseController
+
+    var body: some View {
+        // Read lastSequence so @Observable invalidates whenever the node store mutates.
+        let _ = session.store.lastSequence
+        let path = session.navigation.path.last?.url.path ?? route.rawValue
+        let nodes = session.store.nodeCount
+        let latency = controller.latestCommitLatencyMs.map { String(format: "%.1f ms", $0) } ?? "--"
+
+        HStack(spacing: 14) {
+            Circle()
+                .fill(Color.green)
+                .frame(width: 9, height: 9)
+            Text(path)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text("\(nodes) nodes")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text(latency)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+    }
+}
+#endif
 
 // MARK: - Compact iPhone Demo Catalog Sheet
 
@@ -745,12 +826,57 @@ private struct ShowcaseRouteDetailView: View {
     }
 }
 
+#if os(macOS) || os(iOS) || os(visionOS)
+@MainActor
+private struct CopySourceButton: View {
+    let sourceProvider: @MainActor () -> String
+
+    @State private var copied: Bool = false
+    @State private var copiedResetTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            copySource(sourceProvider())
+            copied = true
+            copiedResetTask?.cancel()
+            copiedResetTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled else { return }
+                copied = false
+            }
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .onDisappear {
+            copiedResetTask?.cancel()
+            copiedResetTask = nil
+        }
+    }
+
+    private func copySource(_ text: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #elseif os(iOS) || os(visionOS)
+        UIPasteboard.general.string = text
+        #endif
+    }
+}
+#endif
+
 private struct VMLSourceInspectorView: View {
+    private static let linesPerChunk = 20
+
+    private struct SourceChunk: Identifiable {
+        let id: Int
+        let text: String
+    }
+
     let route: ShowcaseRoute
     let controller: ShowcaseController
     let onDismiss: (() -> Void)?
-
-    @State private var copied: Bool = false
 
     private var activePath: String {
         let session = controller.sessionsByRoute[route]
@@ -764,7 +890,24 @@ private struct VMLSourceInspectorView: View {
         controller.vmlSource(for: route)
     }
 
+    private static func chunkSource(_ text: String) -> [SourceChunk] {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        guard !lines.isEmpty else { return [] }
+        var chunks: [SourceChunk] = []
+        chunks.reserveCapacity((lines.count + linesPerChunk - 1) / linesPerChunk)
+        var index = 0
+        while index < lines.count {
+            let end = min(index + linesPerChunk, lines.count)
+            chunks.append(SourceChunk(id: index, text: lines[index..<end].joined(separator: "\n")))
+            index = end
+        }
+        return chunks
+    }
+
     var body: some View {
+        let currentSource = sourceText
+        let chunks = Self.chunkSource(currentSource)
+
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -779,18 +922,7 @@ private struct VMLSourceInspectorView: View {
                 Spacer()
 
                 #if os(macOS) || os(iOS) || os(visionOS)
-                Button {
-                    copySource(sourceText)
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
-                    }
-                } label: {
-                    Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                CopySourceButton(sourceProvider: { controller.vmlSource(for: route) })
                 #endif
 
                 if let onDismiss {
@@ -808,15 +940,32 @@ private struct VMLSourceInspectorView: View {
 
             Divider()
 
-            ScrollView([.vertical, .horizontal]) {
-                Text(sourceText)
-                    .font(.system(size: sourceFontSize, design: .monospaced))
-                    #if os(macOS) || os(iOS) || os(visionOS)
-                    .textSelection(.enabled)
-                    #endif
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(tvHorizontalPadding)
+            #if os(tvOS)
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(chunks) { chunk in
+                        Text(chunk.text)
+                            .font(.system(size: sourceFontSize, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
+                            .focusable(true)
+                    }
+                }
+                .padding(tvHorizontalPadding)
             }
+            #else
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(chunks) { chunk in
+                        Text(chunk.text)
+                            .font(.system(size: sourceFontSize, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(tvHorizontalPadding)
+            }
+            #endif
         }
     }
 
@@ -843,17 +992,6 @@ private struct VMLSourceInspectorView: View {
         return 11.5
         #endif
     }
-
-    #if os(macOS) || os(iOS) || os(visionOS)
-    private func copySource(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #elseif os(iOS) || os(visionOS)
-        UIPasteboard.general.string = text
-        #endif
-    }
-    #endif
 }
 
 private struct LiveStatusBar: View {
@@ -931,15 +1069,10 @@ private struct LiveStatusBar: View {
         #else
         .background(.bar)
         #endif
-        .onChange(of: lastSequence) { _, _ in
+        .task(id: "\(session?.id ?? 0)-\(lastSequence)-\(navPathCount)") {
             refreshGeometryCount()
-        }
-        .onChange(of: navPathCount) { _, _ in
-            refreshGeometryCount()
-        }
-        .task(id: session?.id) {
-            refreshGeometryCount()
-            try? await Task.sleep(for: .milliseconds(80))
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
             refreshGeometryCount()
         }
     }
@@ -1034,6 +1167,12 @@ private struct WatchNavigationModalDemoView: View {
             if let session {
                 FyreView(session: session)
                     .id(session.id)
+            } else if let error = controller.startupError {
+                ContentUnavailableView(
+                    "Error",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(error)
+                )
             } else {
                 ProgressView()
             }

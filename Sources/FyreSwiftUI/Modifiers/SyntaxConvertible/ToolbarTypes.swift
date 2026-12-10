@@ -124,18 +124,18 @@ extension Visibility: SyntaxConvertible {
 @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, visionOS 26.0, *)
 extension ContentToolbarPlacement: SyntaxConvertible {
     public init?(syntax: some SyntaxProtocol) {
+        #if os(iOS) || os(visionOS)
         if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
             let name = memberAccess.declName.baseName.text
             switch name {
-            #if os(iOS) || os(visionOS)
             case "tabViewSidebar":
                 self = .tabViewSidebar
-            #endif
+                return
             default:
                 return nil
             }
-            return
         }
+        #endif
         return nil
     }
 }

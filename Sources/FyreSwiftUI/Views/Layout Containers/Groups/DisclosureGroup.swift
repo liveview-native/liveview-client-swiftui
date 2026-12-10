@@ -11,9 +11,77 @@ struct DisclosureGroup: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
-    @State private var localExpanded: Bool = false
+    @Environment(\.fyreContext) private var fyreContext
+
+    @State private var localExpanded: Bool
+    @State private var hasLocalOverride: Bool = false
+
+    init(node: FyreNode) {
+        self.node = node
+        let initial = Self.authoritativeExpanded(for: node) ?? false
+        self._localExpanded = State(initialValue: initial)
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
 
     private var authoritativeExpanded: Bool? {
+        Self.authoritativeExpanded(for: node)
+    }
+
+    private var currentExpanded: Bool {
+        if activeSession == nil, hasLocalOverride {
+            return localExpanded
+        }
+        return authoritativeExpanded ?? localExpanded
+    }
+
+    private var isExpandedBinding: Binding<Bool> {
+        Binding(
+            get: { currentExpanded },
+            set: { newValue in
+                let current = currentExpanded
+                guard newValue != current else { return }
+                localExpanded = newValue
+                if let activeSession {
+                    activeSession.editControl(node.id, state: .checked(newValue))
+                } else {
+                    hasLocalOverride = true
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        #if !os(tvOS) && !os(watchOS)
+        SwiftUI.DisclosureGroup(isExpanded: isExpandedBinding) {
+            node.childrenViews(in: "content", default: true)
+                .environment(\.fyreStackAxis, nil)
+        } label: {
+            node.childrenViews(in: "label")
+                .environment(\.fyreStackAxis, nil)
+        }
+        .onChange(of: authoritativeExpanded) { _, newValue in
+            hasLocalOverride = false
+            if let newValue {
+                localExpanded = newValue
+            }
+        }
+        #else
+        SwiftUI.VStack(alignment: .leading) {
+            if node.hasTemplate("label") {
+                node.childrenViews(in: "label")
+                    .environment(\.fyreStackAxis, nil)
+            }
+            node.childrenViews(in: "content", default: true)
+                .environment(\.fyreStackAxis, nil)
+        }
+        #endif
+    }
+
+    @MainActor
+    private static func authoritativeExpanded(for node: FyreNode) -> Bool? {
         if case .checked(let isChecked) = node.controlState {
             return isChecked
         }
@@ -21,37 +89,5 @@ struct DisclosureGroup: View {
             return node.boolAttribute("isExpanded")
         }
         return nil
-    }
-
-    private var isExpandedBinding: Binding<Bool> {
-        Binding(
-            get: { authoritativeExpanded ?? localExpanded },
-            set: { newValue in
-                localExpanded = newValue
-                session?.editControl(node.id, state: .checked(newValue))
-            }
-        )
-    }
-
-    var body: some View {
-        #if os(iOS) || os(macOS)
-        SwiftUI.DisclosureGroup(isExpanded: isExpandedBinding) {
-            node.childrenViews(in: "content", default: true)
-        } label: {
-            node.childrenViews(in: "label")
-        }
-        .onAppear {
-            if let authoritativeExpanded {
-                localExpanded = authoritativeExpanded
-            }
-        }
-        .onChange(of: authoritativeExpanded) { _, newValue in
-            if let newValue {
-                localExpanded = newValue
-            }
-        }
-        #else
-        node.childrenViews()
-        #endif
     }
 }

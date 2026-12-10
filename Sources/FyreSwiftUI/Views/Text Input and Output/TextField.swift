@@ -19,7 +19,17 @@ struct TextField: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
     @FocusState private var isFocused: Bool
+    @State private var draftState = FyreTextDraftState()
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var isDisabled: Bool {
+        FyreControlHelpers.isDisabled(node)
+    }
 
     private var currentText: String {
         if case let .text(value, _, _) = node.controlState {
@@ -43,7 +53,11 @@ struct TextField: View {
     }
 
     private var currencyCode: String? {
-        node.attributeValue(for: "currencyCode")
+        guard let raw = node.attributeValue(for: "currencyCode")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else {
+            return nil
+        }
+        return raw
     }
 
     private var nameStyle: PersonNameComponents.FormatStyle.Style? {
@@ -52,25 +66,49 @@ struct TextField: View {
 
     var body: some View {
         field
+            .disabled(isDisabled)
             .focused($isFocused)
             .onAppear {
-                let shouldFocus = session?.store.focusedNodeID == node.id
+                if !draftState.hasLocalDraft || !isFocused {
+                    draftState.syncFromAuthoritative(currentText)
+                }
+                let shouldFocus = !isDisabled && activeSession?.store.focusedNodeID == node.id
                 if isFocused != shouldFocus {
                     isFocused = shouldFocus
                 }
             }
-            .onChange(of: isFocused) { _, focused in
-                guard let session else { return }
-                if focused {
-                    if session.store.focusedNodeID != node.id {
-                        session.setFocus(node.id)
-                    }
-                } else if session.store.focusedNodeID == nil || session.store.focusedNodeID == node.id {
-                    session.setFocus(nil)
+            .onChange(of: currentText) { _, updatedText in
+                draftState.handleAuthoritativeChange(updatedText, isFocused: isFocused)
+            }
+            .onChange(of: isDisabled) { _, disabled in
+                if disabled && isFocused {
+                    isFocused = false
                 }
             }
-            .onChange(of: session?.store.focusedNodeID) { _, focusedNodeID in
-                let shouldFocus = focusedNodeID == node.id
+            .onChange(of: isFocused) { _, focused in
+                if !focused {
+                    draftState.handleBlur()
+                }
+                guard let activeSession else { return }
+                if focused {
+                    guard !isDisabled else {
+                        isFocused = false
+                        return
+                    }
+                    if activeSession.store.focusedNodeID != node.id {
+                        activeSession.setFocus(node.id)
+                    }
+                } else {
+                    let targetNodeID = node.id
+                    Task { @MainActor in
+                        if !isFocused && activeSession.store.focusedNodeID == targetNodeID {
+                            activeSession.setFocus(nil)
+                        }
+                    }
+                }
+            }
+            .onChange(of: activeSession?.store.focusedNodeID) { _, focusedNodeID in
+                let shouldFocus = !isDisabled && focusedNodeID == node.id
                 if isFocused != shouldFocus {
                     isFocused = shouldFocus
                 }
@@ -82,50 +120,56 @@ struct TextField: View {
         if let format {
             switch format {
             case "dateTime":
+                let style: Date.FormatStyle = .dateTime
                 SwiftUI.TextField(
-                    value: valueBinding(format: .dateTime),
-                    format: .dateTime,
+                    value: valueBinding(format: style, fallbackParse: FyreDateParsing.parseISO8601DateTime),
+                    format: style,
                     prompt: prompt.map(SwiftUI.Text.init)
                 ) {
                     label
                 }
             case "url":
+                let style: URL.FormatStyle = .url
                 SwiftUI.TextField(
-                    value: valueBinding(format: .url),
-                    format: .url,
+                    value: valueBinding(format: style),
+                    format: style,
                     prompt: prompt.map(SwiftUI.Text.init)
                 ) {
                     label
                 }
             case "iso8601":
+                let style = Date.ISO8601FormatStyle()
                 SwiftUI.TextField(
-                    value: valueBinding(format: Date.ISO8601FormatStyle()),
-                    format: .iso8601,
+                    value: valueBinding(format: style, fallbackParse: FyreDateParsing.parseISO8601DateTime),
+                    format: style,
                     prompt: prompt.map(SwiftUI.Text.init)
                 ) {
                     label
                 }
             case "number":
+                let style: FloatingPointFormatStyle<Double> = .number
                 SwiftUI.TextField(
-                    value: valueBinding(format: .number),
-                    format: .number,
+                    value: valueBinding(format: style, fallbackParse: { FyreNumberParsing.parseDouble($0) }),
+                    format: style,
                     prompt: prompt.map(SwiftUI.Text.init)
                 ) {
                     label
                 }
             case "percent":
+                let style: FloatingPointFormatStyle<Double>.Percent = .percent
                 SwiftUI.TextField(
-                    value: valueBinding(format: .percent),
-                    format: .percent,
+                    value: valueBinding(format: style, fallbackParse: { FyreNumberParsing.parseDouble($0) }),
+                    format: style,
                     prompt: prompt.map(SwiftUI.Text.init)
                 ) {
                     label
                 }
             case "currency":
-                if let currencyCode {
+                if let currencyCode, !currencyCode.isEmpty {
+                    let style: FloatingPointFormatStyle<Double>.Currency = .currency(code: currencyCode)
                     SwiftUI.TextField(
-                        value: valueBinding(format: .currency(code: currencyCode)),
-                        format: .currency(code: currencyCode),
+                        value: valueBinding(format: style, fallbackParse: { FyreNumberParsing.parseDouble($0) }),
+                        format: style,
                         prompt: prompt.map(SwiftUI.Text.init)
                     ) {
                         label
@@ -135,9 +179,10 @@ struct TextField: View {
                 }
             case "name":
                 if let nameStyle {
+                    let style: PersonNameComponents.FormatStyle = .name(style: nameStyle)
                     SwiftUI.TextField(
-                        value: valueBinding(format: .name(style: nameStyle)),
-                        format: .name(style: nameStyle),
+                        value: valueBinding(format: style),
+                        format: style,
                         prompt: prompt.map(SwiftUI.Text.init)
                     ) {
                         label
@@ -169,24 +214,54 @@ struct TextField: View {
 
     // MARK: - Binding Helpers
 
-    private func valueBinding<S: ParseableFormatStyle>(format: S) -> Binding<S.FormatInput?> where S.FormatOutput == String {
+    private func valueBinding<S: ParseableFormatStyle>(
+        format: S,
+        fallbackParse: ((String) -> S.FormatInput?)? = nil
+    ) -> Binding<S.FormatInput?> where S.FormatOutput == String {
         Binding(
             get: {
-                guard !currentText.isEmpty else { return nil }
-                return try? format.parseStrategy.parse(currentText)
+                let text = draftState.displayedText(authoritative: currentText)
+                guard !text.isEmpty else { return nil }
+                if let parsed = try? format.parseStrategy.parse(text) {
+                    return parsed
+                }
+                return fallbackParse?(text)
             },
             set: { newValue in
+                guard !isDisabled else { return }
                 let formatted = newValue.map(format.format) ?? ""
-                session?.editControl(node.id, state: .text(value: formatted))
+                guard formatted != currentText || formatted != draftState.displayedText(authoritative: currentText) else {
+                    return
+                }
+                let shouldDispatch = draftState.applyLocalEdit(
+                    formatted,
+                    authoritative: currentText,
+                    isDisabled: isDisabled,
+                    hasSession: activeSession != nil
+                )
+                if shouldDispatch {
+                    activeSession?.editControl(node.id, state: .text(value: formatted))
+                }
             }
         )
     }
 
     private var textBinding: Binding<String> {
         Binding(
-            get: { currentText },
+            get: {
+                draftState.displayedText(authoritative: currentText)
+            },
             set: { newValue in
-                session?.editControl(node.id, state: .text(value: newValue))
+                guard !isDisabled else { return }
+                let shouldDispatch = draftState.applyLocalEdit(
+                    newValue,
+                    authoritative: currentText,
+                    isDisabled: isDisabled,
+                    hasSession: activeSession != nil
+                )
+                if shouldDispatch {
+                    activeSession?.editControl(node.id, state: .text(value: newValue))
+                }
             }
         )
     }
@@ -196,12 +271,13 @@ extension ParseStrategy where Self == AxisParseStrategy {
     static var axis: AxisParseStrategy { AxisParseStrategy() }
 }
 
-struct AxisParseStrategy: ParseStrategy {
+struct AxisParseStrategy: ParseStrategy, Sendable {
     typealias ParseInput = String
     typealias ParseOutput = Axis
 
     func parse(_ value: String) throws -> Axis {
-        let normalized = value.hasPrefix(".") ? String(value.dropFirst()) : value
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
         switch normalized {
         case "horizontal":
             return .horizontal

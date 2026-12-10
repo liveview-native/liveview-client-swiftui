@@ -40,6 +40,8 @@ public final class NavigationCoordinator {
             guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
             let popCount = oldValue.count - path.count
             guard popCount > 0 else { return }
+            let poppedFromIndex = oldValue.last?.entryIndex ?? currentEntryIndex
+            lastUserPoppedEntryKey = oldValue.last?.id
             if let newTop = path.last {
                 currentEntryIndex = newTop.entryIndex
             } else if let root = rootEntry {
@@ -47,6 +49,8 @@ public final class NavigationCoordinator {
             } else {
                 currentEntryIndex = max(0, currentEntryIndex - popCount)
             }
+            pendingUserPopTargetIndex = currentEntryIndex
+            pendingUserPopFromIndex = poppedFromIndex
             onUserPop?(popCount)
         }
     }
@@ -58,12 +62,17 @@ public final class NavigationCoordinator {
     public var activeSheet: StackEntry? {
         didSet {
             guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
-            guard oldValue != nil, activeSheet == nil else { return }
-            if let top = path.last {
+            guard let dismissed = oldValue, activeSheet == nil else { return }
+            lastUserPoppedEntryKey = dismissed.id
+            if let cover = activeFullScreenCover {
+                currentEntryIndex = cover.entryIndex
+            } else if let top = path.last {
                 currentEntryIndex = top.entryIndex
             } else if let root = rootEntry {
                 currentEntryIndex = root.entryIndex
             }
+            pendingUserPopTargetIndex = currentEntryIndex
+            pendingUserPopFromIndex = dismissed.entryIndex
             onUserDismissSheet?()
         }
     }
@@ -72,7 +81,8 @@ public final class NavigationCoordinator {
     public var activeFullScreenCover: StackEntry? {
         didSet {
             guard !isApplyingEngineNavigation, !isHandlingUserNavigation else { return }
-            guard oldValue != nil, activeFullScreenCover == nil else { return }
+            guard let dismissed = oldValue, activeFullScreenCover == nil else { return }
+            lastUserPoppedEntryKey = dismissed.id
             if let sheet = activeSheet {
                 currentEntryIndex = sheet.entryIndex
             } else if let top = path.last {
@@ -80,12 +90,20 @@ public final class NavigationCoordinator {
             } else if let root = rootEntry {
                 currentEntryIndex = root.entryIndex
             }
+            pendingUserPopTargetIndex = currentEntryIndex
+            pendingUserPopFromIndex = dismissed.entryIndex
             onUserDismissFullScreenCover?()
         }
     }
 
     /// The current history entry index reported by the engine.
     public private(set) var currentEntryIndex: Int = 0
+
+    /// The entry key of the most recently committed engine document.
+    public private(set) var activeCommittedEntryKey: String?
+
+    /// Observable count of frozen snapshots currently retained in the LRU cache.
+    public private(set) var snapshotCount: Int = 0
 
     /// Maximum number of frozen ``FyreNodeSnapshot``s retained in the LRU cache.
     @ObservationIgnored
@@ -115,11 +133,6 @@ public final class NavigationCoordinator {
     @ObservationIgnored
     public var onUserDismissFullScreenCover: (@MainActor () -> Void)?
 
-    /// Number of frozen snapshots currently retained.
-    public var snapshotCount: Int {
-        snapshotsByKey.count
-    }
-
     @ObservationIgnored
     private var snapshotsByKey: [String: FyreNodeSnapshot] = [:]
 
@@ -132,12 +145,24 @@ public final class NavigationCoordinator {
     @ObservationIgnored
     private var isHandlingUserNavigation: Bool = false
 
+    @ObservationIgnored
+    private var pendingUserPopTargetIndex: Int?
+
+    @ObservationIgnored
+    private var pendingUserPopFromIndex: Int?
+
+    @ObservationIgnored
+    private var lastUserPoppedEntryKey: String?
+
+    @ObservationIgnored
+    private var syntheticKeyCounter: UInt64 = 0
+
     public init(maxSnapshots: Int = 16) {
         self.maxSnapshots = maxSnapshots
     }
 
     /// The entry key currently active at the top of the visual hierarchy.
-    private var activeEntryKey: String? {
+    public var activeEntryKey: String? {
         activeFullScreenCover?.id ?? activeSheet?.id ?? path.last?.id ?? rootEntry?.id
     }
 
@@ -146,7 +171,12 @@ public final class NavigationCoordinator {
     /// Processes a navigation event emitted by the engine, capturing a frozen
     /// snapshot of the outgoing document tree before updating the stack.
     public func handleNavigationEvent(_ event: FyreNavigationEvent, currentRoot: FyreNode?) {
-        handleNavigationEvent(event, outgoingSnapshot: currentRoot?.frozenSnapshot())
+        let shouldCapture = maxSnapshots > 0
+            && event.kind != .sameDocumentReplace
+            && event.presentationHint != .replace
+            && event.presentationHint != .popToRoot
+        let snapshot = shouldCapture ? currentRoot?.frozenSnapshot() : nil
+        handleNavigationEvent(event, outgoingSnapshot: snapshot, outgoingEntryKey: nil)
     }
 
     /// Processes a navigation event emitted by the engine using a pre-captured
@@ -154,22 +184,86 @@ public final class NavigationCoordinator {
     /// immediately before the corresponding navigation event).
     public func handleNavigationEvent(
         _ event: FyreNavigationEvent,
-        outgoingSnapshot: FyreNodeSnapshot?
+        outgoingSnapshot: FyreNodeSnapshot?,
+        outgoingEntryKey: String? = nil
     ) {
         isApplyingEngineNavigation = true
         defer { isApplyingEngineNavigation = false }
 
-        if let outgoingSnapshot, let outgoingKey = activeEntryKey, outgoingKey != event.entryKey {
+        let resolvedEntryKey: String
+        if event.entryKey.isEmpty {
+            syntheticKeyCounter &+= 1
+            resolvedEntryKey = "fyre-entry-\(event.entryIndex)-\(syntheticKeyCounter)"
+        } else {
+            resolvedEntryKey = event.entryKey
+        }
+
+        let resolvedOutgoingKey = outgoingEntryKey
+            ?? lastUserPoppedEntryKey
+            ?? activeCommittedEntryKey
+            ?? activeEntryKey
+        lastUserPoppedEntryKey = nil
+
+        let shouldStoreOutgoingSnapshot =
+            event.kind != .sameDocumentReplace
+            && event.presentationHint != .replace
+            && event.presentationHint != .popToRoot
+
+        if shouldStoreOutgoingSnapshot,
+           let outgoingSnapshot,
+           let outgoingKey = resolvedOutgoingKey,
+           outgoingKey != resolvedEntryKey
+        {
             storeSnapshot(outgoingSnapshot, forKey: outgoingKey)
+        } else if event.kind == .sameDocumentReplace || event.presentationHint == .replace,
+                  let outgoingKey = resolvedOutgoingKey,
+                  outgoingKey != resolvedEntryKey
+        {
+            evictSnapshot(forKey: outgoingKey)
         }
 
         let entry = StackEntry(
-            id: event.entryKey,
+            id: resolvedEntryKey,
             entryIndex: event.entryIndex,
             url: event.url,
             title: event.title,
             presentationHint: event.presentationHint
         )
+
+        // Suppress intermediate step bounce-backs during a multi-step interactive user pop
+        // (e.g. popping 3 levels fires 3 sequential `goBack()` calls whose intermediate
+        // responses arrive with `targetIndex < entryIndex < poppedFromIndex`).
+        if let targetIndex = pendingUserPopTargetIndex {
+            let isIntermediatePopStep: Bool
+            if (event.kind == .sameDocumentTraverse || event.kind == .committed),
+               entry.presentationHint == nil,
+               entry.entryIndex > targetIndex,
+               let fromIndex = pendingUserPopFromIndex,
+               entry.entryIndex < fromIndex
+            {
+                isIntermediatePopStep = true
+            } else {
+                isIntermediatePopStep = false
+            }
+
+            if isIntermediatePopStep {
+                activeCommittedEntryKey = resolvedEntryKey
+                Self.logger.debug(
+                    "Suppressed intermediate user-pop step index \(event.entryIndex) while targeting \(targetIndex)"
+                )
+                return
+            }
+
+            if entry.entryIndex <= targetIndex
+                || event.kind == .sameDocumentPush
+                || event.kind == .sameDocumentReplace
+                || entry.presentationHint != nil
+                || (pendingUserPopFromIndex.map { entry.entryIndex >= $0 } ?? false)
+            {
+                pendingUserPopTargetIndex = nil
+                pendingUserPopFromIndex = nil
+            }
+        }
 
         switch event.kind {
         case .committed:
@@ -185,7 +279,12 @@ public final class NavigationCoordinator {
             applyTraverse(entry: entry)
         }
 
+        if entry.presentationHint == .popToRoot {
+            evictUnreachableSnapshots(keeping: [rootEntry?.id].compactMap { $0 })
+        }
+
         currentEntryIndex = event.entryIndex
+        activeCommittedEntryKey = resolvedEntryKey
         Self.logger.debug(
             "Navigation \(event.kind.rawValue, privacy: .public) -> index \(event.entryIndex) (\(event.url.absoluteString, privacy: .public))"
         )
@@ -204,6 +303,9 @@ public final class NavigationCoordinator {
         let popCount = path.count - clampedCount
         guard popCount > 0 else { return }
 
+        let poppedFromIndex = path.last?.entryIndex ?? currentEntryIndex
+        lastUserPoppedEntryKey = path.last?.id
+
         isHandlingUserNavigation = true
         path.removeLast(popCount)
         isHandlingUserNavigation = false
@@ -214,6 +316,8 @@ public final class NavigationCoordinator {
         } else {
             currentEntryIndex = max(0, currentEntryIndex - popCount)
         }
+        pendingUserPopTargetIndex = currentEntryIndex
+        pendingUserPopFromIndex = poppedFromIndex
 
         goBackHandler(popCount)
     }
@@ -221,16 +325,22 @@ public final class NavigationCoordinator {
     /// Handles user dismissal of the currently presented sheet.
     public func handleSheetDismissed(goBackHandler: () -> Void) {
         guard !isApplyingEngineNavigation else { return }
-        guard activeSheet != nil else { return }
+        guard let dismissed = activeSheet else { return }
+
+        lastUserPoppedEntryKey = dismissed.id
 
         isHandlingUserNavigation = true
         activeSheet = nil
         isHandlingUserNavigation = false
-        if let top = path.last {
+        if let cover = activeFullScreenCover {
+            currentEntryIndex = cover.entryIndex
+        } else if let top = path.last {
             currentEntryIndex = top.entryIndex
         } else if let root = rootEntry {
             currentEntryIndex = root.entryIndex
         }
+        pendingUserPopTargetIndex = currentEntryIndex
+        pendingUserPopFromIndex = dismissed.entryIndex
 
         goBackHandler()
     }
@@ -238,7 +348,9 @@ public final class NavigationCoordinator {
     /// Handles user dismissal of the currently presented full-screen cover.
     public func handleFullScreenCoverDismissed(goBackHandler: () -> Void) {
         guard !isApplyingEngineNavigation else { return }
-        guard activeFullScreenCover != nil else { return }
+        guard let dismissed = activeFullScreenCover else { return }
+
+        lastUserPoppedEntryKey = dismissed.id
 
         isHandlingUserNavigation = true
         activeFullScreenCover = nil
@@ -250,21 +362,31 @@ public final class NavigationCoordinator {
         } else if let root = rootEntry {
             currentEntryIndex = root.entryIndex
         }
+        pendingUserPopTargetIndex = currentEntryIndex
+        pendingUserPopFromIndex = dismissed.entryIndex
 
         goBackHandler()
     }
 
     // MARK: - Snapshot Cache
 
-    /// Retrieves a cached frozen snapshot for `entryKey`, if retained.
+    /// Retrieves a cached frozen snapshot for `entryKey`, refreshing its LRU recency.
     public func snapshot(for entryKey: String) -> FyreNodeSnapshot? {
-        snapshotsByKey[entryKey]
+        guard let snapshot = snapshotsByKey[entryKey] else {
+            return nil
+        }
+        if snapshotOrder.last != entryKey {
+            snapshotOrder.removeAll { $0 == entryKey }
+            snapshotOrder.append(entryKey)
+        }
+        return snapshot
     }
 
     /// Evicts all retained snapshots (for example, in response to memory pressure).
     public func evictAllSnapshots() {
         snapshotsByKey.removeAll()
         snapshotOrder.removeAll()
+        syncSnapshotCount()
     }
 
     /// Resets all navigation stack state, active modals, and cached snapshots.
@@ -277,6 +399,10 @@ public final class NavigationCoordinator {
         activeSheet = nil
         activeFullScreenCover = nil
         currentEntryIndex = 0
+        activeCommittedEntryKey = nil
+        pendingUserPopTargetIndex = nil
+        pendingUserPopFromIndex = nil
+        lastUserPoppedEntryKey = nil
         evictAllSnapshots()
     }
 
@@ -288,6 +414,7 @@ public final class NavigationCoordinator {
             if rootEntry == nil {
                 rootEntry = entry
             } else {
+                activeFullScreenCover = nil
                 activeSheet = entry
             }
             return
@@ -336,7 +463,7 @@ public final class NavigationCoordinator {
 
         activeSheet = nil
         activeFullScreenCover = nil
-        path.append(entry)
+        appendOrUpdatePath(entry)
     }
 
     private func applyReplace(entry: StackEntry) {
@@ -345,6 +472,7 @@ public final class NavigationCoordinator {
             if rootEntry == nil {
                 rootEntry = entry
             } else {
+                activeFullScreenCover = nil
                 activeSheet = entry
             }
         case .fullScreenCover:
@@ -400,24 +528,28 @@ public final class NavigationCoordinator {
                     path[path.count - 1] = entry
                 }
             } else if let root = rootEntry, entry.entryIndex <= root.entryIndex {
-                rootEntry = entry
+                if root.id != entry.id || root.url != entry.url || root.title != entry.title {
+                    rootEntry = entry
+                }
             } else if rootEntry == nil {
                 rootEntry = entry
             } else {
                 // Entry sits between root and previously popped entries.
                 switch entry.presentationHint {
                 case .sheet:
+                    activeFullScreenCover = nil
                     activeSheet = entry
                 case .fullScreenCover:
                     activeFullScreenCover = entry
                 default:
-                    path.append(entry)
+                    appendOrUpdatePath(entry)
                 }
             }
         } else if entry.entryIndex > currentEntryIndex {
             // Forward traversal (e.g. history.forward() or history.go(+N)).
             switch entry.presentationHint {
             case .sheet:
+                activeFullScreenCover = nil
                 activeSheet = entry
             case .fullScreenCover:
                 activeFullScreenCover = entry
@@ -429,12 +561,12 @@ public final class NavigationCoordinator {
                 path.removeAll()
                 rootEntry = entry
             case .push, .none:
+                activeSheet = nil
+                activeFullScreenCover = nil
                 if rootEntry == nil {
                     rootEntry = entry
-                } else if path.last?.id != entry.id {
-                    path.append(entry)
                 } else {
-                    path[path.count - 1] = entry
+                    appendOrUpdatePath(entry)
                 }
             }
         } else {
@@ -443,13 +575,41 @@ public final class NavigationCoordinator {
         }
     }
 
+    private func appendOrUpdatePath(_ entry: StackEntry) {
+        if let existingIndex = path.firstIndex(where: { $0.id == entry.id }) {
+            let existing = path[existingIndex]
+            if existing.id != entry.id || existing.url != entry.url || existing.title != entry.title || existing.entryIndex != entry.entryIndex {
+                path[existingIndex] = entry
+            }
+            if existingIndex + 1 < path.count {
+                path.removeSubrange((existingIndex + 1)...)
+            }
+            return
+        }
+        // Enforce strictly monotonic entryIndex along `path`.
+        while let last = path.last, last.entryIndex >= entry.entryIndex {
+            path.removeLast()
+        }
+        path.append(entry)
+    }
+
     private func replaceActiveEntry(with entry: StackEntry) {
-        if activeFullScreenCover != nil {
-            activeFullScreenCover = entry
-        } else if activeSheet != nil {
-            activeSheet = entry
-        } else if !path.isEmpty {
-            path[path.count - 1] = entry
+        if let cover = activeFullScreenCover {
+            if cover.id != entry.id || cover.url != entry.url || cover.title != entry.title || cover.entryIndex != entry.entryIndex {
+                activeFullScreenCover = entry
+            }
+        } else if let sheet = activeSheet {
+            if sheet.id != entry.id || sheet.url != entry.url || sheet.title != entry.title || sheet.entryIndex != entry.entryIndex {
+                activeSheet = entry
+            }
+        } else if let last = path.last {
+            if last.id != entry.id || last.url != entry.url || last.title != entry.title || last.entryIndex != entry.entryIndex {
+                path[path.count - 1] = entry
+            }
+        } else if let root = rootEntry {
+            if root.id != entry.id || root.url != entry.url || root.title != entry.title || root.entryIndex != entry.entryIndex {
+                rootEntry = entry
+            }
         } else {
             rootEntry = entry
         }
@@ -467,11 +627,36 @@ public final class NavigationCoordinator {
         trimSnapshotsToLimit()
     }
 
+    private func evictSnapshot(forKey key: String) {
+        guard snapshotsByKey.removeValue(forKey: key) != nil else { return }
+        snapshotOrder.removeAll { $0 == key }
+        syncSnapshotCount()
+    }
+
+    private func evictUnreachableSnapshots(keeping retainedKeys: [String]) {
+        let keepSet = Set(retainedKeys)
+        let unreachableKeys = snapshotsByKey.keys.filter { !keepSet.contains($0) }
+        guard !unreachableKeys.isEmpty else { return }
+        for key in unreachableKeys {
+            snapshotsByKey.removeValue(forKey: key)
+        }
+        snapshotOrder.removeAll { !keepSet.contains($0) }
+        syncSnapshotCount()
+    }
+
     private func trimSnapshotsToLimit() {
         let limit = max(0, maxSnapshots)
         while snapshotOrder.count > limit {
             let evictedKey = snapshotOrder.removeFirst()
             snapshotsByKey.removeValue(forKey: evictedKey)
+        }
+        syncSnapshotCount()
+    }
+
+    private func syncSnapshotCount() {
+        let count = snapshotsByKey.count
+        if snapshotCount != count {
+            snapshotCount = count
         }
     }
 }

@@ -14,19 +14,37 @@ struct Toggle: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
 
-    private var currentIsOn: Bool {
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var isDisabled: Bool {
+        FyreControlHelpers.isDisabled(node)
+    }
+
+    @MainActor
+    static func resolveIsOn(for node: FyreNode) -> Bool {
         if case let .checked(value) = node.controlState {
             return value
         }
-        return node.boolAttribute("isOn") || node.boolAttribute("checked")
+        if node.attributeValue(for: "isOn") != nil {
+            return node.boolAttribute("isOn")
+        }
+        return node.boolAttribute("checked")
+    }
+
+    private var currentIsOn: Bool {
+        Self.resolveIsOn(for: node)
     }
 
     private var isOn: Binding<Bool> {
         Binding(
             get: { currentIsOn },
             set: { newValue in
-                session?.editControl(node.id, state: .checked(newValue))
+                guard !isDisabled, newValue != currentIsOn else { return }
+                activeSession?.editControl(node.id, state: .checked(newValue))
             }
         )
     }
@@ -35,5 +53,6 @@ struct Toggle: View {
         SwiftUI.Toggle(isOn: isOn) {
             node.childrenViews()
         }
+        .disabled(isDisabled)
     }
 }

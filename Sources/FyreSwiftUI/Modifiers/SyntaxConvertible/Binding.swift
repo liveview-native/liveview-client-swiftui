@@ -44,6 +44,7 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
             let name = declRef.baseName.text
             if name.hasPrefix("$") {
                 let baseName = String(name.dropFirst())
+                guard !baseName.isEmpty else { return nil }
                 self.attributeName = baseName
                 self.eventName = "\(baseName)Changed"
                 return
@@ -182,13 +183,13 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
             get: {
                 guard let raw = node.attributeValue(for: attributeName),
                       let parsed = Double(raw),
-                      !parsed.isNaN else {
+                      parsed.isFinite else {
                     return 0
                 }
                 return parsed
             },
             set: { newValue in
-                guard !newValue.isNaN else { return }
+                guard newValue.isFinite else { return }
                 let detailJSON = Self.encodeDetailJSON(value: newValue)
                 session.updateBinding(
                     node.id,

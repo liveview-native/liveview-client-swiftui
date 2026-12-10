@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import os
 import SwiftUI
+import Synchronization
 import FyreBridge
 import FyreSwiftUI
 
@@ -9,6 +10,54 @@ import FyreSwiftUI
 private struct SimulatedShowcaseViewError: LocalizedError {
     var errorDescription: String? {
         "SimulatedCrashView intentionally threw an error to demonstrate FyreSwiftUI fault isolation."
+    }
+}
+
+/// Thread-safe bridge forwarding `@Sendable` host input callbacks into a cancellable FIFO `AsyncStream`.
+private final class InputStreamBox: Sendable {
+    private let storage = Mutex<AsyncStream<(FyreTabID, FyreInputEvent)>.Continuation?>(nil)
+
+    func replace(with continuation: AsyncStream<(FyreTabID, FyreInputEvent)>.Continuation?) {
+        let previous = storage.withLock { current -> AsyncStream<(FyreTabID, FyreInputEvent)>.Continuation? in
+            let old = current
+            current = continuation
+            return old
+        }
+        previous?.finish()
+    }
+
+    func yield(tabID: FyreTabID, event: FyreInputEvent) {
+        storage.withLock { current in
+            _ = current?.yield((tabID, event))
+        }
+    }
+
+    func finish() {
+        replace(with: nil)
+    }
+}
+
+/// Thread-safe bridge forwarding `@Sendable` host dialog responses into a cancellable FIFO `AsyncStream`.
+private final class DialogResponseStreamBox: Sendable {
+    private let storage = Mutex<AsyncStream<(UInt64, FyreDialogResponse)>.Continuation?>(nil)
+
+    func replace(with continuation: AsyncStream<(UInt64, FyreDialogResponse)>.Continuation?) {
+        let previous = storage.withLock { current -> AsyncStream<(UInt64, FyreDialogResponse)>.Continuation? in
+            let old = current
+            current = continuation
+            return old
+        }
+        previous?.finish()
+    }
+
+    func yield(requestID: UInt64, response: FyreDialogResponse) {
+        storage.withLock { current in
+            _ = current?.yield((requestID, response))
+        }
+    }
+
+    func finish() {
+        replace(with: nil)
     }
 }
 
@@ -32,13 +81,25 @@ public final class ShowcaseController {
     public var latestCommitLatencyMs: Double?
 
     /// Recorded 200-op benchmark burst latencies in milliseconds.
-    public var benchmarkSamplesMs: [Double] = []
+    public var benchmarkSamplesMs: [Double] = [] {
+        didSet {
+            recomputeBenchmarkPercentiles()
+        }
+    }
+    /// Cached nearest-rank p50 latency in milliseconds, updated only when `benchmarkSamplesMs` mutates.
+    public private(set) var benchmarkP50Ms: Double?
+    /// Cached nearest-rank p95 latency in milliseconds, updated only when `benchmarkSamplesMs` mutates.
+    public private(set) var benchmarkP95Ms: Double?
     public var benchmarkBurstCount: Int = 0
     public var isRunningBenchmark: Bool = false
 
-    /// Dynamic VML source overrides for screens that regenerate full VML (Collections filter, Resiliency Lab).
-    @ObservationIgnored
-    private var liveVMLOverrides: [ShowcaseRoute: String] = [:]
+    private struct LiveVMLOverride: Equatable {
+        let rootNodeID: FyreNodeID?
+        let vml: String
+    }
+
+    /// Tracked dynamic VML source overrides for screens that regenerate full VML (Collections filter, Resiliency Lab).
+    private var liveVMLOverrides: [ShowcaseRoute: LiveVMLOverride] = [:]
 
     @ObservationIgnored
     private let signposter = OSSignposter(subsystem: "dev.fyre.showcase", category: "benchmark")
@@ -69,10 +130,19 @@ public final class ShowcaseController {
     @ObservationIgnored private var mediaVarPercent: Double = 65
     @ObservationIgnored private var asyncImageLoaded: Bool = false
 
-    // Dialog ID counter
+    // Dialog tracking
     @ObservationIgnored private var nextDialogID: UInt64 = 1
+    @ObservationIgnored private var pendingDialogTabs: [UInt64: (tabID: FyreTabID, kindLabel: String)] = [:]
 
-    @ObservationIgnored private var isStarting: Bool = false
+    // Lifecycle & concurrency coalescing
+    @ObservationIgnored private var startTask: Task<Void, Error>?
+    @ObservationIgnored private var inFlightSessions: [ShowcaseRoute: Task<FyreTabSession?, Never>] = [:]
+    @ObservationIgnored private let inputStreamBox = InputStreamBox()
+    @ObservationIgnored private var inputConsumerTask: Task<Void, Never>?
+    @ObservationIgnored private let dialogResponseStreamBox = DialogResponseStreamBox()
+    @ObservationIgnored private var dialogResponseConsumerTask: Task<Void, Never>?
+    @ObservationIgnored private var benchmarkTask: Task<Void, Never>?
+    @ObservationIgnored private var benchmarkGeneration: UInt64 = 0
 
     public init() {
         let localHost = LocalVMLMockHost()
@@ -90,11 +160,17 @@ public final class ShowcaseController {
             self.selectedRoute = initialRoute
         }
 
-        localHost.onInput { [weak self] _, tabID, event in
-            Task { @MainActor [weak self] in
-                await self?.handleInput(tabID: tabID, event: event)
-            }
+        let inputBox = self.inputStreamBox
+        localHost.onInput { _, tabID, event in
+            inputBox.yield(tabID: tabID, event: event)
         }
+
+        let dialogBox = self.dialogResponseStreamBox
+        localHost.onDialogResponse { _, requestID, response in
+            dialogBox.yield(requestID: requestID, response: response)
+        }
+
+        startEventConsumers()
     }
 
     public static func routeFromLaunchArguments() -> ShowcaseRoute? {
@@ -111,20 +187,15 @@ public final class ShowcaseController {
         sessionsByRoute[selectedRoute]
     }
 
-    public var benchmarkP50Ms: Double? {
-        ShowcaseFixtures.percentile(0.50, in: benchmarkSamplesMs)
-    }
-
-    public var benchmarkP95Ms: Double? {
-        ShowcaseFixtures.percentile(0.95, in: benchmarkSamplesMs)
-    }
-
     /// Returns the live VML source displayed by the VML Source Inspector for `route`.
     public func vmlSource(for route: ShowcaseRoute) -> String {
-        if let override = liveVMLOverrides[route] {
-            return override
-        }
         let session = sessionsByRoute[route]
+        if let override = liveVMLOverrides[route] {
+            let currentRootID = session?.store.root?.id
+            if currentRootID == nil || override.rootNodeID == nil || currentRootID == override.rootNodeID {
+                return override.vml
+            }
+        }
         let activeURL = session?.navigation.activeSheet?.url
             ?? session?.navigation.path.last?.url
             ?? session?.navigation.rootEntry?.url
@@ -133,65 +204,130 @@ public final class ShowcaseController {
 
     // MARK: - Engine & Session Lifecycle
 
-    public func ensureStartedAndOpenAll() async {
-        if !engine.isStarted && !isStarting {
-            isStarting = true
-            defer { isStarting = false }
-
-            do {
-                try await engine.start()
-                startupError = nil
-            } catch {
-                let message = error.localizedDescription
-                Self.logger.error("Failed to start FyreEngine: \(message, privacy: .public)")
-                startupError = message
-                return
+    private func startEventConsumers() {
+        if inputConsumerTask == nil {
+            let (stream, continuation) = AsyncStream<(FyreTabID, FyreInputEvent)>.makeStream()
+            inputStreamBox.replace(with: continuation)
+            inputConsumerTask = Task { @MainActor [weak self] in
+                for await (tabID, event) in stream {
+                    guard let self, !Task.isCancelled else { break }
+                    await self.handleInput(tabID: tabID, event: event)
+                }
             }
         }
+
+        if dialogResponseConsumerTask == nil {
+            let (stream, continuation) = AsyncStream<(UInt64, FyreDialogResponse)>.makeStream()
+            dialogResponseStreamBox.replace(with: continuation)
+            dialogResponseConsumerTask = Task { @MainActor [weak self] in
+                for await (requestID, response) in stream {
+                    guard let self, !Task.isCancelled else { break }
+                    await self.handleDialogResponse(requestID: requestID, response: response)
+                }
+            }
+        }
+    }
+
+    private func ensureEngineStarted() async -> Bool {
+        startEventConsumers()
+
+        if engine.isStarted {
+            return true
+        }
+
+        let task: Task<Void, Error>
+        if let existing = startTask {
+            task = existing
+        } else {
+            let newTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                try await self.engine.start()
+            }
+            startTask = newTask
+            task = newTask
+        }
+
+        do {
+            try await task.value
+            if startTask == task {
+                startTask = nil
+            }
+            guard !Task.isCancelled, engine.isStarted else {
+                return false
+            }
+            startupError = nil
+            return true
+        } catch is CancellationError {
+            if startTask == task {
+                startTask = nil
+            }
+            return false
+        } catch {
+            if startTask == task {
+                startTask = nil
+            }
+            let message = error.localizedDescription
+            Self.logger.error("Failed to start FyreEngine: \(message, privacy: .public)")
+            startupError = message
+            return false
+        }
+    }
+
+    public func ensureStartedAndOpenAll() async {
+        guard await ensureEngineStarted() else { return }
+        guard !Task.isCancelled else { return }
 
         // Open active route first so frame 1 paints immediately, then pre-open
-        // the remaining local VML showcase tabs and warm ModifierParser's cache
+        // the remaining local VML showcase tabs and cooperatively warm ModifierParser's cache
         // so switching across all 12 demos is instantaneous.
-        await ensureSession(for: selectedRoute)
-        for route in ShowcaseRoute.allCases where route != selectedRoute {
+        let initialSelectedRoute = selectedRoute
+        await ensureSession(for: initialSelectedRoute)
+        for route in ShowcaseRoute.allCases where route != initialSelectedRoute {
+            guard !Task.isCancelled, engine.isStarted else { return }
             await ensureSession(for: route)
         }
-        prewarmModifierCache()
+        await prewarmModifierCache()
     }
 
-    private func prewarmModifierCache() {
-        for session in sessionsByRoute.values {
-            if let root = session.store.root {
-                prewarmStyles(in: root)
+    private func prewarmModifierCache() async {
+        guard !Task.isCancelled, engine.isStarted else { return }
+
+        let activeRoute = selectedRoute
+        if let activeRoot = sessionsByRoute[activeRoute]?.store.root {
+            await prewarmStyles(in: activeRoot, yieldInterval: nil)
+        }
+
+        for route in ShowcaseRoute.allCases where route != activeRoute {
+            guard !Task.isCancelled, engine.isStarted else { return }
+            await Task.yield()
+            if let root = sessionsByRoute[route]?.store.root {
+                await prewarmStyles(in: root, yieldInterval: 30)
             }
         }
     }
 
-    private func prewarmStyles(in node: FyreNode) {
-        if let style = node.style, !style.isEmpty {
-            _ = engine.modifierParser.parse(style)
-        }
-        for child in node.children {
-            prewarmStyles(in: child)
+    private func prewarmStyles(in root: FyreNode, yieldInterval: Int?) async {
+        var stack: [FyreNode] = [root]
+        var processedCount = 0
+
+        while let node = stack.popLast() {
+            guard !Task.isCancelled, engine.isStarted else { return }
+            if let style = node.style, !style.isEmpty {
+                _ = engine.modifierParser.parse(style)
+            }
+            for child in node.children.reversed() {
+                stack.append(child)
+            }
+            processedCount += 1
+            if let yieldInterval, processedCount % yieldInterval == 0 {
+                await Task.yield()
+            }
         }
     }
 
     public func ensureStartedAndOpen(_ route: ShowcaseRoute) async {
-        if !engine.isStarted && !isStarting {
-            isStarting = true
-            defer { isStarting = false }
-
-            do {
-                try await engine.start()
-                startupError = nil
-            } catch {
-                let message = error.localizedDescription
-                Self.logger.error("Failed to start FyreEngine: \(message, privacy: .public)")
-                startupError = message
-                return
-            }
-        }
-
+        guard await ensureEngineStarted() else { return }
+        guard !Task.isCancelled else { return }
         await ensureSession(for: route)
     }
 
@@ -199,18 +335,41 @@ public final class ShowcaseController {
         if sessionsByRoute[route] != nil {
             return
         }
+        if let existingTask = inFlightSessions[route] {
+            _ = await existingTask.value
+            return
+        }
+        guard engine.isStarted else { return }
 
-        let startNanos = DispatchTime.now().uptimeNanoseconds
-        do {
-            let session = try await engine.openTab(url: route.url)
-            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
-            sessionsByRoute[route] = session
-            latestCommitLatencyMs = elapsedMs
-            startupError = nil
-        } catch {
-            let message = error.localizedDescription
-            Self.logger.error("Failed to open tab for \(route.rawValue, privacy: .public): \(message, privacy: .public)")
-            startupError = message
+        let task = Task<FyreTabSession?, Never> { @MainActor [weak self] in
+            guard let self, !Task.isCancelled, self.engine.isStarted else { return nil }
+
+            let startNanos = DispatchTime.now().uptimeNanoseconds
+            do {
+                let session = try await self.engine.openTab(url: route.url)
+                if Task.isCancelled || !self.engine.isStarted {
+                    await self.engine.closeTab(session)
+                    return nil
+                }
+                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
+                self.sessionsByRoute[route] = session
+                self.latestCommitLatencyMs = elapsedMs
+                self.startupError = nil
+                return session
+            } catch is CancellationError {
+                return nil
+            } catch {
+                let message = error.localizedDescription
+                Self.logger.error("Failed to open tab for \(route.rawValue, privacy: .public): \(message, privacy: .public)")
+                self.startupError = message
+                return nil
+            }
+        }
+
+        inFlightSessions[route] = task
+        _ = await task.value
+        if inFlightSessions[route] == task {
+            inFlightSessions.removeValue(forKey: route)
         }
     }
 
@@ -241,10 +400,13 @@ public final class ShowcaseController {
         case .imagesAndSymbols:
             mediaVarPercent = 65
             asyncImageLoaded = false
+        case .navigation:
+            pendingDialogTabs = pendingDialogTabs.filter { $0.value.tabID != session.id }
         case .benchmark:
+            cancelBenchmarkTask()
             benchmarkSamplesMs.removeAll()
             benchmarkBurstCount = 0
-        case .typography, .forms, .layoutAndGrids, .navigation, .resiliencyLab:
+        case .typography, .forms, .layoutAndGrids, .resiliencyLab:
             break
         }
 
@@ -256,6 +418,27 @@ public final class ShowcaseController {
     }
 
     public func shutdown() async {
+        cancelBenchmarkTask()
+
+        inputStreamBox.finish()
+        inputConsumerTask?.cancel()
+        inputConsumerTask = nil
+
+        dialogResponseStreamBox.finish()
+        dialogResponseConsumerTask?.cancel()
+        dialogResponseConsumerTask = nil
+
+        startTask?.cancel()
+        startTask = nil
+
+        let pendingSessions = Array(inFlightSessions.values)
+        inFlightSessions.removeAll()
+        for task in pendingSessions {
+            task.cancel()
+        }
+
+        pendingDialogTabs.removeAll()
+        liveVMLOverrides.removeAll()
         sessionsByRoute.removeAll()
         await engine.shutdown()
     }
@@ -434,6 +617,18 @@ public final class ShowcaseController {
         case "btn-col-filter-next":
             await applyCollectionsFilter("next", tabID: tabID, session: session)
 
+        case let id where id.hasPrefix("btn-tv-col-select-"):
+            let rowID = String(id.dropFirst("btn-tv-col-select-".count))
+            guard !rowID.isEmpty else { break }
+            collectionsSelectedRow = rowID
+            await updateText(
+                elementID: "col-table-selection",
+                text: "Selected: \(rowID)",
+                tabID: tabID,
+                session: session,
+                root: root
+            )
+
         // MARK: Screen 8 — Shapes, Colors & Effects
         case "btn-tv-trim-minus":
             gfxTrimPercent = max(0, gfxTrimPercent - 15)
@@ -549,6 +744,8 @@ public final class ShowcaseController {
 
         case "btn-dialog-alert":
             let requestID = allocateDialogID()
+            pendingDialogTabs[requestID] = (tabID: tabID, kindLabel: "alert()")
+            await updateText(elementID: "nav-dialog-status", text: "alert() #\(requestID) pending", tabID: tabID, session: session, root: root)
             host.emitDialog(
                 FyreDialogRequest(
                     id: requestID,
@@ -556,10 +753,11 @@ public final class ShowcaseController {
                     kind: .alert(message: "Hello from LocalVMLMockHost alert()!")
                 )
             )
-            await updateText(elementID: "nav-dialog-status", text: "alert() #\(requestID)", tabID: tabID, session: session, root: root)
 
         case "btn-dialog-confirm":
             let requestID = allocateDialogID()
+            pendingDialogTabs[requestID] = (tabID: tabID, kindLabel: "confirm()")
+            await updateText(elementID: "nav-dialog-status", text: "confirm() #\(requestID) pending", tabID: tabID, session: session, root: root)
             host.emitDialog(
                 FyreDialogRequest(
                     id: requestID,
@@ -567,10 +765,11 @@ public final class ShowcaseController {
                     kind: .confirm(message: "Confirm native dialog action from VML?")
                 )
             )
-            await updateText(elementID: "nav-dialog-status", text: "confirm() #\(requestID)", tabID: tabID, session: session, root: root)
 
         case "btn-dialog-prompt":
             let requestID = allocateDialogID()
+            pendingDialogTabs[requestID] = (tabID: tabID, kindLabel: "prompt()")
+            await updateText(elementID: "nav-dialog-status", text: "prompt() #\(requestID) pending", tabID: tabID, session: session, root: root)
             host.emitDialog(
                 FyreDialogRequest(
                     id: requestID,
@@ -581,7 +780,6 @@ public final class ShowcaseController {
                     )
                 )
             )
-            await updateText(elementID: "nav-dialog-status", text: "prompt() #\(requestID)", tabID: tabID, session: session, root: root)
 
         // MARK: Screen 11 — Resiliency & Diagnostics Lab
         case "btn-lab-lowercase":
@@ -608,10 +806,10 @@ public final class ShowcaseController {
 
         // MARK: Screen 12 — Benchmark
         case "btn-benchmark-burst":
-            await runBenchmarkBursts(count: 1, tabID: tabID, session: session)
+            startBenchmarkTask(count: 1, tabID: tabID, session: session)
 
         case "btn-benchmark-series":
-            await runBenchmarkBursts(count: 10, tabID: tabID, session: session)
+            startBenchmarkTask(count: 10, tabID: tabID, session: session)
 
         case "btn-benchmark-reset":
             await resetBenchmark(tabID: tabID, session: session)
@@ -903,15 +1101,21 @@ public final class ShowcaseController {
         session: FyreTabSession
     ) async {
         collectionsFilter = filter
+        if let selectedRow = collectionsSelectedRow,
+           !ShowcaseFixtures.collectionItemIDs(forFilter: filter).contains(selectedRow) {
+            collectionsSelectedRow = nil
+        }
         let vml = ShowcaseFixtures.activeCollectionsVML(filter: filter, selectedRow: collectionsSelectedRow)
-        liveVMLOverrides[.collections] = vml
-        await loadAndMeasureVML(
+        let rootID = await loadAndMeasureVML(
             vml,
             into: tabID,
             session: session,
             url: ShowcaseRoute.collections.url,
             presentationHint: .replace
         )
+        if let rootID {
+            liveVMLOverrides[.collections] = LiveVMLOverride(rootNodeID: rootID, vml: vml)
+        }
     }
 
     private func emitTrimUpdate(
@@ -923,7 +1127,7 @@ public final class ShowcaseController {
         #if os(watchOS)
         let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 8).rotationEffect(.degrees(-90)).frame(width: 78, height: 78)"
         #elseif os(tvOS)
-        let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 16).rotationEffect(.degrees(-90)).frame(width: 160, height: 160)"
+        let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 14).rotationEffect(.degrees(-90)).frame(width: 160, height: 160)"
         #else
         let ringStyle = "trim(from: 0, to: \(fraction)).stroke(.blue, lineWidth: 10).rotationEffect(.degrees(-90)).frame(width: 110, height: 110)"
         #endif
@@ -984,9 +1188,9 @@ public final class ShowcaseController {
         let degrees = String(format: "%.0f", gfxRotationDegrees)
         let blur = String(format: "%.1f", gfxBlurRadius)
         #if os(watchOS)
-        let style = "padding(12).frame(maxWidth: .infinity).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 14)).foregroundStyle(.white).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
+        let style = "padding(12).frame(maxWidth: .infinity).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 14, style: .continuous)).foregroundStyle(.white).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
         #elseif os(tvOS)
-        let style = "padding(28).frame(maxWidth: 380).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 24)).foregroundStyle(.white).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
+        let style = "padding(28).frame(maxWidth: 340).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 24, style: .continuous)).foregroundStyle(.white).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
         #else
         let style = "padding(18).frame(maxWidth: 240).background(.linearGradient(colors: [.indigo, .purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 18)).foregroundStyle(.white).shadow(radius: 8, y: 4).rotationEffect(.degrees(\(degrees))).opacity(\(opacity)).blur(radius: \(blur))"
         #endif
@@ -1005,13 +1209,53 @@ public final class ShowcaseController {
     ) async {
         session.clearDiagnostics()
         let vml = ShowcaseFixtures.activeResiliencyLabVML(scenario: scenario)
-        liveVMLOverrides[.resiliencyLab] = (scenario == "clean") ? nil : vml
-        await loadAndMeasureVML(
+        if scenario == "clean" {
+            liveVMLOverrides.removeValue(forKey: .resiliencyLab)
+        }
+        let rootID = await loadAndMeasureVML(
             vml,
             into: tabID,
             session: session,
             url: ShowcaseRoute.resiliencyLab.url,
             presentationHint: .replace
+        )
+        if scenario != "clean", let rootID {
+            liveVMLOverrides[.resiliencyLab] = LiveVMLOverride(rootNodeID: rootID, vml: vml)
+        }
+    }
+
+    private func handleDialogResponse(requestID: UInt64, response: FyreDialogResponse) async {
+        let pending = pendingDialogTabs.removeValue(forKey: requestID)
+        let session = pending.flatMap { engine.session(for: $0.tabID) } ?? sessionsByRoute[.navigation]
+        guard let session, let root = host.currentRoot(for: session.id) else {
+            return
+        }
+
+        let responseSummary: String
+        switch response {
+        case .accepted(let text):
+            if let text, !text.isEmpty {
+                responseSummary = "accepted: \(text)"
+            } else {
+                responseSummary = "accepted"
+            }
+        case .dismissed:
+            responseSummary = "dismissed"
+        }
+
+        let statusText: String
+        if let kindLabel = pending?.kindLabel {
+            statusText = "\(kindLabel) #\(requestID) -> \(responseSummary)"
+        } else {
+            statusText = "#\(requestID) -> \(responseSummary)"
+        }
+
+        await updateText(
+            elementID: "nav-dialog-status",
+            text: statusText,
+            tabID: session.id,
+            session: session,
+            root: root
         )
     }
 
@@ -1038,42 +1282,124 @@ public final class ShowcaseController {
 
     /// Triggers `count` sequential 200-op `RenderCommit` bursts timed with `OSSignposter`.
     public func runBenchmarkBursts(count: Int, tabID: FyreTabID, session: FyreTabSession) async {
-        guard !isRunningBenchmark else { return }
-        isRunningBenchmark = true
-        defer { isRunningBenchmark = false }
+        guard let task = startBenchmarkTask(count: count, tabID: tabID, session: session) else {
+            return
+        }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
 
+    @discardableResult
+    private func startBenchmarkTask(
+        count: Int,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) -> Task<Void, Never>? {
+        guard !isRunningBenchmark else { return nil }
+        benchmarkGeneration &+= 1
+        let generation = benchmarkGeneration
+        isRunningBenchmark = true
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.benchmarkGeneration == generation {
+                    self.isRunningBenchmark = false
+                    self.benchmarkTask = nil
+                }
+            }
+            await self.executeBenchmarkBursts(
+                count: count,
+                tabID: tabID,
+                session: session,
+                generation: generation
+            )
+        }
+        benchmarkTask = task
+        return task
+    }
+
+    private func cancelBenchmarkTask() {
+        benchmarkGeneration &+= 1
+        benchmarkTask?.cancel()
+        benchmarkTask = nil
+        isRunningBenchmark = false
+    }
+
+    private func executeBenchmarkBursts(
+        count: Int,
+        tabID: FyreTabID,
+        session: FyreTabSession,
+        generation: UInt64
+    ) async {
         for _ in 0..<count {
             guard !Task.isCancelled,
+                  benchmarkGeneration == generation,
                   engine.session(for: tabID) === session,
                   let root = host.currentRoot(for: tabID)
             else {
                 break
             }
 
-            benchmarkBurstCount += 1
-            let ops = ShowcaseFixtures.buildBenchmarkBurstOps(burstIndex: benchmarkBurstCount, in: root)
+            let nextBurstIndex = benchmarkBurstCount + 1
+            let ops = ShowcaseFixtures.buildBenchmarkBurstOps(burstIndex: nextBurstIndex, in: root)
             guard !ops.isEmpty else { break }
 
-            if let latencyMs = await emitAndMeasureOps(
+            guard let latencyMs = await emitAndMeasureOps(
                 ops,
                 tabID: tabID,
                 session: session,
                 signpostBenchmark: true
-            ) {
-                benchmarkSamplesMs.append(latencyMs)
-                if benchmarkSamplesMs.count > Self.maxBenchmarkSamples {
-                    benchmarkSamplesMs.removeFirst(benchmarkSamplesMs.count - Self.maxBenchmarkSamples)
-                }
+            ) else {
+                // Timed out, cancelled, or session replaced — do not count an unapplied burst.
+                break
             }
+
+            guard !Task.isCancelled, benchmarkGeneration == generation else {
+                break
+            }
+
+            benchmarkBurstCount = nextBurstIndex
+            recordBenchmarkSample(latencyMs)
         }
 
-        if let updatedRoot = host.currentRoot(for: tabID) {
-            await syncBenchmarkHUDNodes(tabID: tabID, session: session, root: updatedRoot)
+        guard !Task.isCancelled,
+              benchmarkGeneration == generation,
+              engine.session(for: tabID) === session,
+              let updatedRoot = host.currentRoot(for: tabID)
+        else {
+            return
         }
+        await syncBenchmarkHUDNodes(tabID: tabID, session: session, root: updatedRoot)
+    }
+
+    private func recordBenchmarkSample(_ latencyMs: Double) {
+        var updated = benchmarkSamplesMs
+        updated.append(latencyMs)
+        if updated.count > Self.maxBenchmarkSamples {
+            updated.removeFirst(updated.count - Self.maxBenchmarkSamples)
+        }
+        benchmarkSamplesMs = updated
+    }
+
+    private func recomputeBenchmarkPercentiles() {
+        guard !benchmarkSamplesMs.isEmpty else {
+            benchmarkP50Ms = nil
+            benchmarkP95Ms = nil
+            return
+        }
+        let sorted = benchmarkSamplesMs.sorted()
+        let p50Index = min(max(Int(ceil(0.50 * Double(sorted.count))) - 1, 0), sorted.count - 1)
+        let p95Index = min(max(Int(ceil(0.95 * Double(sorted.count))) - 1, 0), sorted.count - 1)
+        benchmarkP50Ms = sorted[p50Index]
+        benchmarkP95Ms = sorted[p95Index]
     }
 
     private func resetBenchmark(tabID: FyreTabID, session: FyreTabSession) async {
-        guard !isRunningBenchmark else { return }
+        cancelBenchmarkTask()
         benchmarkSamplesMs.removeAll()
         benchmarkBurstCount = 0
         await loadAndMeasureVML(
@@ -1148,13 +1474,14 @@ public final class ShowcaseController {
         return nil
     }
 
+    @discardableResult
     private func loadAndMeasureVML(
         _ vml: String,
         into tabID: FyreTabID,
         session: FyreTabSession,
         url: URL,
         presentationHint: FyrePresentationHint?
-    ) async {
+    ) async -> FyreNodeID? {
         let startNanos = DispatchTime.now().uptimeNanoseconds
         guard let commit = host.loadVML(
             vml,
@@ -1162,14 +1489,16 @@ public final class ShowcaseController {
             url: url,
             presentationHint: presentationHint
         ) else {
-            return
+            return nil
         }
+        let loadedRootID = host.currentRoot(for: tabID)?.id
 
         let applied = await waitUntilApplied(sequence: commit.sequence, in: session, tabID: tabID)
         if applied {
             let endNanos = DispatchTime.now().uptimeNanoseconds
             latestCommitLatencyMs = Double(endNanos &- startNanos) / 1_000_000.0
         }
+        return loadedRootID
     }
 
     private func waitUntilApplied(

@@ -20,6 +20,181 @@ private final class AtomicCounter: Sendable {
             return current
         }
     }
+
+    var current: Int {
+        value.withLock { $0 }
+    }
+}
+
+/// Async mock host with controllable suspension gates for testing startup coalescing
+/// and mid-flight `openTab` cancellation / shutdown cleanup.
+private final class SlowAsyncMockHost: FyreEngineHost, Sendable {
+    private struct GateState: Sendable {
+        var startCalls: Int = 0
+        var startGate: CheckedContinuation<Void, Never>?
+        var startEntered: CheckedContinuation<Void, Never>?
+        var startWaitingCount: Int = 0
+        var releaseStartImmediately: Bool = true
+
+        var createTabGate: CheckedContinuation<Void, Never>?
+        var createTabEntered: CheckedContinuation<Void, Never>?
+        var holdCreateTab: Bool = false
+        var closedTabIDs: [FyreTabID] = []
+    }
+
+    private let inner = ProgrammaticMockHost()
+    private let gate = Mutex<GateState>(GateState())
+
+    var delegate: (any FyreHostDelegate)? {
+        get { inner.delegate }
+        set { inner.delegate = newValue }
+    }
+
+    var startCallCount: Int { gate.withLock { $0.startCalls } }
+    var openTabs: [FyreTabID] { inner.openTabs }
+    var closedTabIDs: [FyreTabID] { gate.withLock { $0.closedTabIDs } }
+
+    func blockStart() {
+        gate.withLock { $0.releaseStartImmediately = false }
+    }
+
+    func waitUntilStartEntered() async {
+        let alreadyEntered = gate.withLock { $0.startWaitingCount > 0 }
+        if alreadyEntered { return }
+        await withCheckedContinuation { cont in
+            let resumeNow = gate.withLock { state -> Bool in
+                if state.startWaitingCount > 0 {
+                    return true
+                }
+                state.startEntered = cont
+                return false
+            }
+            if resumeNow {
+                cont.resume()
+            }
+        }
+    }
+
+    func releaseStart() {
+        let cont = gate.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.releaseStartImmediately = true
+            let c = state.startGate
+            state.startGate = nil
+            return c
+        }
+        cont?.resume()
+    }
+
+    func blockCreateTab() {
+        gate.withLock { $0.holdCreateTab = true }
+    }
+
+    func waitUntilCreateTabEntered() async {
+        let alreadyEntered = gate.withLock { $0.createTabGate != nil }
+        if alreadyEntered { return }
+        await withCheckedContinuation { cont in
+            let resumeNow = gate.withLock { state -> Bool in
+                if state.createTabGate != nil {
+                    return true
+                }
+                state.createTabEntered = cont
+                return false
+            }
+            if resumeNow {
+                cont.resume()
+            }
+        }
+    }
+
+    func releaseCreateTab() {
+        let cont = gate.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.holdCreateTab = false
+            let c = state.createTabGate
+            state.createTabGate = nil
+            return c
+        }
+        cont?.resume()
+    }
+
+    func start() async throws {
+        let shouldWait = gate.withLock { state -> Bool in
+            state.startCalls += 1
+            if state.releaseStartImmediately {
+                return false
+            }
+            state.startWaitingCount += 1
+            return true
+        }
+        if shouldWait {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let (entered, releaseNow) = gate.withLock { state -> (CheckedContinuation<Void, Never>?, Bool) in
+                    if state.releaseStartImmediately {
+                        return (nil, true)
+                    }
+                    state.startGate = cont
+                    let e = state.startEntered
+                    state.startEntered = nil
+                    return (e, false)
+                }
+                if releaseNow {
+                    cont.resume()
+                } else {
+                    entered?.resume()
+                }
+            }
+        }
+        try await inner.start()
+    }
+
+    func shutdown() async {
+        await inner.shutdown()
+    }
+
+    func createTab(initialURL: URL?, geometry: GeometrySnapshot) async throws -> FyreTabID {
+        let shouldHold = gate.withLock { $0.holdCreateTab }
+        if shouldHold {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let (entered, releaseNow) = gate.withLock { state -> (CheckedContinuation<Void, Never>?, Bool) in
+                    if !state.holdCreateTab {
+                        return (nil, true)
+                    }
+                    state.createTabGate = cont
+                    let e = state.createTabEntered
+                    state.createTabEntered = nil
+                    return (e, false)
+                }
+                if releaseNow {
+                    cont.resume()
+                } else {
+                    entered?.resume()
+                }
+            }
+        }
+        return try await inner.createTab(initialURL: initialURL, geometry: geometry)
+    }
+
+    func closeTab(_ tabID: FyreTabID) async {
+        gate.withLock { $0.closedTabIDs.append(tabID) }
+        await inner.closeTab(tabID)
+    }
+
+    func navigate(tabID: FyreTabID, url: URL) async { await inner.navigate(tabID: tabID, url: url) }
+    func reload(tabID: FyreTabID) async { await inner.reload(tabID: tabID) }
+    func goBack(tabID: FyreTabID) async { await inner.goBack(tabID: tabID) }
+    func goForward(tabID: FyreTabID) async { await inner.goForward(tabID: tabID) }
+    func goHistory(tabID: FyreTabID, delta: Int) async { await inner.goHistory(tabID: tabID, delta: delta) }
+    func requestResync(tabID: FyreTabID) async { await inner.requestResync(tabID: tabID) }
+    func dispatchInput(tabID: FyreTabID, event: FyreInputEvent) async { await inner.dispatchInput(tabID: tabID, event: event) }
+    func respondToDialog(requestID: UInt64, response: FyreDialogResponse) async { await inner.respondToDialog(requestID: requestID, response: response) }
+    func notifyLayoutUpdated(tabID: FyreTabID) async { await inner.notifyLayoutUpdated(tabID: tabID) }
+    func setVisibility(tabID: FyreTabID, visible: Bool) async { await inner.setVisibility(tabID: tabID, visible: visible) }
+    func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async { await inner.setViewport(tabID: tabID, metrics: metrics) }
+    func setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) async { await inner.setCSSEnv(tabID: tabID, env: env) }
+    func setPreferences(_ preferences: FyreUserPreferences) async { await inner.setPreferences(preferences) }
+    func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async { await inner.notifyMemoryPressure(level) }
+    func flushStorage() async { await inner.flushStorage() }
+    func registerCapability(_ provider: any FyreCapabilityProvider) async { await inner.registerCapability(provider) }
+    func unregisterCapability(id: String) async { await inner.unregisterCapability(id: id) }
 }
 
 @MainActor
@@ -1067,6 +1242,229 @@ struct FyreEngineAndSessionTests {
                 .frame(width: 800, height: 500)
         )
         #expect(sheetRenderer.cgImage != nil)
+
+        await engine.shutdown()
+    }
+
+    // MARK: - Weak Session Lifecycle, Coalesced Start, FIFO Pump, Dialog Queue & Snapshot Preservation
+
+    @Test("FyreEngine and FyreTabSession deallocate cleanly WITHOUT calling shutdown() or closeTab()")
+    func engineAndSessionDeallocateWithoutShutdown() async throws {
+        let host = ProgrammaticMockHost()
+
+        let refs = try await runDropWithoutShutdownLifecycle(host: host)
+
+        let released = await waitUntil {
+            refs.engine == nil
+                && refs.session == nil
+                && refs.store == nil
+                && refs.rootNode == nil
+                && host.openTabs.isEmpty
+        }
+        #expect(released == true)
+        #expect(refs.engine == nil)
+        #expect(refs.session == nil)
+        #expect(refs.store == nil)
+        #expect(refs.rootNode == nil)
+        #expect(host.delegate == nil)
+        #expect(host.openTabs.isEmpty)
+    }
+
+    private func runDropWithoutShutdownLifecycle(host: ProgrammaticMockHost) async throws -> WeakLifecycleRefs {
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+        let root = FyreSubtreeNode(id: 1, kind: .document, children: [FyreSubtreeNode(id: 2, kind: .text, textValue: "Temp")])
+        host.emitOps(tabID: session.id, ops: [.resetDocument(root: root)])
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        return WeakLifecycleRefs(
+            engine: engine,
+            session: session,
+            store: session.store,
+            rootNode: session.store.root
+        )
+    }
+
+    @Test("Concurrent FyreEngine.start() calls coalesce into a single host.start() invocation")
+    func concurrentStartCallsCoalesce() async throws {
+        let host = SlowAsyncMockHost()
+        host.blockStart()
+        let engine = FyreEngine(host: host, registry: .standard())
+
+        let t1 = Task { try await engine.start() }
+        await host.waitUntilStartEntered()
+        let t2 = Task { try await engine.start() }
+        let t3 = Task { try await engine.start() }
+
+        await Task.yield()
+        #expect(host.startCallCount == 1)
+
+        host.releaseStart()
+        try await t1.value
+        try await t2.value
+        try await t3.value
+
+        #expect(host.startCallCount == 1)
+        #expect(engine.isStarted == true)
+        await engine.shutdown()
+    }
+
+    @Test("Cancelling openTab() mid-flight closes newly created host tab and throws CancellationError")
+    func cancelledOpenTabClosesHostTabWithoutLeak() async throws {
+        let host = SlowAsyncMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        try await engine.start()
+
+        host.blockCreateTab()
+        let openTask = Task { try await engine.openTab() }
+        await host.waitUntilCreateTabEntered()
+
+        openTask.cancel()
+        host.releaseCreateTab()
+
+        var caughtCancellation = false
+        do {
+            _ = try await openTask.value
+        } catch is CancellationError {
+            caughtCancellation = true
+        }
+        #expect(caughtCancellation == true)
+        #expect(host.openTabs.isEmpty)
+        #expect(host.closedTabIDs.count == 1)
+
+        await engine.shutdown()
+    }
+
+    @Test("Concurrent shutdown() during openTab() closes the tab and throws CancellationError")
+    func shutdownDuringOpenTabClosesHostTabAndCancels() async throws {
+        let host = SlowAsyncMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        try await engine.start()
+
+        host.blockCreateTab()
+        let openTask = Task { try await engine.openTab() }
+        await host.waitUntilCreateTabEntered()
+
+        let shutdownTask = Task { await engine.shutdown() }
+        await Task.yield()
+        host.releaseCreateTab()
+
+        var caughtCancellation = false
+        do {
+            _ = try await openTask.value
+        } catch is CancellationError {
+            caughtCancellation = true
+        }
+        await shutdownTask.value
+
+        #expect(caughtCancellation == true)
+        #expect(host.openTabs.isEmpty)
+        #expect(engine.isStarted == false)
+    }
+
+    @Test("Dialog requests queue strictly FIFO, promote on next turn, and dismiss on tab close")
+    func dialogQueueFIFOAndDismissOnInvalidate() async throws {
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+
+        let d1 = FyreDialogRequest(id: 101, tabID: session.id, kind: .alert(message: "First"))
+        let d2 = FyreDialogRequest(id: 102, tabID: session.id, kind: .confirm(message: "Second"))
+        let d3 = FyreDialogRequest(id: 103, tabID: session.id, kind: .prompt(message: "Third", defaultText: "abc"))
+
+        host.emitDialog(d1)
+        host.emitDialog(d2)
+        host.emitDialog(d3)
+
+        #expect(await waitUntil { session.activeDialog == d1 && session.pendingDialogCount == 2 } == true)
+
+        // Responding to #1 clears activeDialog immediately and promotes #2 on the next MainActor turn.
+        session.respondToDialog(.accepted(text: nil))
+        #expect(session.activeDialog == nil)
+        #expect(await waitUntil { session.activeDialog == d2 } == true)
+        #expect(session.pendingDialogCount == 1)
+
+        // Closing the tab while #2 is active and #3 is queued sends .dismissed for BOTH.
+        await engine.closeTab(session)
+        #expect(session.activeDialog == nil)
+        #expect(session.pendingDialogCount == 0)
+
+        let allResponded = await waitUntil { host.recordedDialogResponses.count == 3 }
+        #expect(allResponded == true)
+        #expect(host.recordedDialogResponses == [
+            .init(requestID: 101, response: .accepted(text: nil)),
+            .init(requestID: 102, response: .dismissed),
+            .init(requestID: 103, response: .dismissed),
+        ])
+
+        await engine.shutdown()
+    }
+
+    @Test("Serialized per-tab outbound pump delivers bursts of inputs to host in strict FIFO order")
+    func outboundPumpMaintainsStrictFIFOOrder() async throws {
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+
+        for index in 0..<25 {
+            session.dispatchCustomEvent(1, name: "evt-\(index)")
+        }
+
+        #expect(await waitUntil { host.recordedInputs.count == 25 } == true)
+        let names = host.recordedInputs.compactMap { recorded -> String? in
+            if case .customEvent(_, let name, _) = recorded.event { return name }
+            return nil
+        }
+        #expect(names == (0..<25).map { "evt-\($0)" })
+
+        await engine.shutdown()
+    }
+
+    @Test("Intervening incremental commits before navigation event preserve pendingOutgoingSnapshot and track lastFailedNavigationURL")
+    func interveningIncrementalCommitPreservesOutgoingSnapshotAndTracksFailedURL() async throws {
+        let host = ProgrammaticMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+
+        let url1 = try #require(URL(string: "https://fyre.local/page1"))
+        let url2 = try #require(URL(string: "https://fyre.local/page2"))
+        let brokenURL = try #require(URL(string: "https://fyre.local/404"))
+
+        // Initial page 1
+        let root1 = FyreSubtreeNode(
+            id: 1,
+            kind: .document,
+            children: [FyreSubtreeNode(id: 2, kind: .text, textValue: "Page One DOM")]
+        )
+        host.emitOps(tabID: session.id, ops: [.resetDocument(root: root1)], sequence: 1)
+        host.emitNavigation(
+            FyreNavigationEvent(tabID: session.id, kind: .committed, url: url1, entryIndex: 0, entryKey: "p1")
+        )
+        #expect(await waitUntil { session.navigation.rootEntry?.id == "p1" } == true)
+
+        // Page 2 reset commit arrives, followed by an incremental commit BEFORE page 2's navigation event!
+        let root2 = FyreSubtreeNode(
+            id: 10,
+            kind: .document,
+            children: [FyreSubtreeNode(id: 11, kind: .element, tagName: "VStack")]
+        )
+        host.emitOps(tabID: session.id, ops: [.resetDocument(root: root2)], sequence: 2)
+        host.emitOps(tabID: session.id, ops: [.setAttribute(nodeID: 11, name: "dataReady", value: "true")], sequence: 3)
+        host.emitNavigation(
+            FyreNavigationEvent(tabID: session.id, kind: .committed, url: url2, entryIndex: 1, entryKey: "p2")
+        )
+
+        #expect(await waitUntil { session.navigation.path.last?.id == "p2" } == true)
+        #expect(session.navigation.snapshot(for: "p1")?.toFyreNode().textContent == "Page One DOM")
+
+        // Navigation failure records lastFailedNavigationURL and clears on clearNavigationError().
+        host.emitNavigationFailure(tabID: session.id, url: brokenURL, errorDescription: "404 Not Found")
+        #expect(await waitUntil { session.lastFailedNavigationURL == brokenURL } == true)
+        #expect(session.lastNavigationError == "404 Not Found")
+
+        session.clearNavigationError()
+        #expect(session.lastFailedNavigationURL == nil)
+        #expect(session.lastNavigationError == nil)
 
         await engine.shutdown()
     }

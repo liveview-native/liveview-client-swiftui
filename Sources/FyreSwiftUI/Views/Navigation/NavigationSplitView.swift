@@ -9,7 +9,22 @@ import SwiftUI
 struct NavigationSplitView: View {
     let node: FyreNode
 
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+    @State private var columnVisibility: NavigationSplitViewVisibility
+
+    init(node: FyreNode) {
+        self.node = node
+        let initial = node.attributeValue(
+            for: "columnVisibility",
+            strategy: NavigationSplitViewVisibilityParseStrategy()
+        ) ?? .automatic
+        self._columnVisibility = State(initialValue: initial)
+    }
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
 
     private var requestedVisibility: NavigationSplitViewVisibility? {
         node.attributeValue(for: "columnVisibility", strategy: NavigationSplitViewVisibilityParseStrategy())
@@ -29,15 +44,26 @@ struct NavigationSplitView: View {
 
     var body: some View {
         splitViewContent
-            .onAppear {
-                if let requestedVisibility {
+            .onChange(of: node.attributeValue(for: "columnVisibility")) { _, newRaw in
+                if newRaw == nil {
+                    if columnVisibility != .automatic {
+                        columnVisibility = .automatic
+                    }
+                } else if let requestedVisibility, columnVisibility != requestedVisibility {
                     columnVisibility = requestedVisibility
                 }
             }
-            .onChange(of: node.attributeValue(for: "columnVisibility")) { _, _ in
-                if let requestedVisibility {
-                    columnVisibility = requestedVisibility
-                }
+            .onChange(of: columnVisibility) { _, newValue in
+                guard node.attributes["columnVisibility"] != nil else { return }
+                let currentAttrVisibility = requestedVisibility
+                guard newValue != currentAttrVisibility else { return }
+                let serialized = Self.serializeVisibility(newValue)
+                activeSession?.updateBinding(
+                    node.id,
+                    attributeName: "columnVisibility",
+                    value: serialized,
+                    eventName: "change"
+                )
             }
     }
 
@@ -46,59 +72,78 @@ struct NavigationSplitView: View {
         if hasContent {
             // 3-column layout: sidebar + content + detail
             SwiftUI.NavigationSplitView(columnVisibility: $columnVisibility) {
-                if hasSidebar {
-                    node.childrenViews(in: "sidebar")
-                } else {
-                    node.childrenViews()
+                SwiftUI.Group {
+                    if hasSidebar {
+                        node.childrenViews(in: "sidebar")
+                    } else {
+                        node.childrenViews()
+                    }
                 }
+                .environment(\.fyreStackAxis, nil)
             } content: {
                 node.childrenViews(in: "content")
+                    .environment(\.fyreStackAxis, nil)
             } detail: {
-                if hasDetail {
-                    node.childrenViews(in: "detail")
-                } else if hasSidebar {
-                    node.childrenViews()
-                } else {
-                    EmptyView()
+                SwiftUI.Group {
+                    if hasDetail {
+                        node.childrenViews(in: "detail")
+                    } else if hasSidebar {
+                        node.childrenViews()
+                    } else {
+                        EmptyView()
+                    }
                 }
+                .environment(\.fyreStackAxis, nil)
             }
         } else if hasSidebar || hasDetail {
             // 2-column layout with explicit template slots
             SwiftUI.NavigationSplitView(columnVisibility: $columnVisibility) {
-                if hasSidebar {
-                    node.childrenViews(in: "sidebar")
-                } else {
-                    node.childrenViews()
+                SwiftUI.Group {
+                    if hasSidebar {
+                        node.childrenViews(in: "sidebar")
+                    } else {
+                        node.childrenViews()
+                    }
                 }
+                .environment(\.fyreStackAxis, nil)
             } detail: {
-                if hasDetail {
-                    node.childrenViews(in: "detail")
-                } else {
-                    node.childrenViews()
+                SwiftUI.Group {
+                    if hasDetail {
+                        node.childrenViews(in: "detail")
+                    } else {
+                        node.childrenViews()
+                    }
                 }
+                .environment(\.fyreStackAxis, nil)
             }
         } else {
-            // Graceful fallback when template slots are omitted: assign positional children
-            let children = node.nonTemplateChildren()
+            // Graceful fallback when template slots are omitted: assign positional renderable children
+            let children = Self.positionalChildren(for: node)
             if children.count >= 3 {
                 SwiftUI.NavigationSplitView(columnVisibility: $columnVisibility) {
                     NodeView(node: children[0])
+                        .environment(\.fyreStackAxis, nil)
                 } content: {
                     NodeView(node: children[1])
+                        .environment(\.fyreStackAxis, nil)
                 } detail: {
-                    ForEach(children.dropFirst(2)) { child in
+                    ForEach(Array(children.dropFirst(2)), id: \.stableRenderID) { child in
                         NodeView(node: child)
                     }
+                    .environment(\.fyreStackAxis, nil)
                 }
             } else if children.count == 2 {
                 SwiftUI.NavigationSplitView(columnVisibility: $columnVisibility) {
                     NodeView(node: children[0])
+                        .environment(\.fyreStackAxis, nil)
                 } detail: {
                     NodeView(node: children[1])
+                        .environment(\.fyreStackAxis, nil)
                 }
             } else if let first = children.first {
                 SwiftUI.NavigationSplitView(columnVisibility: $columnVisibility) {
                     NodeView(node: first)
+                        .environment(\.fyreStackAxis, nil)
                 } detail: {
                     EmptyView()
                 }
@@ -111,11 +156,31 @@ struct NavigationSplitView: View {
             }
         }
     }
+
+    @MainActor
+    static func positionalChildren(for node: FyreNode) -> [FyreNode] {
+        node.renderableNonTemplateChildren()
+    }
+
+    static func serializeVisibility(_ visibility: NavigationSplitViewVisibility) -> String {
+        switch visibility {
+        case .all:
+            return "all"
+        case .doubleColumn:
+            return "doubleColumn"
+        case .detailOnly:
+            return "detailOnly"
+        case .automatic:
+            return "automatic"
+        default:
+            return "automatic"
+        }
+    }
 }
 
 struct NavigationSplitViewVisibilityParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> NavigationSplitViewVisibility {
-        switch value {
+        switch FyreContainerParsing.normalizeToken(value) {
         case "all":
             return .all
         case "doubleColumn":

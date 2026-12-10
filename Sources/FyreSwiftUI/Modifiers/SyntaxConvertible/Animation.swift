@@ -2,128 +2,183 @@ import SwiftUI
 import SwiftSyntax
 
 extension Animation: SyntaxConvertible {
+    private static func isValidAnimationBase(_ base: ExprSyntax?) -> Bool {
+        guard let base else { return true }
+        return base.as(DeclReferenceExprSyntax.self)?.baseName.text == "Animation"
+    }
+
+    private static func parseNonNegativeFinite(_ expr: ExprSyntax) -> Double? {
+        guard let value = Double(syntax: expr), value.isFinite, value >= 0 else {
+            return nil
+        }
+        return value
+    }
+
+    private static func parseFinite(_ expr: ExprSyntax) -> Double? {
+        guard let value = Double(syntax: expr), value.isFinite else {
+            return nil
+        }
+        return value
+    }
+
     public init?(syntax: some SyntaxProtocol) {
-        // Handle simple member access like .default, .easeIn, .easeOut, .easeInOut, .linear
+        // Handle simple member access like .default, .easeIn, Animation.spring
         if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
+           Self.isValidAnimationBase(memberAccess.base) {
             switch memberAccess.declName.baseName.text {
-            case "default":
-                self = .default
-            case "easeIn":
-                self = .easeIn
-            case "easeOut":
-                self = .easeOut
-            case "easeInOut":
-                self = .easeInOut
-            case "linear":
-                self = .linear
-            case "spring":
-                self = .spring
-            case "bouncy":
-                self = .bouncy
-            case "smooth":
-                self = .smooth
-            case "snappy":
-                self = .snappy
-            case "interactiveSpring":
-                self = .interactiveSpring
-            default:
-                return nil
+            case "default": self = .default
+            case "easeIn": self = .easeIn
+            case "easeOut": self = .easeOut
+            case "easeInOut": self = .easeInOut
+            case "linear": self = .linear
+            case "spring": self = .spring
+            case "bouncy": self = .bouncy
+            case "smooth": self = .smooth
+            case "snappy": self = .snappy
+            case "interactiveSpring": self = .interactiveSpring
+            default: return nil
             }
             return
         }
-        
-        // Handle function calls like .easeIn(duration: 0.5), .spring(duration: 0.3, bounce: 0.2)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
-            if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-               memberAccess.base == nil {
-                let methodName = memberAccess.declName.baseName.text
-                
+
+        // Handle function calls like .easeIn(duration: 0.5), .spring(bounce: 0.3), .bouncy(extraBounce: 0.2)
+        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
+           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
+           Self.isValidAnimationBase(memberAccess.base) {
+            let methodName = memberAccess.declName.baseName.text
+
+            switch methodName {
+            case "easeIn", "easeOut", "easeInOut", "linear":
+                let duration: Double?
+                if let durationArg = functionCall.argument(named: "duration") {
+                    guard functionCall.arguments.count == 1,
+                          let parsed = Self.parseNonNegativeFinite(durationArg.expression) else {
+                        return nil
+                    }
+                    duration = parsed
+                } else {
+                    guard functionCall.arguments.isEmpty else { return nil }
+                    duration = nil
+                }
+
                 switch methodName {
                 case "easeIn":
-                    if let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) }) {
-                        self = .easeIn(duration: duration)
-                    } else {
-                        self = .easeIn
-                    }
-                    return
+                    self = duration.map { .easeIn(duration: $0) } ?? .easeIn
                 case "easeOut":
-                    if let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) }) {
-                        self = .easeOut(duration: duration)
-                    } else {
-                        self = .easeOut
-                    }
-                    return
+                    self = duration.map { .easeOut(duration: $0) } ?? .easeOut
                 case "easeInOut":
-                    if let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) }) {
-                        self = .easeInOut(duration: duration)
-                    } else {
-                        self = .easeInOut
-                    }
-                    return
+                    self = duration.map { .easeInOut(duration: $0) } ?? .easeInOut
                 case "linear":
-                    if let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) }) {
-                        self = .linear(duration: duration)
-                    } else {
-                        self = .linear
-                    }
-                    return
-                case "spring":
-                    let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) })
-                    let bounce = functionCall.argument(named: "bounce").flatMap({ Double(syntax: $0.expression) })
-                    let blendDuration = functionCall.argument(named: "blendDuration").flatMap({ Double(syntax: $0.expression) }) ?? 0
-                    
-                    if let duration = duration {
-                        self = .spring(duration: duration, bounce: bounce ?? 0, blendDuration: blendDuration)
-                    } else {
-                        self = .spring
-                    }
-                    return
-                case "bouncy":
-                    let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) })
-                    let extraBounce = functionCall.argument(named: "extraBounce").flatMap({ Double(syntax: $0.expression) })
-                    
-                    if let duration = duration, let extraBounce = extraBounce {
-                        self = .bouncy(duration: duration, extraBounce: extraBounce)
-                    } else if let duration = duration {
-                        self = .bouncy(duration: duration)
-                    } else {
-                        self = .bouncy
-                    }
-                    return
-                case "smooth":
-                    let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) })
-                    let extraBounce = functionCall.argument(named: "extraBounce").flatMap({ Double(syntax: $0.expression) })
-                    
-                    if let duration = duration, let extraBounce = extraBounce {
-                        self = .smooth(duration: duration, extraBounce: extraBounce)
-                    } else if let duration = duration {
-                        self = .smooth(duration: duration)
-                    } else {
-                        self = .smooth
-                    }
-                    return
-                case "snappy":
-                    let duration = functionCall.argument(named: "duration").flatMap({ Double(syntax: $0.expression) })
-                    let extraBounce = functionCall.argument(named: "extraBounce").flatMap({ Double(syntax: $0.expression) })
-                    
-                    if let duration = duration, let extraBounce = extraBounce {
-                        self = .snappy(duration: duration, extraBounce: extraBounce)
-                    } else if let duration = duration {
-                        self = .snappy(duration: duration)
-                    } else {
-                        self = .snappy
-                    }
-                    return
-                case "interactiveSpring":
-                    self = .interactiveSpring
-                    return
+                    self = duration.map { .linear(duration: $0) } ?? .linear
                 default:
                     return nil
                 }
+                return
+
+            case "spring":
+                var duration: Double?
+                var bounce: Double?
+                var blendDuration: Double?
+                for arg in functionCall.arguments {
+                    switch arg.label?.text {
+                    case "duration":
+                        guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
+                        duration = v
+                    case "bounce":
+                        guard let v = Self.parseFinite(arg.expression) else { return nil }
+                        bounce = v
+                    case "blendDuration":
+                        guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
+                        blendDuration = v
+                    default:
+                        return nil
+                    }
+                }
+                if duration == nil && bounce == nil && blendDuration == nil {
+                    self = .spring
+                } else {
+                    self = .spring(
+                        duration: duration ?? 0.5,
+                        bounce: bounce ?? 0.0,
+                        blendDuration: blendDuration ?? 0.0
+                    )
+                }
+                return
+
+            case "bouncy", "smooth", "snappy":
+                var duration: Double?
+                var extraBounce: Double?
+                for arg in functionCall.arguments {
+                    switch arg.label?.text {
+                    case "duration":
+                        guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
+                        duration = v
+                    case "extraBounce":
+                        guard let v = Self.parseFinite(arg.expression) else { return nil }
+                        extraBounce = v
+                    default:
+                        return nil
+                    }
+                }
+                switch methodName {
+                case "bouncy":
+                    if duration == nil && extraBounce == nil {
+                        self = .bouncy
+                    } else {
+                        self = .bouncy(duration: duration ?? 0.5, extraBounce: extraBounce ?? 0.0)
+                    }
+                case "smooth":
+                    if duration == nil && extraBounce == nil {
+                        self = .smooth
+                    } else {
+                        self = .smooth(duration: duration ?? 0.5, extraBounce: extraBounce ?? 0.0)
+                    }
+                case "snappy":
+                    if duration == nil && extraBounce == nil {
+                        self = .snappy
+                    } else {
+                        self = .snappy(duration: duration ?? 0.5, extraBounce: extraBounce ?? 0.0)
+                    }
+                default:
+                    return nil
+                }
+                return
+
+            case "interactiveSpring":
+                var duration: Double?
+                var extraBounce: Double?
+                var blendDuration: Double?
+                for arg in functionCall.arguments {
+                    switch arg.label?.text {
+                    case "duration":
+                        guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
+                        duration = v
+                    case "extraBounce":
+                        guard let v = Self.parseFinite(arg.expression) else { return nil }
+                        extraBounce = v
+                    case "blendDuration":
+                        guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
+                        blendDuration = v
+                    default:
+                        return nil
+                    }
+                }
+                if duration == nil && extraBounce == nil && blendDuration == nil {
+                    self = .interactiveSpring
+                } else {
+                    self = .interactiveSpring(
+                        duration: duration ?? 0.15,
+                        extraBounce: extraBounce ?? 0.0,
+                        blendDuration: blendDuration ?? 0.0
+                    )
+                }
+                return
+
+            default:
+                return nil
             }
         }
-        
+
         return nil
     }
 }

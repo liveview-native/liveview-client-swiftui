@@ -14,6 +14,15 @@ struct Button: View {
     let node: FyreNode
 
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
+    private var isDisabled: Bool {
+        FyreControlHelpers.isDisabled(node)
+    }
 
     private var role: ButtonRole? {
         node.attributeValue(for: "role", strategy: .buttonRole)
@@ -21,8 +30,9 @@ struct Button: View {
 
     var body: some View {
         SwiftUI.Button(role: role) {
-            if let session {
-                session.activate(node.id)
+            guard !isDisabled else { return }
+            if let activeSession {
+                activeSession.activate(node.id)
             } else {
                 FyreDiagnostics.emit(
                     severity: .error,
@@ -36,7 +46,9 @@ struct Button: View {
             }
         } label: {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
+        .disabled(isDisabled)
     }
 }
 
@@ -49,7 +61,8 @@ struct ButtonRoleParseStrategy: ParseStrategy {
     typealias ParseOutput = ButtonRole
 
     func parse(_ value: String) throws -> ButtonRole {
-        let normalizedValue = value.hasPrefix(".") ? String(value.dropFirst()) : value
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedValue = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
 
         switch normalizedValue {
         case "cancel":

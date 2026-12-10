@@ -306,7 +306,14 @@ struct FyreElementRegistryTests {
         #expect(registry.resolveViewModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) != nil)
         #expect(registry.resolveViewModifier(named: "frame", syntax: makeCallSyntax(name: "frame")) != nil)
         #expect(registry.resolveViewModifier(named: "bold", syntax: makeCallSyntax(name: "bold")) != nil)
-        #expect(registry.resolveViewModifier(named: "font", syntax: makeCallSyntax(name: "font")) != nil)
+        let bodyFontArg = LabeledExprSyntax(
+            expression: MemberAccessExprSyntax(
+                period: .periodToken(),
+                declName: DeclReferenceExprSyntax(baseName: .identifier("body"))
+            )
+        )
+        #expect(registry.resolveViewModifier(named: "font", syntax: makeCallSyntax(name: "font", arguments: [bodyFontArg])) != nil)
+        #expect(registry.resolveViewModifier(named: "font", syntax: makeCallSyntax(name: "font")) == nil)
         #expect(registry.resolveViewModifier(named: "hidden", syntax: makeCallSyntax(name: "hidden")) != nil)
         #expect(registry.resolveViewModifier(named: "clipped", syntax: makeCallSyntax(name: "clipped")) != nil)
 
@@ -320,7 +327,13 @@ struct FyreElementRegistryTests {
 
         #expect(registry.resolveTextModifier(named: "bold", syntax: makeCallSyntax(name: "bold")) != nil)
         #expect(registry.resolveTextModifier(named: "italic", syntax: makeCallSyntax(name: "italic")) != nil)
-        #expect(registry.resolveTextModifier(named: "font", syntax: makeCallSyntax(name: "font")) != nil)
+        let bodyFontArg = LabeledExprSyntax(
+            expression: MemberAccessExprSyntax(
+                period: .periodToken(),
+                declName: DeclReferenceExprSyntax(baseName: .identifier("body"))
+            )
+        )
+        #expect(registry.resolveTextModifier(named: "font", syntax: makeCallSyntax(name: "font", arguments: [bodyFontArg])) != nil)
         #expect(registry.resolveTextModifier(named: "underline", syntax: makeCallSyntax(name: "underline")) != nil)
         #expect(registry.resolveTextModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) == nil)
 
@@ -505,5 +518,71 @@ struct FyreElementRegistryTests {
         #expect(registry.resolveTextModifier(named: "bold", syntax: makeCallSyntax(name: "bold")) == nil)
         #expect(registry.resolveImageModifier(named: "resizable", syntax: makeCallSyntax(name: "resizable")) == nil)
         #expect(registry.resolveShapeModifier(named: "fill", syntax: makeCallSyntax(name: "fill")) == nil)
+    }
+
+    @Test("renderViewResult distinguishes .rendered, .failedFallback, and .unknown")
+    func renderViewResultDistinguishesOutcomes() {
+        let registry = FyreElementRegistry()
+        registry.registerView("Healthy") { _ in SwiftUI.Text("OK") }
+        registry.registerThrowingView("Broken") { _ in throw RegistryTestError() }
+
+        let healthyResult = registry.renderViewResult(for: FyreNode(id: 1, kind: .element, tagName: "Healthy"))
+        if case .rendered = healthyResult {
+            // Expected
+        } else {
+            Issue.record("Expected .rendered for Healthy")
+        }
+
+        var errorCaptured = false
+        let brokenResult = registry.renderViewResult(for: FyreNode(id: 2, kind: .element, tagName: "Broken")) { _ in
+            errorCaptured = true
+        }
+        #expect(errorCaptured == true)
+        if case .failedFallback = brokenResult {
+            // Expected
+        } else {
+            Issue.record("Expected .failedFallback for throwing Broken builder")
+        }
+
+        let unknownResult = registry.renderViewResult(for: FyreNode(id: 3, kind: .element, tagName: "Missing"))
+        if case .unknown = unknownResult {
+            // Expected
+        } else {
+            Issue.record("Expected .unknown for unregistered tag")
+        }
+    }
+
+    @Test("suggestedViewTag resolves case mismatches in O(1) via lowercased index")
+    func suggestedViewTagUsesLowercasedIndex() {
+        let registry = FyreElementRegistry.standard()
+        #expect(registry.suggestedViewTag(for: "vstack") == "VStack")
+        #expect(registry.suggestedViewTag(for: "NAVIGATIONSTACK") == "NavigationStack")
+        #expect(registry.suggestedViewTag(for: "textfield") == "TextField")
+        #expect(registry.suggestedViewTag(for: "CompletelyUnknownTag") == nil)
+    }
+
+    @Test("modifierGeneration increments on registration and re-registering same type deduplicates while keeping latest precedence")
+    func modifierGenerationAndSameTypeDeduplication() throws {
+        let registry = FyreElementRegistry()
+        #expect(registry.modifierGeneration == 0)
+
+        registry.registerViewModifier(CustomTagViewModifierA.self)
+        #expect(registry.modifierGeneration == 1)
+
+        registry.registerViewModifier(CustomTagViewModifierB.self)
+        #expect(registry.modifierGeneration == 2)
+
+        // Re-registering A moves A to top precedence without accumulating duplicates.
+        registry.registerViewModifier(CustomTagViewModifierA.self)
+        #expect(registry.modifierGeneration == 3)
+
+        let call = makeCallSyntax(name: "customAccent")
+        let resolved = try #require(registry.resolveViewModifier(named: "customAccent", syntax: call))
+        #expect((resolved.modifier as? CustomTagViewModifierA)?.tag == "A")
+
+        registry.registerTextModifier(CustomTextModifierA.self)
+        registry.registerImageModifier(CustomImageModifierA.self)
+        registry.registerShapeModifier(CustomShapeModifierA.self)
+        #expect(registry.modifierGeneration == 6)
     }
 }

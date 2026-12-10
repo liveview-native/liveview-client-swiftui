@@ -12,6 +12,7 @@ struct ToolbarTitleMenu: CustomizableToolbarContent {
     var body: some CustomizableToolbarContent {
         SwiftUI.ToolbarTitleMenu {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

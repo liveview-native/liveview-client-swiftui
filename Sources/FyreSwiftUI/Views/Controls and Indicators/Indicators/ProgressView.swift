@@ -10,7 +10,7 @@ import FyreBridge
 ///
 /// ## Attributes
 /// * `value`
-/// * `total`
+/// * `total` / `max`
 /// * `timerInterval:start` / `timerIntervalStart`
 /// * `timerInterval:end` / `timerIntervalEnd`
 /// * `countsDown`
@@ -21,86 +21,224 @@ import FyreBridge
 struct ProgressView: View {
     let node: FyreNode
 
-    private var timerIntervalStart: Date? {
-        let raw = node.attributeValue(for: "timerInterval:start")
-            ?? node.attributeValue(for: "timerIntervalStart")
-        return raw.flatMap(FyreDateParsing.parseISO8601DateTime)
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
     }
 
-    private var timerIntervalEnd: Date? {
-        let raw = node.attributeValue(for: "timerInterval:end")
-            ?? node.attributeValue(for: "timerIntervalEnd")
-        return raw.flatMap(FyreDateParsing.parseISO8601DateTime)
+    private func resolveTimerInterval() -> ClosedRange<Date>? {
+        let start = node.attributeValue(for: "timerInterval:start").flatMap(FyreDateParsing.parseISO8601DateTime)
+            ?? node.attributeValue(for: "timerIntervalStart").flatMap(FyreDateParsing.parseISO8601DateTime)
+        let end = node.attributeValue(for: "timerInterval:end").flatMap(FyreDateParsing.parseISO8601DateTime)
+            ?? node.attributeValue(for: "timerIntervalEnd").flatMap(FyreDateParsing.parseISO8601DateTime)
+
+        guard let start, let end,
+              start.timeIntervalSinceReferenceDate.isFinite,
+              end.timeIntervalSinceReferenceDate.isFinite else {
+            return nil
+        }
+
+        if start > end {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Normalized inverted ProgressView timerInterval (start > end).",
+                hint: "Ensure 'timerInterval:start' is earlier than or equal to 'timerInterval:end'.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "progress-timer-inv:\(node.id):\(start.timeIntervalSinceReferenceDate):\(end.timeIntervalSinceReferenceDate)",
+                deferSessionRecord: true
+            )
+            return end...start
+        }
+        return start...end
     }
 
     private var countsDown: Bool {
         node.boolAttribute("countsDown")
     }
 
-    private var value: Double? {
+    private func resolveValue() -> Double? {
         if case let .numeric(val, _, _, _) = node.controlState {
-            return val.isFinite ? val : nil
+            if val.isFinite {
+                return val
+            }
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-finite ProgressView control state value (\(val)).",
+                hint: "Provide a finite number for <ProgressView> value.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "progress-val-state:\(node.id)",
+                deferSessionRecord: true
+            )
+            return nil
         }
-        return FyreNumberParsing.parseDouble(node.attributeValue(for: "value"))
+        return FyreNumberParsing.parseFiniteDouble(node: node, attribute: "value", session: activeSession)
     }
 
-    private var total: Double {
-        guard let parsed = FyreNumberParsing.parseDouble(node.attributeValue(for: "total")),
-              parsed.isFinite,
-              parsed > 0 else {
+    private func resolveTotal() -> Double {
+        if case let .numeric(_, _, maxVal?, _) = node.controlState {
+            if maxVal.isFinite && maxVal > 0 {
+                return maxVal
+            }
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-positive ProgressView max control state (\(maxVal)) — fell back to 1.0.",
+                hint: "Provide a finite positive total/max value (> 0) for <ProgressView>.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "progress-total-state:\(node.id):\(maxVal)",
+                deferSessionRecord: true
+            )
+            return 1.0
+        }
+
+        let parsed = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "total", session: activeSession)
+            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "max", session: activeSession)
+        guard let parsed else { return 1.0 }
+        guard parsed > 0 else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored non-positive ProgressView total=\"\(parsed)\" (must be > 0) — fell back to 1.0.",
+                hint: "Provide a positive total value (> 0) on <ProgressView>.",
+                node: node,
+                session: activeSession,
+                dedupeKey: "progress-total:\(node.id):\(parsed)",
+                deferSessionRecord: true
+            )
             return 1.0
         }
         return parsed
     }
 
+    private func bucketChildren() -> (label: [FyreNode], currentValue: [FyreNode]) {
+        var label: [FyreNode] = []
+        var currentValue: [FyreNode] = []
+        for child in node.children {
+            switch child.attributes["template"] {
+            case nil, "label":
+                label.append(child)
+            case "currentValueLabel":
+                currentValue.append(child)
+            default:
+                break
+            }
+        }
+        return (label, currentValue)
+    }
+
     var body: some View {
+        let buckets = bucketChildren()
+        let hasLabel = !buckets.label.isEmpty
+        let hasCurrent = !buckets.currentValue.isEmpty
+
         SwiftUI.Group {
-            if let timerIntervalStart,
-               let timerIntervalEnd,
-               timerIntervalStart.timeIntervalSinceReferenceDate.isFinite,
-               timerIntervalEnd.timeIntervalSinceReferenceDate.isFinite,
-               timerIntervalStart <= timerIntervalEnd
-            {
-                if node.hasTemplate("currentValueLabel") {
+            if let interval = resolveTimerInterval() {
+                switch (hasLabel, hasCurrent) {
+                case (false, false):
                     SwiftUI.ProgressView(
-                        timerInterval: timerIntervalStart...timerIntervalEnd,
+                        timerInterval: interval,
+                        countsDown: countsDown
+                    )
+                case (true, false):
+                    SwiftUI.ProgressView(
+                        timerInterval: interval,
                         countsDown: countsDown
                     ) {
-                        node.childrenViews(in: "label", default: true)
-                    } currentValueLabel: {
-                        node.childrenViews(in: "currentValueLabel", default: false)
+                        ForEach(buckets.label, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
                     }
-                } else {
+                case (false, true):
                     SwiftUI.ProgressView(
-                        timerInterval: timerIntervalStart...timerIntervalEnd,
+                        timerInterval: interval,
                         countsDown: countsDown
                     ) {
-                        node.childrenViews(in: "label", default: true)
+                        EmptyView()
+                    } currentValueLabel: {
+                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
+                    }
+                case (true, true):
+                    SwiftUI.ProgressView(
+                        timerInterval: interval,
+                        countsDown: countsDown
+                    ) {
+                        ForEach(buckets.label, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
+                    } currentValueLabel: {
+                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
                     }
                 }
-            } else if let value, value.isFinite {
-                let safeTotal = (total.isFinite && total > 0) ? total : 1.0
+            } else if let value = resolveValue() {
+                let safeTotal = resolveTotal()
                 let clampedValue = min(max(value, 0), safeTotal)
-                if node.hasTemplate("currentValueLabel") {
+                switch (hasLabel, hasCurrent) {
+                case (false, false):
+                    SwiftUI.ProgressView(
+                        value: clampedValue,
+                        total: safeTotal
+                    )
+                case (true, false):
                     SwiftUI.ProgressView(
                         value: clampedValue,
                         total: safeTotal
                     ) {
-                        node.childrenViews(in: "label", default: true)
-                    } currentValueLabel: {
-                        node.childrenViews(in: "currentValueLabel", default: false)
+                        ForEach(buckets.label, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
                     }
-                } else {
+                case (false, true):
                     SwiftUI.ProgressView(
                         value: clampedValue,
                         total: safeTotal
                     ) {
-                        node.childrenViews(in: "label", default: true)
+                        EmptyView()
+                    } currentValueLabel: {
+                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
+                    }
+                case (true, true):
+                    SwiftUI.ProgressView(
+                        value: clampedValue,
+                        total: safeTotal
+                    ) {
+                        ForEach(buckets.label, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
+                    } currentValueLabel: {
+                        ForEach(buckets.currentValue, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
                     }
                 }
             } else {
-                SwiftUI.ProgressView {
-                    node.childrenViews(in: "label", default: true)
+                // Evaluate total even when value is invalid (e.g. value="NaN" total="0")
+                // so invalid total diagnostics are still surfaced.
+                let _ = resolveTotal()
+                if hasLabel {
+                    SwiftUI.ProgressView {
+                        ForEach(buckets.label, id: \.stableRenderID) { child in
+                            NodeView(node: child)
+                        }
+                    }
+                } else {
+                    SwiftUI.ProgressView()
                 }
             }
         }

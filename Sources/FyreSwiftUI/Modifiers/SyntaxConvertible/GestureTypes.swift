@@ -36,7 +36,6 @@ public enum ParsedCoordinateSpace: Sendable, Equatable {
     case named(String)
 
     /// Convert to SwiftUI's CoordinateSpace for use with gestures.
-    @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
     var coordinateSpace: CoordinateSpace {
         switch self {
         case .local:
@@ -70,7 +69,8 @@ extension ParsedCoordinateSpace: SyntaxConvertible {
            let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
            memberAccess.base == nil,
            memberAccess.declName.baseName.text == "named",
-           let name = functionCall.arguments.first.flatMap({ String(syntax: $0.expression) }) {
+           functionCall.arguments.count == 1,
+           let name = functionCall.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) {
             self = .named(name)
             return
         }
@@ -115,28 +115,42 @@ public struct ParsedGesture: Sendable {
 }
 
 extension ParsedGesture: SyntaxConvertible {
+    private static func parseCallbackEventName(_ expr: ExprSyntax) -> String? {
+        if let name = expr.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            return name
+        }
+        return String(syntax: expr)
+    }
+
     public init?(syntax: some SyntaxProtocol) {
         guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
             return nil
         }
 
-        // Parse the gesture chain, collecting onChanged/onEnded along the way
+        // Walk up the chain iteratively to collect onChanged/onEnded calls
         var onChanged: String? = nil
         var onEnded: String? = nil
         var currentSyntax: FunctionCallExprSyntax = functionCall
 
-        // Walk up the chain to find onChanged/onEnded calls
         while let memberAccess = currentSyntax.calledExpression.as(MemberAccessExprSyntax.self),
               let baseFunctionCall = memberAccess.base?.as(FunctionCallExprSyntax.self) {
             let methodName = memberAccess.declName.baseName.text
 
             if methodName == "onChanged" {
-                onChanged = currentSyntax.arguments.first
-                    .flatMap { $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }
+                guard currentSyntax.arguments.count == 1,
+                      let arg = currentSyntax.unlabeledArgument(at: 0),
+                      let eventName = Self.parseCallbackEventName(arg.expression) else {
+                    return nil
+                }
+                onChanged = eventName
                 currentSyntax = baseFunctionCall
             } else if methodName == "onEnded" {
-                onEnded = currentSyntax.arguments.first
-                    .flatMap { $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }
+                guard currentSyntax.arguments.count == 1,
+                      let arg = currentSyntax.unlabeledArgument(at: 0),
+                      let eventName = Self.parseCallbackEventName(arg.expression) else {
+                    return nil
+                }
+                onEnded = eventName
                 currentSyntax = baseFunctionCall
             } else {
                 break
@@ -154,47 +168,95 @@ extension ParsedGesture: SyntaxConvertible {
 }
 
 extension ParsedGesture.BaseGesture: SyntaxConvertible {
+    private enum CompositionKind {
+        case sequenced
+        case simultaneous
+        case exclusive
+    }
+
+    private enum ParseStep {
+        case parse(ExprSyntax)
+        case compose(CompositionKind)
+    }
+
     public init?(syntax: some SyntaxProtocol) {
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+        guard let rootExpr = syntax.as(ExprSyntax.self) else {
             return nil
         }
 
-        // Check if this is a composed gesture (method call on another gesture)
-        if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           let baseGesture = memberAccess.base.flatMap({ ParsedGesture.BaseGesture(syntax: $0) }) {
-            let methodName = memberAccess.declName.baseName.text
+        // Iteratively parse composed gesture trees using an explicit work stack (zero recursion).
+        let maxNodes = 64
+        var processedNodes = 0
+        var workStack: [ParseStep] = [.parse(rootExpr)]
+        var valueStack: [ParsedGesture.BaseGesture] = []
 
-            switch methodName {
-            case "sequenced":
-                guard let beforeArg = functionCall.argument(named: "before"),
-                      let secondGesture = ParsedGesture.BaseGesture(syntax: beforeArg.expression) else {
+        while let step = workStack.popLast() {
+            switch step {
+            case .compose(let kind):
+                guard valueStack.count >= 2 else { return nil }
+                let second = valueStack.removeLast()
+                let first = valueStack.removeLast()
+                switch kind {
+                case .sequenced:
+                    valueStack.append(.sequenced(first: first, second: second))
+                case .simultaneous:
+                    valueStack.append(.simultaneous(first: first, second: second))
+                case .exclusive:
+                    valueStack.append(.exclusive(first: first, second: second))
+                }
+
+            case .parse(let expr):
+                processedNodes += 1
+                guard processedNodes <= maxNodes,
+                      let functionCall = expr.as(FunctionCallExprSyntax.self) else {
                     return nil
                 }
-                self = .sequenced(first: baseGesture, second: secondGesture)
-                return
 
-            case "simultaneously":
-                guard let withArg = functionCall.argument(named: "with"),
-                      let secondGesture = ParsedGesture.BaseGesture(syntax: withArg.expression) else {
+                // Check if this is a composed gesture (method call on another gesture)
+                if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
+                   let baseExpr = memberAccess.base {
+                    let methodName = memberAccess.declName.baseName.text
+                    let kind: CompositionKind
+                    let secondExpr: ExprSyntax
+
+                    switch methodName {
+                    case "sequenced":
+                        guard let beforeArg = functionCall.argument(named: "before") else { return nil }
+                        kind = .sequenced
+                        secondExpr = beforeArg.expression
+                    case "simultaneously":
+                        guard let withArg = functionCall.argument(named: "with") else { return nil }
+                        kind = .simultaneous
+                        secondExpr = withArg.expression
+                    case "exclusively":
+                        guard let beforeArg = functionCall.argument(named: "before") else { return nil }
+                        kind = .exclusive
+                        secondExpr = beforeArg.expression
+                    default:
+                        return nil
+                    }
+
+                    // Push in reverse order so LIFO evaluates `first`, then `second`, then `.compose(kind)`.
+                    workStack.append(.compose(kind))
+                    workStack.append(.parse(secondExpr))
+                    workStack.append(.parse(baseExpr))
+                    continue
+                }
+
+                guard let simple = Self.parseSimpleGesture(functionCall) else {
                     return nil
                 }
-                self = .simultaneous(first: baseGesture, second: secondGesture)
-                return
-
-            case "exclusively":
-                guard let beforeArg = functionCall.argument(named: "before"),
-                      let secondGesture = ParsedGesture.BaseGesture(syntax: beforeArg.expression) else {
-                    return nil
-                }
-                self = .exclusive(first: baseGesture, second: secondGesture)
-                return
-
-            default:
-                return nil
+                valueStack.append(simple)
             }
         }
 
-        // Simple gesture: DragGesture(), TapGesture(count: 2), etc.
+        guard valueStack.count == 1, let result = valueStack.first else {
+            return nil
+        }
+        self = result
+    }
+
+    private static func parseSimpleGesture(_ functionCall: FunctionCallExprSyntax) -> ParsedGesture.BaseGesture? {
         guard let calledExpr = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) else {
             return nil
         }
@@ -206,18 +268,18 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
             let minimumDistance = rawMinDistance.isFinite ? max(0, rawMinDistance) : 10
             let coordinateSpace = functionCall.argument(named: "coordinateSpace")
                 .flatMap({ ParsedCoordinateSpace(syntax: $0.expression) }) ?? .local
-            self = .drag(minimumDistance: minimumDistance, coordinateSpace: coordinateSpace)
+            return .drag(minimumDistance: minimumDistance, coordinateSpace: coordinateSpace)
 
         case "MagnificationGesture", "MagnifyGesture":
             let rawDelta = functionCall.argument(named: "minimumScaleDelta")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 0.01
             let delta = rawDelta.isFinite ? max(0, rawDelta) : 0.01
-            self = .magnification(minimumScaleDelta: delta)
+            return .magnification(minimumScaleDelta: delta)
 
         case "RotationGesture", "RotateGesture":
             let delta = functionCall.argument(named: "minimumAngleDelta")
                 .flatMap({ Angle(syntax: $0.expression) }) ?? .degrees(1)
-            self = .rotation(minimumAngleDelta: delta)
+            return .rotation(minimumAngleDelta: delta)
 
         case "LongPressGesture":
             let rawDuration = functionCall.argument(named: "minimumDuration")
@@ -226,13 +288,13 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
             let rawMaxDistance = functionCall.argument(named: "maximumDistance")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
             let maxDistance = rawMaxDistance.isFinite ? max(0, rawMaxDistance) : 10
-            self = .longPress(minimumDuration: duration, maximumDistance: maxDistance)
+            return .longPress(minimumDuration: duration, maximumDistance: maxDistance)
 
         case "TapGesture":
             let rawCount = functionCall.argument(named: "count")
                 .flatMap({ Int(syntax: $0.expression) }) ?? 1
             let count = max(1, rawCount)
-            self = .tap(count: count)
+            return .tap(count: count)
 
         default:
             return nil
@@ -254,9 +316,9 @@ extension ParsedGesture {
     private func makeGestureFromBase(_ base: BaseGesture, node: FyreNode, session: FyreTabSession) -> AnyGesture<Void> {
         switch base {
         #if !os(tvOS)
-        case .drag(let minimumDistance, _):
+        case .drag(let minimumDistance, let coordinateSpace):
             return AnyGesture(
-                DragGesture(minimumDistance: minimumDistance)
+                DragGesture(minimumDistance: minimumDistance, coordinateSpace: coordinateSpace.coordinateSpace)
                     .onChanged { value in
                         dispatchEvent(onChanged ?? "drag", node: node, session: session, detail: [
                             "location": ["x": value.location.x, "y": value.location.y],
@@ -344,10 +406,10 @@ extension ParsedGesture {
     private func makeSequencedGesture(first: BaseGesture, second: BaseGesture, node: FyreNode, session: FyreTabSession) -> AnyGesture<Void> {
         #if !os(tvOS)
         if case .longPress(let duration, let maxDistance) = first,
-           case .drag(let minDistance, _) = second {
+           case .drag(let minDistance, let coordinateSpace) = second {
             return AnyGesture(
                 LongPressGesture(minimumDuration: duration, maximumDistance: maxDistance)
-                    .sequenced(before: DragGesture(minimumDistance: minDistance))
+                    .sequenced(before: DragGesture(minimumDistance: minDistance, coordinateSpace: coordinateSpace.coordinateSpace))
                     .onChanged { value in
                         switch value {
                         case .first(true):
@@ -381,10 +443,10 @@ extension ParsedGesture {
         }
 
         if case .tap(let count) = first,
-           case .drag(let minDistance, _) = second {
+           case .drag(let minDistance, let coordinateSpace) = second {
             return AnyGesture(
                 TapGesture(count: count)
-                    .sequenced(before: DragGesture(minimumDistance: minDistance))
+                    .sequenced(before: DragGesture(minimumDistance: minDistance, coordinateSpace: coordinateSpace.coordinateSpace))
                     .onEnded { value in
                         if case .second((), let drag) = value, let drag {
                             dispatchEvent(onEnded ?? "sequencedGestureEnd", node: node, session: session, detail: [
@@ -450,10 +512,10 @@ extension ParsedGesture {
             )
         }
 
-        if case .drag(let minDistance, _) = first,
+        if case .drag(let minDistance, let coordinateSpace) = first,
            case .rotation(let angleDelta) = second {
             return AnyGesture(
-                DragGesture(minimumDistance: minDistance)
+                DragGesture(minimumDistance: minDistance, coordinateSpace: coordinateSpace.coordinateSpace)
                     .simultaneously(with: RotationGesture(minimumAngleDelta: angleDelta))
                     .onChanged { value in
                         var detail: [String: Any] = [:]
@@ -477,10 +539,10 @@ extension ParsedGesture {
             )
         }
 
-        if case .drag(let minDistance, _) = first,
+        if case .drag(let minDistance, let coordinateSpace) = first,
            case .magnification(let scaleDelta) = second {
             return AnyGesture(
-                DragGesture(minimumDistance: minDistance)
+                DragGesture(minimumDistance: minDistance, coordinateSpace: coordinateSpace.coordinateSpace)
                     .simultaneously(with: MagnificationGesture(minimumScaleDelta: scaleDelta))
                     .onChanged { value in
                         var detail: [String: Any] = [:]

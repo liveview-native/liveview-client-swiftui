@@ -18,6 +18,15 @@ struct ShareLink: View {
     let node: FyreNode
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeModifierParser: ModifierParser? {
+        modifierParser ?? fyreContext.modifierParser
+    }
+
+    private var isDisabled: Bool {
+        FyreControlHelpers.isDisabled(node)
+    }
 
     private var subject: String? {
         node.attributeValue(for: "subject")
@@ -36,7 +45,7 @@ struct ShareLink: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let data = trimmed.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+           let decoded = try? FyreControlHelpers.jsonDecoder.decode([String].self, from: data) {
             return decoded
         }
         return trimmed
@@ -45,193 +54,216 @@ struct ShareLink: View {
             .filter { !$0.isEmpty }
     }
 
-    private var labelNodes: [FyreNode] {
-        node.childNodes(in: "label", default: true).filter { child in
+    private func bucketChildren() -> (labels: [FyreNode], previews: [FyreNode]) {
+        var labels: [FyreNode] = []
+        var previews: [FyreNode] = []
+        for child in node.children {
             if child.kind == .element && child.tagName == "SharePreview" {
-                return false
+                previews.append(child)
+                continue
+            }
+            let template = child.attributes["template"]
+            guard template == nil || template == "label" else { continue }
+            if child.kind == .comment {
+                continue
             }
             if child.kind == .text && child.textValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return false
+                continue
             }
-            return true
+            labels.append(child)
         }
+        return (labels, previews)
     }
 
     var body: some View {
         #if !os(tvOS)
-        let useDefaultLabel = labelNodes.isEmpty
+        let buckets = bucketChildren()
+        let useDefaultLabel = buckets.labels.isEmpty
         let subjectText = subject.map(SwiftUI.Text.init)
         let messageText = message.map(SwiftUI.Text.init)
 
-        if let items, !items.isEmpty {
-            let previews = previews(for: items)
-            if useDefaultLabel {
-                switch previews {
-                case nil:
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    )
-                case let .titled(titles):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(titles.value(for: shareItem))
-                    }
-                case let .complete(titles, images, icons):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(
-                            titles.value(for: shareItem),
-                            image: images.value(for: shareItem),
-                            icon: icons.value(for: shareItem)
+        SwiftUI.Group {
+            if let items, !items.isEmpty {
+                let previews = Self.resolvePreviews(
+                    for: items,
+                    in: node,
+                    previewNodes: buckets.previews,
+                    modifierParser: activeModifierParser
+                )
+                if useDefaultLabel {
+                    switch previews {
+                    case nil:
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
                         )
+                    case let .titled(titles):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(titles.value(for: shareItem))
+                        }
+                    case let .complete(titles, images, icons):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(
+                                titles.value(for: shareItem),
+                                image: images.value(for: shareItem),
+                                icon: icons.value(for: shareItem)
+                            )
+                        }
+                    case let .imageOnly(titles, images):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(
+                                titles.value(for: shareItem),
+                                image: images.value(for: shareItem)
+                            )
+                        }
+                    case let .iconOnly(titles, icons):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(
+                                titles.value(for: shareItem),
+                                icon: icons.value(for: shareItem)
+                            )
+                        }
                     }
-                case let .imageOnly(titles, images):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(
-                            titles.value(for: shareItem),
-                            image: images.value(for: shareItem)
-                        )
-                    }
-                case let .iconOnly(titles, icons):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(
-                            titles.value(for: shareItem),
-                            icon: icons.value(for: shareItem)
-                        )
-                    }
-                }
-            } else {
-                switch previews {
-                case nil:
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) {
-                        label
-                    }
-                case let .titled(titles):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(titles.value(for: shareItem))
-                    } label: {
-                        label
-                    }
-                case let .complete(titles, images, icons):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(
-                            titles.value(for: shareItem),
-                            image: images.value(for: shareItem),
-                            icon: icons.value(for: shareItem)
-                        )
-                    } label: {
-                        label
-                    }
-                case let .imageOnly(titles, images):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(
-                            titles.value(for: shareItem),
-                            image: images.value(for: shareItem)
-                        )
-                    } label: {
-                        label
-                    }
-                case let .iconOnly(titles, icons):
-                    SwiftUI.ShareLink(
-                        items: items,
-                        subject: subjectText,
-                        message: messageText
-                    ) { shareItem in
-                        SharePreview(
-                            titles.value(for: shareItem),
-                            icon: icons.value(for: shareItem)
-                        )
-                    } label: {
-                        label
-                    }
-                }
-            }
-        } else if let item, !item.isEmpty {
-            let previewBranch = previews(for: [item])
-            if let shareURL = parsedShareURL(from: item) {
-                if let previewBranch {
-                    singleItemShareLinkWithPreview(
-                        item: shareURL,
-                        previewKey: item,
-                        previewBranch: previewBranch,
-                        useDefaultLabel: useDefaultLabel,
-                        subject: subjectText,
-                        message: messageText
-                    )
-                } else if useDefaultLabel {
-                    SwiftUI.ShareLink(
-                        item: shareURL,
-                        subject: subjectText,
-                        message: messageText
-                    )
                 } else {
-                    SwiftUI.ShareLink(
-                        item: shareURL,
-                        subject: subjectText,
-                        message: messageText
-                    ) {
-                        label
+                    switch previews {
+                    case nil:
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) {
+                            labelView(buckets.labels)
+                        }
+                    case let .titled(titles):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(titles.value(for: shareItem))
+                        } label: {
+                            labelView(buckets.labels)
+                        }
+                    case let .complete(titles, images, icons):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(
+                                titles.value(for: shareItem),
+                                image: images.value(for: shareItem),
+                                icon: icons.value(for: shareItem)
+                            )
+                        } label: {
+                            labelView(buckets.labels)
+                        }
+                    case let .imageOnly(titles, images):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(
+                                titles.value(for: shareItem),
+                                image: images.value(for: shareItem)
+                            )
+                        } label: {
+                            labelView(buckets.labels)
+                        }
+                    case let .iconOnly(titles, icons):
+                        SwiftUI.ShareLink(
+                            items: items,
+                            subject: subjectText,
+                            message: messageText
+                        ) { shareItem in
+                            SharePreview(
+                                titles.value(for: shareItem),
+                                icon: icons.value(for: shareItem)
+                            )
+                        } label: {
+                            labelView(buckets.labels)
+                        }
                     }
                 }
-            } else {
-                if let previewBranch {
-                    singleItemShareLinkWithPreview(
-                        item: item,
-                        previewKey: item,
-                        previewBranch: previewBranch,
-                        useDefaultLabel: useDefaultLabel,
-                        subject: subjectText,
-                        message: messageText
-                    )
-                } else if useDefaultLabel {
-                    SwiftUI.ShareLink(
-                        item: item,
-                        subject: subjectText,
-                        message: messageText
-                    )
+            } else if let item, !item.isEmpty {
+                let previewBranch = Self.resolvePreviews(
+                    for: [item],
+                    in: node,
+                    previewNodes: buckets.previews,
+                    modifierParser: activeModifierParser
+                )
+                if let shareURL = Self.parsedShareURL(from: item) {
+                    if let previewBranch {
+                        singleItemShareLinkWithPreview(
+                            item: shareURL,
+                            previewKey: item,
+                            previewBranch: previewBranch,
+                            labelNodes: buckets.labels,
+                            subject: subjectText,
+                            message: messageText
+                        )
+                    } else if useDefaultLabel {
+                        SwiftUI.ShareLink(
+                            item: shareURL,
+                            subject: subjectText,
+                            message: messageText
+                        )
+                    } else {
+                        SwiftUI.ShareLink(
+                            item: shareURL,
+                            subject: subjectText,
+                            message: messageText
+                        ) {
+                            labelView(buckets.labels)
+                        }
+                    }
                 } else {
-                    SwiftUI.ShareLink(
-                        item: item,
-                        subject: subjectText,
-                        message: messageText
-                    ) {
-                        label
+                    if let previewBranch {
+                        singleItemShareLinkWithPreview(
+                            item: item,
+                            previewKey: item,
+                            previewBranch: previewBranch,
+                            labelNodes: buckets.labels,
+                            subject: subjectText,
+                            message: messageText
+                        )
+                    } else if useDefaultLabel {
+                        SwiftUI.ShareLink(
+                            item: item,
+                            subject: subjectText,
+                            message: messageText
+                        )
+                    } else {
+                        SwiftUI.ShareLink(
+                            item: item,
+                            subject: subjectText,
+                            message: messageText
+                        ) {
+                            labelView(buckets.labels)
+                        }
                     }
                 }
             }
         }
+        .disabled(isDisabled)
         #else
         EmptyView()
         #endif
@@ -243,11 +275,11 @@ struct ShareLink: View {
         item: T,
         previewKey: String,
         previewBranch: PreviewBranch<String>,
-        useDefaultLabel: Bool,
+        labelNodes: [FyreNode],
         subject: SwiftUI.Text?,
         message: SwiftUI.Text?
     ) -> some View {
-        if useDefaultLabel {
+        if labelNodes.isEmpty {
             switch previewBranch {
             case let .titled(titles):
                 SwiftUI.ShareLink(
@@ -297,7 +329,7 @@ struct ShareLink: View {
                     message: message,
                     preview: SharePreview(titles.value(for: previewKey))
                 ) {
-                    label
+                    labelView(labelNodes)
                 }
             case let .complete(titles, images, icons):
                 SwiftUI.ShareLink(
@@ -310,7 +342,7 @@ struct ShareLink: View {
                         icon: icons.value(for: previewKey)
                     )
                 ) {
-                    label
+                    labelView(labelNodes)
                 }
             case let .imageOnly(titles, images):
                 SwiftUI.ShareLink(
@@ -322,7 +354,7 @@ struct ShareLink: View {
                         image: images.value(for: previewKey)
                     )
                 ) {
-                    label
+                    labelView(labelNodes)
                 }
             case let .iconOnly(titles, icons):
                 SwiftUI.ShareLink(
@@ -334,17 +366,17 @@ struct ShareLink: View {
                         icon: icons.value(for: previewKey)
                     )
                 ) {
-                    label
+                    labelView(labelNodes)
                 }
             }
         }
     }
     #endif
 
-    private func parsedShareURL(from raw: String) -> URL? {
+    static func parsedShareURL(from raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed),
-              let scheme = url.scheme, !scheme.isEmpty else {
+              let scheme = url.scheme?.lowercased(), !scheme.isEmpty else {
             return nil
         }
         if scheme == "http" || scheme == "https" {
@@ -353,13 +385,14 @@ struct ShareLink: View {
         return url
     }
 
-    private var label: some View {
-        ForEach(labelNodes) { child in
+    @ViewBuilder
+    private func labelView(_ nodes: [FyreNode]) -> some View {
+        ForEach(nodes, id: \.stableRenderID) { child in
             NodeView(node: child)
         }
     }
 
-    private enum PreviewBranch<Item: Hashable> {
+    enum PreviewBranch<Item: Hashable> {
         struct Properties<Property> {
             let values: [Item: Property]
             let fallback: Property
@@ -389,17 +422,34 @@ struct ShareLink: View {
         let icon: SwiftUI.Image?
     }
 
-    private func previews(for items: [String]) -> PreviewBranch<String>? {
-        var previews: ([String: PreviewData], default: PreviewData?) = node.children
-            .filter { $0.kind == .element && $0.tagName == "SharePreview" }
+    @MainActor
+    static func resolvePreviews(
+        for items: [String],
+        in node: FyreNode,
+        previewNodes: [FyreNode]? = nil,
+        modifierParser parser: ModifierParser? = nil
+    ) -> PreviewBranch<String>? {
+        let sharePreviews = previewNodes ?? node.children.filter {
+            $0.kind == .element && $0.tagName == "SharePreview"
+        }
+
+        var previews: ([String: PreviewData], default: PreviewData?) = sharePreviews
             .reduce(into: ([:], default: nil)) { pairs, element in
                 let title = element.attributeValue(for: "title") ?? ""
                 let image = element.children
-                    .first { $0.attributeValue(for: "template") == "image" }
-                    .flatMap { ImageView(node: $0).imageContent(using: modifierParser) }
+                    .first {
+                        $0.kind == .element
+                            && $0.tagName == "Image"
+                            && $0.attributeValue(for: "template") == "image"
+                    }
+                    .flatMap { ImageView(node: $0).imageContent(using: parser) }
                 let icon = element.children
-                    .first { $0.attributeValue(for: "template") == "icon" }
-                    .flatMap { ImageView(node: $0).imageContent(using: modifierParser) }
+                    .first {
+                        $0.kind == .element
+                            && $0.tagName == "Image"
+                            && $0.attributeValue(for: "template") == "icon"
+                    }
+                    .flatMap { ImageView(node: $0).imageContent(using: parser) }
 
                 let data = PreviewData(title: title, image: image, icon: icon)
                 if let itemKey = element.attributeValue(for: "item") {
@@ -411,22 +461,24 @@ struct ShareLink: View {
 
         guard !previews.0.isEmpty || previews.1 != nil else { return nil }
 
-        if previews.default == nil && Set(previews.0.keys) != Set(items) {
+        let itemSet = Set(items)
+        if previews.default == nil && !itemSet.isSubset(of: previews.0.keys) {
             previews.default = PreviewData(title: "", image: nil, icon: nil)
         }
 
-        let allSharePreviews = Array(previews.0.values) + (previews.default.map { [$0] } ?? [])
-        let hasAllImages = allSharePreviews.allSatisfy { $0.image != nil }
-        let hasAllIcons = allSharePreviews.allSatisfy { $0.icon != nil }
+        let effectivePreviews: [PreviewData] = items.compactMap { previews.0[$0] ?? previews.default }
+        let hasAllImages = !effectivePreviews.isEmpty && effectivePreviews.allSatisfy { $0.image != nil }
+        let hasAllIcons = !effectivePreviews.isEmpty && effectivePreviews.allSatisfy { $0.icon != nil }
 
-        let titleFallback = previews.default?.title ?? previews.0.values.first?.title ?? ""
+        let referencedEntries = previews.0.filter { itemSet.contains($0.key) }
+        let titleFallback = previews.default?.title ?? referencedEntries.values.first?.title ?? previews.0.values.first?.title ?? ""
         let titles = PreviewBranch<String>.Properties(
-            previews.0.mapValues(\.title),
+            referencedEntries.mapValues(\.title),
             fallback: titleFallback
         )
 
-        let imageValues = previews.0.compactMapValues(\.image)
-        let iconValues = previews.0.compactMapValues(\.icon)
+        let imageValues = referencedEntries.compactMapValues(\.image)
+        let iconValues = referencedEntries.compactMapValues(\.icon)
         let fallbackImage = previews.default?.image ?? imageValues.values.first
         let fallbackIcon = previews.default?.icon ?? iconValues.values.first
 

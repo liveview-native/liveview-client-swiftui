@@ -21,7 +21,7 @@ extension AccessibilityTraits: SyntaxConvertible {
             var combined = AccessibilityTraits()
             for element in arrayExpr.elements {
                 if let trait = AccessibilityTraits(syntax: element.expression) {
-                    combined.insert(trait)
+                    _ = combined.insert(trait)
                 } else {
                     return nil
                 }

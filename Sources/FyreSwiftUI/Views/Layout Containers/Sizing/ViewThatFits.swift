@@ -16,6 +16,7 @@ struct ViewThatFits: View {
     var body: some View {
         SwiftUI.ViewThatFits(in: axes) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

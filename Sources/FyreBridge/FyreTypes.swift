@@ -46,7 +46,45 @@ public enum FyreControlState: Sendable, Equatable {
 }
 
 /// Immutable snapshot of a node and its descendant subtree emitted in a ``RenderCommit``.
+///
+/// Children are stored inside a reference-counted box with an iterative `deinit` so
+/// dropping deeply nested trees (depth 2,000+) on 512 KB cooperative pool threads
+/// never triggers recursive destructor stack overflows (`SIGBUS`).
 public struct FyreSubtreeNode: Sendable, Equatable {
+    private final class ChildrenBox: @unchecked Sendable {
+        var children: [FyreSubtreeNode]
+
+        init(_ children: [FyreSubtreeNode]) {
+            self.children = children
+        }
+
+        deinit {
+            guard !children.isEmpty else { return }
+            var stack: [ChildrenBox] = []
+            var current = children
+            children.removeAll(keepingCapacity: false)
+            for child in current {
+                if let box = child.childrenBox {
+                    stack.append(box)
+                }
+            }
+            current.removeAll(keepingCapacity: false)
+
+            while var box = stack.popLast() {
+                if isKnownUniquelyReferenced(&box) {
+                    var nested = box.children
+                    box.children.removeAll(keepingCapacity: false)
+                    for child in nested {
+                        if let childBox = child.childrenBox {
+                            stack.append(childBox)
+                        }
+                    }
+                    nested.removeAll(keepingCapacity: false)
+                }
+            }
+        }
+    }
+
     public let id: FyreNodeID
     public let kind: FyreNodeKind
     public let tagName: String
@@ -54,7 +92,11 @@ public struct FyreSubtreeNode: Sendable, Equatable {
     public let attributes: [String: String]
     public let controlState: FyreControlState
     public let interactionStates: FyreInteractionStates
-    public let children: [FyreSubtreeNode]
+    private let childrenBox: ChildrenBox?
+
+    public var children: [FyreSubtreeNode] {
+        childrenBox?.children ?? []
+    }
 
     public init(
         id: FyreNodeID,
@@ -73,7 +115,31 @@ public struct FyreSubtreeNode: Sendable, Equatable {
         self.attributes = attributes
         self.controlState = controlState
         self.interactionStates = interactionStates
-        self.children = children
+        self.childrenBox = children.isEmpty ? nil : ChildrenBox(children)
+    }
+
+    /// Iterative equality comparison that avoids call-stack recursion on deep trees.
+    public static func == (lhs: FyreSubtreeNode, rhs: FyreSubtreeNode) -> Bool {
+        var stack: [(FyreSubtreeNode, FyreSubtreeNode)] = [(lhs, rhs)]
+        while let (a, b) = stack.popLast() {
+            guard a.id == b.id,
+                  a.kind == b.kind,
+                  a.tagName == b.tagName,
+                  a.textValue == b.textValue,
+                  a.attributes == b.attributes,
+                  a.controlState == b.controlState,
+                  a.interactionStates == b.interactionStates,
+                  a.children.count == b.children.count
+            else {
+                return false
+            }
+            if !a.children.isEmpty {
+                for index in a.children.indices.reversed() {
+                    stack.append((a.children[index], b.children[index]))
+                }
+            }
+        }
+        return true
     }
 }
 
@@ -318,10 +384,12 @@ public struct FyreRect: Sendable, Equatable {
 
     /// Returns `true` when `(px, py)` lies within the half-open bounds `[x, x + width) × [y, y + height)`.
     public func contains(x px: Double, y py: Double) -> Bool {
-        guard width > 0, height > 0 else {
+        guard x.isFinite, y.isFinite, width.isFinite, height.isFinite,
+              px.isFinite, py.isFinite,
+              width > 0, height > 0 else {
             return false
         }
-        return px >= x && px < x + width && py >= y && py < y + height
+        return px >= x && (px - x) < width && py >= y && (py - y) < height
     }
 }
 

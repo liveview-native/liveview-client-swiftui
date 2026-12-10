@@ -31,15 +31,146 @@ extension FyreElementRegistry {
     }
 }
 
-// MARK: - Shared Control Parsing Utilities
+// MARK: - Shared Control Helpers
 
 struct FyreControlParseError: Error {}
 
+enum FyreControlHelpers {
+    @MainActor
+    static let jsonDecoder = JSONDecoder()
+
+    @MainActor
+    static func isDisabled(_ node: FyreNode) -> Bool {
+        node.interactionStates.contains(.disabled) || node.boolAttribute("disabled")
+    }
+
+    @MainActor
+    static func activeURL(for session: FyreTabSession?) -> URL? {
+        guard let navigation = session?.navigation else { return nil }
+        return navigation.activeFullScreenCover?.url
+            ?? navigation.activeSheet?.url
+            ?? navigation.path.last?.url
+            ?? navigation.rootEntry?.url
+    }
+
+    static func resolveURL(_ raw: String?, relativeTo baseURL: URL?) -> URL? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let baseURL, let resolved = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
+            return resolved
+        }
+        return URL(string: trimmed)
+    }
+}
+
+/// Reconciles local text input drafts with echoed `.setControlState` commits so
+/// rapid keystrokes (`"a"` -> `"ab"`) and CJK/IME compositions are never clobbered
+/// while focused, while still allowing external server resets and unfocused syncs.
+struct FyreTextDraftState: Equatable {
+    private static let maxRecentSentHistory = 32
+
+    var draftText: String = ""
+    var hasLocalDraft: Bool = false
+    var pendingLocalEdits: Int = 0
+    private(set) var recentSentTexts: [String] = []
+    private var expectingOptimisticSync: Bool = false
+
+    func displayedText(authoritative: String) -> String {
+        hasLocalDraft ? draftText : authoritative
+    }
+
+    mutating func syncFromAuthoritative(_ text: String) {
+        draftText = text
+        hasLocalDraft = true
+        pendingLocalEdits = 0
+        recentSentTexts.removeAll()
+        expectingOptimisticSync = false
+    }
+
+    /// Records a local edit from SwiftUI `Binding.set`.
+    /// Returns `true` when the edit should be dispatched to `session.editControl`.
+    mutating func applyLocalEdit(
+        _ newValue: String,
+        authoritative: String,
+        isDisabled: Bool,
+        hasSession: Bool
+    ) -> Bool {
+        guard !isDisabled else { return false }
+        let displayed = displayedText(authoritative: authoritative)
+        guard newValue != displayed || newValue != authoritative else {
+            return false
+        }
+        draftText = newValue
+        hasLocalDraft = true
+
+        guard hasSession else {
+            pendingLocalEdits = 0
+            recentSentTexts.removeAll()
+            expectingOptimisticSync = false
+            return false
+        }
+
+        recentSentTexts.append(newValue)
+        if recentSentTexts.count > Self.maxRecentSentHistory {
+            recentSentTexts.removeFirst(recentSentTexts.count - Self.maxRecentSentHistory)
+        }
+        pendingLocalEdits = recentSentTexts.count
+        // FyreTabSession.editControl synchronously mirrors the edit onto node.controlState,
+        // which triggers `.onChange(of: currentText)` with `newValue` before the host echoes.
+        expectingOptimisticSync = (newValue != authoritative)
+        return true
+    }
+
+    mutating func handleAuthoritativeChange(_ updatedText: String, isFocused: Bool) {
+        if !isFocused {
+            syncFromAuthoritative(updatedText)
+            return
+        }
+        if expectingOptimisticSync && updatedText == draftText {
+            expectingOptimisticSync = false
+            return
+        }
+        if updatedText == draftText {
+            if let idx = recentSentTexts.firstIndex(of: updatedText) {
+                recentSentTexts.removeSubrange(...idx)
+            }
+            pendingLocalEdits = recentSentTexts.count
+            return
+        }
+        if let idx = recentSentTexts.firstIndex(of: updatedText) {
+            // Stale echoed commit from an earlier local edit — ignore so draft/IME is preserved.
+            recentSentTexts.removeSubrange(...idx)
+            pendingLocalEdits = recentSentTexts.count
+            return
+        }
+        // Genuine external update while focused (not one of our in-flight echoes).
+        syncFromAuthoritative(updatedText)
+    }
+
+    mutating func handleBlur() {
+        pendingLocalEdits = 0
+        recentSentTexts.removeAll()
+        expectingOptimisticSync = false
+    }
+}
+
+// MARK: - Numeric Parsing Utilities
+
 enum FyreNumberParsing {
+    private static func isHexFloatLiteral(_ trimmed: String) -> Bool {
+        var slice = trimmed[...]
+        if slice.first == "+" || slice.first == "-" {
+            slice = slice.dropFirst()
+        }
+        return slice.hasPrefix("0x") || slice.hasPrefix("0X")
+    }
+
     static func parseDouble(_ raw: String?) -> Double? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
+              !isHexFloatLiteral(trimmed),
               let value = Double(trimmed),
               value.isFinite else {
             return nil
@@ -48,57 +179,148 @@ enum FyreNumberParsing {
     }
 
     static func parseFiniteCGFloat(_ raw: String?) -> CGFloat? {
-        parseDouble(raw).map { CGFloat($0) }
+        guard let value = parseDouble(raw) else { return nil }
+        let cgValue = CGFloat(value)
+        return cgValue.isFinite ? cgValue : nil
     }
 
     static func parseNonNegativeCGFloat(_ raw: String?) -> CGFloat? {
         guard let value = parseDouble(raw), value >= 0 else { return nil }
-        return CGFloat(value)
+        let cgValue = CGFloat(value)
+        return cgValue.isFinite ? cgValue : nil
+    }
+
+    /// Parses a finite decimal `Double` attribute on `node`, emitting `FYRE-ATTR-001`
+    /// if the attribute is present, non-empty, and invalid (e.g. `NaN`, `inf`, hex float, or non-numeric).
+    @MainActor
+    static func parseFiniteDouble(
+        node: FyreNode,
+        attribute: String,
+        session: FyreTabSession?
+    ) -> Double? {
+        guard let raw = node.attributeValue(for: attribute) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let value = parseDouble(trimmed) {
+            return value
+        }
+
+        FyreDiagnostics.emit(
+            severity: .warning,
+            category: .attribute,
+            code: "FYRE-ATTR-001",
+            message: "Ignored invalid numeric attribute \(attribute)=\"\(trimmed)\" (expected a finite decimal number).",
+            hint: "Provide a finite decimal number for '\(attribute)' instead of '\(trimmed)'.",
+            node: node,
+            session: session,
+            dedupeKey: "attr-num:\(node.id):\(attribute):\(trimmed)",
+            deferSessionRecord: true
+        )
+        return nil
+    }
+
+    /// Parses a finite non-negative `CGFloat` attribute on `node`, emitting `FYRE-ATTR-001`
+    /// when invalid, negative, or out of finite `CGFloat` range.
+    @MainActor
+    static func parseNonNegativeCGFloat(
+        node: FyreNode,
+        attribute: String,
+        session: FyreTabSession?,
+        clampNegativeToZero: Bool = false
+    ) -> CGFloat? {
+        guard let value = parseFiniteDouble(node: node, attribute: attribute, session: session) else {
+            return nil
+        }
+        if value < 0 {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: clampNegativeToZero
+                    ? "Clamped negative attribute \(attribute)=\"\(value)\" to 0 (must be >= 0)."
+                    : "Ignored negative attribute \(attribute)=\"\(value)\" (must be >= 0).",
+                hint: "Provide a non-negative value (>= 0) for '\(attribute)'.",
+                node: node,
+                session: session,
+                dedupeKey: "attr-nonneg:\(node.id):\(attribute):\(value)",
+                deferSessionRecord: true
+            )
+            return clampNegativeToZero ? 0 : nil
+        }
+
+        let cgValue = CGFloat(value)
+        guard cgValue.isFinite else {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: "Ignored out-of-range attribute \(attribute)=\"\(value)\" (exceeds finite CGFloat range).",
+                hint: "Provide a smaller finite number for '\(attribute)'.",
+                node: node,
+                session: session,
+                dedupeKey: "attr-cgfloat:\(node.id):\(attribute):\(value)",
+                deferSessionRecord: true
+            )
+            return nil
+        }
+        return cgValue
     }
 }
 
+// MARK: - Date Parsing Utilities
+
 enum FyreDateParsing {
-    /// Parses ISO-8601 timestamps (including fractional seconds, UTC `Z`, numeric offsets,
-    /// Elixir space-separated timestamps, naive datetimes treated as UTC, and `yyyy-MM-dd` dates).
+    private static let fractionalISO8601Style = Date.ISO8601FormatStyle(
+        includingFractionalSeconds: true,
+        timeZone: .gmt
+    )
+    private static let standardISO8601Style = Date.ISO8601FormatStyle(
+        includingFractionalSeconds: false,
+        timeZone: .gmt
+    )
+
+    /// Parses ISO-8601 timestamps (including fractional seconds, lowercase `t`/`z`, UTC `Z`,
+    /// numeric offsets, Elixir space-separated timestamps, naive datetimes treated as UTC,
+    /// and exact `yyyy-MM-dd` calendar dates).
     static func parseISO8601DateTime(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let normalized: String
-        if trimmed.count >= 11 {
-            let idx = trimmed.index(trimmed.startIndex, offsetBy: 10)
-            if trimmed[idx] == " " {
-                var copy = trimmed
-                copy.replaceSubrange(idx...idx, with: "T")
-                normalized = copy
-            } else {
-                normalized = trimmed
+        var normalized = trimmed
+        if normalized.count >= 11 {
+            let idx = normalized.index(normalized.startIndex, offsetBy: 10)
+            let sep = normalized[idx]
+            if sep == " " || sep == "t" {
+                normalized.replaceSubrange(idx...idx, with: "T")
             }
-        } else {
-            normalized = trimmed
+        }
+        if normalized.contains("T"), normalized.hasSuffix("z") {
+            let lastIdx = normalized.index(before: normalized.endIndex)
+            normalized.replaceSubrange(lastIdx...lastIdx, with: "Z")
         }
 
-        let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true, timeZone: .gmt)
-        if let date = try? fractionalStyle.parse(normalized) {
+        if let date = try? fractionalISO8601Style.parse(normalized) {
             return date
         }
 
-        let standardStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: false, timeZone: .gmt)
-        if let date = try? standardStyle.parse(normalized) {
+        if let date = try? standardISO8601Style.parse(normalized) {
             return date
         }
 
         if normalized.contains("T"), !hasTimezoneSuffix(normalized) {
             let utcString = normalized + "Z"
-            if let date = try? fractionalStyle.parse(utcString) {
+            if let date = try? fractionalISO8601Style.parse(utcString) {
                 return date
             }
-            if let date = try? standardStyle.parse(utcString) {
+            if let date = try? standardISO8601Style.parse(utcString) {
                 return date
             }
         }
 
-        if let components = parseCalendarDateComponents(normalized),
+        // Only fall back to local calendar date when the string is an exact 10-char `yyyy-MM-dd`.
+        if normalized.count == 10,
+           let components = parseCalendarDateComponents(normalized),
            let date = Calendar.current.date(from: components) {
             return date
         }
@@ -108,18 +330,22 @@ enum FyreDateParsing {
 
     /// Formats a `Date` as an ISO-8601 UTC string (e.g. `2023-03-14T15:19:26Z`).
     static func formatISO8601DateTime(_ date: Date) -> String {
-        Date.ISO8601FormatStyle(includingFractionalSeconds: false, timeZone: .gmt).format(date)
+        standardISO8601Style.format(date)
     }
 
-    /// Parses a `yyyy-MM-dd` date string (or ISO-8601 prefix) into local calendar `DateComponents`
-    /// compatible with `SwiftUI.MultiDatePicker`.
+    /// Parses an exact 10-character `yyyy-MM-dd` date string into local calendar `DateComponents`
+    /// compatible with `SwiftUI.MultiDatePicker`, rejecting impossible dates such as `2024-02-31`
+    /// or `2023-02-29`.
     static func parseCalendarDateComponents(_ raw: String) -> DateComponents? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 10 else { return nil }
-        let datePrefix = String(trimmed.prefix(10))
-        let parts = datePrefix.split(separator: "-")
+        guard trimmed.count == 10 else { return nil }
+
+        let parts = trimmed.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3,
               parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              parts[0].allSatisfy({ $0.isASCII && $0.isNumber }),
+              parts[1].allSatisfy({ $0.isASCII && $0.isNumber }),
+              parts[2].allSatisfy({ $0.isASCII && $0.isNumber }),
               let year = Int(parts[0]),
               let month = Int(parts[1]), (1...12).contains(month),
               let day = Int(parts[2]), (1...31).contains(day) else {
@@ -130,16 +356,25 @@ enum FyreDateParsing {
         guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else {
             return nil
         }
-        return calendar.dateComponents([.calendar, .era, .year, .month, .day], from: date)
+        let resolved = calendar.dateComponents([.calendar, .era, .year, .month, .day], from: date)
+        guard resolved.year == year, resolved.month == month, resolved.day == day else {
+            return nil
+        }
+        return resolved
     }
 
-    /// Parses a date bound for `MultiDatePicker` (`yyyy-MM-dd` in local calendar, or ISO-8601 timestamp).
+    /// Parses a date bound for `MultiDatePicker` (exact `yyyy-MM-dd` in local calendar,
+    /// or full ISO-8601 timestamp preserving time and timezone).
     static func parseCalendarDate(_ raw: String) -> Date? {
-        if let components = parseCalendarDateComponents(raw),
-           let date = Calendar.current.date(from: components) {
-            return date
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.count == 10 {
+            guard let components = parseCalendarDateComponents(trimmed) else {
+                return nil
+            }
+            return Calendar.current.date(from: components)
         }
-        return parseISO8601DateTime(raw)
+        return parseISO8601DateTime(trimmed)
     }
 
     /// Formats `DateComponents` into `yyyy-MM-dd`.
@@ -164,24 +399,31 @@ enum FyreDateParsing {
     }
 }
 
+// MARK: - CSS Color Parsing Utilities
+
 enum FyreCSSColor {
     /// Parses CSS hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), `rgb()`, `rgba()`,
-    /// or basic named CSS colors into an sRGB `CGColor`.
-    static func cgColor(from cssValue: String, supportsOpacity: Bool = true) -> CGColor {
+    /// or basic named CSS colors into normalized sRGB RGBA components, or `nil` if invalid.
+    static func parseRGBA(from cssValue: String) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat)? {
         let trimmed = cssValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
 
-        let rgba: (CGFloat, CGFloat, CGFloat, CGFloat)
         if lower.hasPrefix("#") {
-            rgba = parseHex(String(lower.dropFirst())) ?? (0, 0, 0, 1)
+            return parseHex(String(lower.dropFirst()))
         } else if lower.hasPrefix("rgb(") || lower.hasPrefix("rgba(") {
-            rgba = parseRGBFunction(lower) ?? (0, 0, 0, 1)
+            return parseRGBFunction(lower)
         } else if let named = namedColors[lower] {
-            rgba = named
+            return named
         } else {
-            rgba = parseHex(lower) ?? (0, 0, 0, 1)
+            return parseHex(lower)
         }
+    }
 
+    /// Parses CSS hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`), `rgb()`, `rgba()`,
+    /// or basic named CSS colors into an sRGB `CGColor` (falling back to opaque black on invalid input).
+    static func cgColor(from cssValue: String, supportsOpacity: Bool = true) -> CGColor {
+        let rgba = parseRGBA(from: cssValue) ?? (0, 0, 0, 1)
         let alpha = supportsOpacity ? clamp(rgba.3) : 1.0
         return CGColor(
             srgbRed: clamp(rgba.0),
@@ -229,11 +471,13 @@ enum FyreCSSColor {
         }
     }
 
-    private static func parseHex(_ hex: String) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
-        guard !hex.isEmpty else { return nil }
-        var value: UInt64 = 0
-        let scanner = Scanner(string: hex)
-        guard scanner.scanHexInt64(&value), scanner.isAtEnd else { return nil }
+    static func parseHex(_ hex: String) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
+        guard !hex.isEmpty,
+              hex.count == 3 || hex.count == 4 || hex.count == 6 || hex.count == 8,
+              hex.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let value = UInt64(hex, radix: 16) else {
+            return nil
+        }
 
         switch hex.count {
         case 3:
@@ -263,21 +507,24 @@ enum FyreCSSColor {
         }
     }
 
-    private static func parseRGBFunction(_ value: String) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
-        guard let openParen = value.firstIndex(of: "("),
-              let closeParen = value.lastIndex(of: ")"),
-              openParen < closeParen else {
+    static func parseRGBFunction(_ value: String) -> (CGFloat, CGFloat, CGFloat, CGFloat)? {
+        guard value.hasSuffix(")"),
+              let openParen = value.firstIndex(of: "("),
+              openParen < value.index(before: value.endIndex) else {
             return nil
         }
 
-        let inner = String(value[value.index(after: openParen)..<closeParen])
+        let inner = String(value[value.index(after: openParen)..<value.index(before: value.endIndex)])
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let colorPart: String
         let slashAlphaPart: String?
         if let slashIndex = inner.firstIndex(of: "/") {
+            let afterSlash = String(inner[inner.index(after: slashIndex)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !afterSlash.isEmpty, !afterSlash.contains("/") else { return nil }
             colorPart = String(inner[..<slashIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
-            slashAlphaPart = String(inner[inner.index(after: slashIndex)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            slashAlphaPart = afterSlash
         } else {
             colorPart = inner
             slashAlphaPart = nil
@@ -285,9 +532,21 @@ enum FyreCSSColor {
 
         let tokens: [String]
         if colorPart.contains(",") {
-            tokens = colorPart.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard slashAlphaPart == nil else { return nil }
+            tokens = colorPart
+                .split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         } else {
-            tokens = colorPart.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            let rawTokens = colorPart.split(whereSeparator: \.isWhitespace).map(String.init)
+            var merged: [String] = []
+            for token in rawTokens {
+                if token == "%", let last = merged.popLast() {
+                    merged.append(last + "%")
+                } else {
+                    merged.append(token)
+                }
+            }
+            tokens = merged
         }
 
         guard tokens.count == 3 || (tokens.count == 4 && slashAlphaPart == nil) else {
@@ -314,21 +573,21 @@ enum FyreCSSColor {
 
     private static func parseChannel(_ token: String) -> CGFloat? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast().trimmingCharacters(in: .whitespaces)),
-                  pct.isFinite else { return nil }
+            let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
             return clamp(CGFloat(pct / 100.0))
         }
-        guard let num = Double(token), num.isFinite else { return nil }
+        guard let num = FyreNumberParsing.parseDouble(token) else { return nil }
         return clamp(CGFloat(num / 255.0))
     }
 
     private static func parseAlpha(_ token: String) -> CGFloat? {
         if token.hasSuffix("%") {
-            guard let pct = Double(token.dropLast().trimmingCharacters(in: .whitespaces)),
-                  pct.isFinite else { return nil }
+            let numberPart = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let pct = FyreNumberParsing.parseDouble(numberPart) else { return nil }
             return clamp(CGFloat(pct / 100.0))
         }
-        guard let num = Double(token), num.isFinite else { return nil }
+        guard let num = FyreNumberParsing.parseDouble(token) else { return nil }
         return clamp(CGFloat(num))
     }
 

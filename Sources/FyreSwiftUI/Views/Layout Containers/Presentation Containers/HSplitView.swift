@@ -13,6 +13,7 @@ struct HSplitView: View {
     var body: some View {
         SwiftUI.HSplitView {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }

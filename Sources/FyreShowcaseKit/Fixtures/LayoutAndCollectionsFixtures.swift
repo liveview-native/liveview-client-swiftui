@@ -322,6 +322,18 @@ extension ShowcaseFixtures {
     /// Default initial state for the Collections & Table showcase screen.
     public static let collectionsVML: String = collectionsVML(filter: "all", selectedRow: nil)
 
+    /// Returns the catalog item identifiers visible under `filter` (`"all"`, `"shipped"`, or `"next"`).
+    public static func collectionItemIDs(forFilter filter: String) -> Set<String> {
+        switch filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "shipped":
+            return Set(collectionCatalog.filter { $0.filterKey == "shipped" }.map(\.id))
+        case "next", "up next", "upnext":
+            return Set(collectionCatalog.filter { $0.filterKey == "next" }.map(\.id))
+        default:
+            return Set(collectionCatalog.map(\.id))
+        }
+    }
+
     /// Builds the Collections & Table showcase VML filtered by `"all"`, `"shipped"`, or `"next"`
     /// and reflecting the active `selectedRow` identifier.
     public static func collectionsVML(filter: String, selectedRow: String?) -> String {

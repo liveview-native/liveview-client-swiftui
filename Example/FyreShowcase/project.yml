@@ -7,8 +7,12 @@ options:
     tvOS: "18.0"
     watchOS: "11.0"
     visionOS: "2.0"
-  xcodeVersion: "16.0"
+  xcodeVersion: "26.0"
   createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
 
 packages:
   LiveViewClientSwiftUI:

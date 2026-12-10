@@ -9,8 +9,19 @@ import SwiftUI
 struct LazyVGrid: View {
     let node: FyreNode
 
+    @Environment(FyreTabSession.self) private var session: FyreTabSession?
+    @Environment(\.fyreContext) private var fyreContext
+
+    private var activeSession: FyreTabSession? {
+        session ?? fyreContext.session
+    }
+
     private var columns: [GridItem] {
-        node.attributeValue(for: "columns", strategy: GridItemParseStrategy()) ?? []
+        GridItemParseStrategy.resolveGridItems(
+            attributeName: "columns",
+            on: node,
+            session: activeSession
+        )
     }
 
     private var alignment: HorizontalAlignment {
@@ -18,7 +29,7 @@ struct LazyVGrid: View {
     }
 
     private var spacing: CGFloat? {
-        FyreNumberParsing.parseFiniteCGFloat(node.attributeValue(for: "spacing"))
+        node.nonNegativeCGFloat(for: "spacing")
     }
 
     private var pinnedViews: PinnedScrollableViews {
@@ -33,13 +44,14 @@ struct LazyVGrid: View {
             pinnedViews: pinnedViews
         ) {
             node.childrenViews()
+                .environment(\.fyreStackAxis, nil)
         }
     }
 }
 
 struct HorizontalAlignmentParseStrategy: ParseStrategy, Sendable {
     func parse(_ value: String) throws -> HorizontalAlignment {
-        switch value {
+        switch FyreContainerParsing.normalizeToken(value) {
         case "leading":
             return .leading
         case "center":

@@ -257,4 +257,186 @@ struct ProgrammaticMockHostTests {
         }
         #expect(host.delegate == nil)
     }
+
+    @Test("Concurrent emitOps and re-entrant delegate callbacks deliver strictly FIFO without deadlock")
+    func fifoOrderingAndReentrantDelivery() async throws {
+        final class ReentrantDelegate: FyreHostDelegate, Sendable {
+            enum Event: Sendable, Equatable {
+                case commit(UInt64)
+                case console(String)
+            }
+
+            private struct State: Sendable {
+                var events: [Event] = []
+                var activeDepth: Int = 0
+                var maxActiveDepth: Int = 0
+                var triggeredReentrant: Bool = false
+            }
+
+            let host: ProgrammaticMockHost
+            let tabID: FyreTabID
+            private let state = Mutex(State())
+
+            init(host: ProgrammaticMockHost, tabID: FyreTabID) {
+                self.host = host
+                self.tabID = tabID
+            }
+
+            var events: [Event] { state.withLock { $0.events } }
+            var maxActiveDepth: Int { state.withLock { $0.maxActiveDepth } }
+
+            func hostDidEmitCommit(_ commit: RenderCommit) {
+                let shouldTrigger = state.withLock { state -> Bool in
+                    state.activeDepth += 1
+                    state.maxActiveDepth = max(state.maxActiveDepth, state.activeDepth)
+                    state.events.append(.commit(commit.sequence))
+                    if !state.triggeredReentrant && commit.sequence == 1 {
+                        state.triggeredReentrant = true
+                        return true
+                    }
+                    return false
+                }
+                if shouldTrigger {
+                    host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 2)])
+                    host.emitConsole(level: .info, message: "reentrant")
+                }
+                state.withLock { $0.activeDepth -= 1 }
+            }
+
+            func hostDidEmitNavigation(_ event: FyreNavigationEvent) {}
+            func hostDidRequestDialog(_ request: FyreDialogRequest) {}
+
+            func hostDidEmitConsole(level: FyreConsoleLevel, message: String) {
+                state.withLock { state in
+                    state.activeDepth += 1
+                    state.maxActiveDepth = max(state.maxActiveDepth, state.activeDepth)
+                    state.events.append(.console(message))
+                    state.activeDepth -= 1
+                }
+            }
+
+            func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String) {}
+        }
+
+        // 1. Re-entrant callback must not nest or deadlock, and must preserve FIFO order.
+        let reentrantHost = ProgrammaticMockHost()
+        let reentrantTab = try await reentrantHost.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let reentrantDelegate = ReentrantDelegate(host: reentrantHost, tabID: reentrantTab)
+        reentrantHost.delegate = reentrantDelegate
+
+        reentrantHost.emitOps(tabID: reentrantTab, ops: [.setFocus(nodeID: 1)])
+        #expect(reentrantDelegate.maxActiveDepth == 1)
+        #expect(reentrantDelegate.events == [.commit(1), .commit(2), .console("reentrant")])
+
+        // 2. Concurrent multi-task emitOps must deliver strictly monotonic sequences in FIFO order.
+        let host = ProgrammaticMockHost()
+        let spy = SpyHostDelegate()
+        host.delegate = spy
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    for step in 0..<50 {
+                        host.emitOps(tabID: tabID, ops: [.setText(nodeID: FyreNodeID(worker * 100 + step), text: "v\(step)")])
+                    }
+                }
+            }
+        }
+
+        let deliveredSequences = spy.commits.map(\.sequence)
+        #expect(deliveredSequences.count == 400)
+        #expect(deliveredSequences == Array(UInt64(1)...UInt64(400)))
+    }
+
+    @Test("Sequence wraparound past UInt64.max never emits sequence 0")
+    func sequenceWraparoundSkipsZero() async throws {
+        let host = ProgrammaticMockHost()
+        let delegate = SpyHostDelegate()
+        host.delegate = delegate
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        let nearMax = host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 1)], sequence: UInt64.max - 1)
+        #expect(nearMax.sequence == UInt64.max - 1)
+
+        let atMax = host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 2)])
+        #expect(atMax.sequence == UInt64.max)
+
+        let wrapped = host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 3)])
+        #expect(wrapped.sequence == 1)
+
+        host.emitCommit(RenderCommit(tabID: tabID, sequence: UInt64.max, ops: [.setFocus(nodeID: 4)]))
+        let afterMaxCommit = host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 5)])
+        #expect(afterMaxCommit.sequence == 1)
+        #expect(delegate.commits.allSatisfy { $0.sequence != 0 })
+    }
+
+    @Test("Post-shutdown rejection, restart via start(), closed-tab guards, and capability cleanup")
+    func shutdownAndClosedTabSafety() async throws {
+        let host = ProgrammaticMockHost()
+        let delegate = SpyHostDelegate()
+        host.delegate = delegate
+
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        await host.registerCapability(MockClipboardCapability())
+        #expect(host.registeredCapabilities.count == 1)
+
+        // Close tab -> subsequent per-tab mutations and emissions are no-ops.
+        await host.closeTab(tabID)
+        await host.setVisibility(tabID: tabID, visible: false)
+        await host.setViewport(tabID: tabID, metrics: FyreViewportMetrics(width: 100, height: 200))
+        await host.setCSSEnv(tabID: tabID, env: FyreCSSEnv(safeAreaTop: 44))
+        #expect(host.visibility(for: tabID) == nil)
+        #expect(host.viewport(for: tabID) == nil)
+        #expect(host.cssEnv(for: tabID) == nil)
+
+        host.emitCommit(RenderCommit(tabID: tabID, sequence: 1, ops: [.setFocus(nodeID: 1)]))
+        let dropped = host.emitOps(tabID: tabID, ops: [.setFocus(nodeID: 1)])
+        #expect(dropped.sequence == 0)
+        #expect(delegate.commits.isEmpty)
+
+        // Unknown tab IDs are also ignored.
+        await host.setVisibility(tabID: 999_999, visible: true)
+        #expect(host.visibility(for: 999_999) == nil)
+        host.emitCommit(RenderCommit(tabID: 999_999, sequence: 1, ops: [.setFocus(nodeID: 1)]))
+        #expect(delegate.commits.isEmpty)
+
+        // Shutdown clears registeredCapabilities and rejects createTab until start() is called again.
+        await host.shutdown()
+        #expect(host.isShutdown == true)
+        #expect(host.registeredCapabilities.isEmpty)
+
+        await #expect(throws: ProgrammaticMockHostError.hostShutDown) {
+            _ = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        }
+
+        // Restarting via start() re-enables tab creation.
+        try await host.start()
+        #expect(host.isShutdown == false)
+        #expect(host.isStarted == true)
+        let restartedTab = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        let commit = host.emitOps(tabID: restartedTab, ops: [.setFocus(nodeID: 1)])
+        #expect(commit.sequence == 1)
+        #expect(delegate.commits.count == 1)
+    }
+
+    @Test("Default FyreEngineHost.goHistory dispatches sequential goBack and goForward actions")
+    func defaultGoHistoryImplementation() async throws {
+        let host = ProgrammaticMockHost()
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+
+        await host.goHistory(tabID: tabID, delta: 0)
+        #expect(host.recordedNavigations.isEmpty)
+
+        await host.goHistory(tabID: tabID, delta: -3)
+        await host.goHistory(tabID: tabID, delta: 2)
+
+        #expect(host.recordedNavigations == [
+            .init(tabID: tabID, action: .goBack),
+            .init(tabID: tabID, action: .goBack),
+            .init(tabID: tabID, action: .goBack),
+            .init(tabID: tabID, action: .goForward),
+            .init(tabID: tabID, action: .goForward),
+        ])
+    }
 }

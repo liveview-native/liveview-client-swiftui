@@ -104,7 +104,7 @@ extension ShowcaseFixtures {
             </VStack>
 
             <HStack alignment="top" spacing="36" style="frame(maxWidth: .infinity, alignment: .topLeading)">
-                <VStack alignment="leading" spacing="18" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+                <VStack alignment="leading" spacing="18" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                     <Text style="font(.headline)">10-Foot Type Scale</Text>
                     <Divider />
                     <HStack>
@@ -163,7 +163,7 @@ extension ShowcaseFixtures {
                 </VStack>
 
                 <VStack alignment="leading" spacing="36" style="frame(maxWidth: .infinity, alignment: .topLeading)">
-                    <VStack alignment="leading" spacing="20" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+                    <VStack alignment="leading" spacing="20" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                         <Text style="font(.headline)">Font Designs &amp; Weights</Text>
                         <VStack alignment="leading" spacing="12" style="frame(maxWidth: .infinity, alignment: .leading)">
                             <HStack>
@@ -202,7 +202,7 @@ extension ShowcaseFixtures {
                         </LazyVGrid>
                     </VStack>
 
-                    <VStack alignment="leading" spacing="20" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+                    <VStack alignment="leading" spacing="20" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                         <Text style="font(.headline)">Composed Text &amp; Formatters</Text>
 
                         <Text style="font(.callout).lineSpacing(6)">
@@ -244,7 +244,7 @@ extension ShowcaseFixtures {
                 </VStack>
             </HStack>
 
-            <VStack alignment="center" spacing="12" style="padding(32).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+            <VStack alignment="center" spacing="12" style="padding(32).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                 <Text style="font(.caption).bold().tracking(2).foregroundStyle(.purple)">TRACKING(2) &amp; BALANCED LINE SPACING</Text>
                 <Text style="font(.callout).foregroundStyle(.secondary).lineSpacing(6).multilineTextAlignment(.center).frame(maxWidth: 960)">Multi-line living-room copy with generous lineSpacing(6) and multilineTextAlignment(.center) stays effortless to read from across the room.</Text>
             </VStack>
@@ -551,7 +551,7 @@ extension ShowcaseFixtures {
                 <Text style="font(.callout).foregroundStyle(.secondary)">Widescreen SwiftUI containers built for 1080p living-room canvases using ZStack, ViewThatFits, Grid, LazyVGrid, and LazyHStack.</Text>
             </VStack>
 
-            <VStack alignment="leading" spacing="28" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+            <VStack alignment="leading" spacing="28" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.regularMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                 <HStack spacing="16">
                     <Label systemImage="square.stack.3d.up.fill" style="font(.headline).foregroundStyle(.blue)">
                         <Text>HStack, VStack &amp; ZStack Hero</Text>
@@ -592,7 +592,7 @@ extension ShowcaseFixtures {
                 </HStack>
             </VStack>
 
-            <VStack id="layout-view-that-fits" alignment="leading" spacing="24" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+            <VStack id="layout-view-that-fits" alignment="leading" spacing="24" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                 <VStack alignment="leading" spacing="6">
                     <Label systemImage="arrow.left.and.right.square.fill" style="font(.headline).foregroundStyle(.indigo)">
                         <Text>ViewThatFits Adaptive Banner</Text>
@@ -630,7 +630,7 @@ extension ShowcaseFixtures {
                 </ViewThatFits>
             </VStack>
 
-            <VStack id="layout-grid" alignment="leading" spacing="24" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous))">
+            <VStack id="layout-grid" alignment="leading" spacing="24" style="padding(36).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 28, style: .continuous)).focusable(true)">
                 <Label systemImage="tablecells.fill" style="font(.headline).foregroundStyle(.teal)">
                     <Text>2D Grid &amp; Spanning Cells</Text>
                 </Label>
@@ -668,32 +668,32 @@ extension ShowcaseFixtures {
                 </Label>
 
                 <LazyVGrid columns="adaptive(220)" spacing="28">
-                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="square.stack.3d.up.fill" style="font(.title3).foregroundStyle(.blue)" />
                         <Text style="font(.headline)">Stacks</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">H, V &amp; Z axes</Text>
                     </VStack>
-                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="square.grid.2x2.fill" style="font(.title3).foregroundStyle(.mint)" />
                         <Text style="font(.headline)">Grids</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">2D &amp; lazy tracks</Text>
                     </VStack>
-                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="arrow.left.and.right.square.fill" style="font(.title3).foregroundStyle(.indigo)" />
                         <Text style="font(.headline)">Adaptive</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">ViewThatFits</Text>
                     </VStack>
-                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="scroll.fill" style="font(.title3).foregroundStyle(.orange)" />
                         <Text style="font(.headline)">Scroll</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">Live geometry</Text>
                     </VStack>
-                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="sparkles.rectangle.stack.fill" style="font(.title3).foregroundStyle(.purple)" />
                         <Text style="font(.headline)">Materials</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">System glass</Text>
                     </VStack>
-                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack alignment="leading" spacing="14" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <Image systemName="star.square.on.square.fill" style="font(.title3).foregroundStyle(.pink)" />
                         <Text style="font(.headline)">Symbols</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">SF vector icons</Text>
@@ -708,7 +708,7 @@ extension ShowcaseFixtures {
 
                 <ScrollView axes="horizontal" showsIndicators="false">
                     <LazyHStack spacing="28">
-                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                             <HStack>
                                 <Image systemName="1.circle.fill" style="font(.title3).foregroundStyle(.blue)" />
                                 <Spacer />
@@ -718,7 +718,7 @@ extension ShowcaseFixtures {
                             <Text style="font(.caption).foregroundStyle(.secondary).lineLimit(2)">Vertical column with focus-safe spacing.</Text>
                         </VStack>
 
-                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                             <HStack>
                                 <Image systemName="2.circle.fill" style="font(.title3).foregroundStyle(.mint)" />
                                 <Spacer />
@@ -728,7 +728,7 @@ extension ShowcaseFixtures {
                             <Text style="font(.caption).foregroundStyle(.secondary).lineLimit(2)">Panoramic row with aligned columns.</Text>
                         </VStack>
 
-                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                             <HStack>
                                 <Image systemName="3.circle.fill" style="font(.title3).foregroundStyle(.indigo)" />
                                 <Spacer />
@@ -738,7 +738,7 @@ extension ShowcaseFixtures {
                             <Text style="font(.caption).foregroundStyle(.secondary).lineLimit(2)">Depth-layered cards and status overlays.</Text>
                         </VStack>
 
-                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                             <HStack>
                                 <Image systemName="4.circle.fill" style="font(.title3).foregroundStyle(.teal)" />
                                 <Spacer />
@@ -748,7 +748,7 @@ extension ShowcaseFixtures {
                             <Text style="font(.caption).foregroundStyle(.secondary).lineLimit(2)">Synchronized rows and spanning headers.</Text>
                         </VStack>
 
-                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                             <HStack>
                                 <Image systemName="5.circle.fill" style="font(.title3).foregroundStyle(.orange)" />
                                 <Spacer />
@@ -758,7 +758,7 @@ extension ShowcaseFixtures {
                             <Text style="font(.caption).foregroundStyle(.secondary).lineLimit(2)">On-demand tiles with adaptive tracks.</Text>
                         </VStack>
 
-                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                        <VStack alignment="leading" spacing="14" style="padding(28).frame(width: 280, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                             <HStack>
                                 <Image systemName="6.circle.fill" style="font(.title3).foregroundStyle(.pink)" />
                                 <Spacer />
@@ -902,20 +902,23 @@ extension ShowcaseFixtures {
             let platform = tvXMLEscape(item.platform)
             let status = tvXMLEscape(item.status)
             let badge = tvXMLEscape(item.badge)
+            let cardBackground = (item.id == activeSelection) ? ".blue.opacity(0.24)" : ".ultraThinMaterial"
             return """
-                                <VStack id="col-card-\(item.id)" alignment="leading" spacing="16" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
-                                    <HStack spacing="12">
-                                        <Image systemName="\(item.symbol)" style="font(.title3).foregroundStyle(.\(item.statusColor))" />
-                                        <Spacer />
-                                        <Text style="font(.caption).bold().foregroundStyle(.\(item.statusColor)).padding(.horizontal, 14).padding(.vertical, 6).background(.\(item.statusColor).opacity(0.18), in: .capsule)">\(status)</Text>
-                                    </HStack>
-                                    <Text style="font(.headline)">\(title)</Text>
-                                    <HStack>
-                                        <Text style="font(.caption).foregroundStyle(.secondary)">\(platform)</Text>
-                                        <Spacer />
-                                        <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">\(badge)</Text>
-                                    </HStack>
-                                </VStack>
+                                <Button id="btn-tv-col-select-\(item.id)" style="buttonStyle(.plain)">
+                                    <VStack id="col-card-\(item.id)" alignment="leading" spacing="16" style="padding(28).frame(maxWidth: .infinity, alignment: .leading).background(\(cardBackground), in: .rect(cornerRadius: 24, style: .continuous))">
+                                        <HStack spacing="12">
+                                            <Image systemName="\(item.symbol)" style="font(.title3).foregroundStyle(.\(item.statusColor))" />
+                                            <Spacer />
+                                            <Text style="font(.caption).bold().foregroundStyle(.\(item.statusColor)).padding(.horizontal, 14).padding(.vertical, 6).background(.\(item.statusColor).opacity(0.18), in: .capsule)">\(status)</Text>
+                                        </HStack>
+                                        <Text style="font(.headline)">\(title)</Text>
+                                        <HStack>
+                                            <Text style="font(.caption).foregroundStyle(.secondary)">\(platform)</Text>
+                                            <Spacer />
+                                            <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">\(badge)</Text>
+                                        </HStack>
+                                    </VStack>
+                                </Button>
             """
         }.joined(separator: "\n")
 
@@ -1009,42 +1012,42 @@ extension ShowcaseFixtures {
                 </Label>
 
                 <LazyVGrid columns="flexible, flexible, flexible" spacing="28">
-                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <ZStack style="frame(height: 80)">
                             <Circle style="fill(.blue).frame(width: 72, height: 72)" />
                         </ZStack>
                         <Text style="font(.callout).bold().lineLimit(1).minimumScaleFactor(0.85)">Circle</Text>
                     </VStack>
 
-                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <ZStack style="frame(height: 80)">
                             <Capsule cornerStyle="continuous" style="fill(.mint).frame(width: 112, height: 48)" />
                         </ZStack>
                         <Text style="font(.callout).bold().lineLimit(1).minimumScaleFactor(0.85)">Capsule</Text>
                     </VStack>
 
-                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <ZStack style="frame(height: 80)">
                             <Ellipse style="stroke(.purple, lineWidth: 6).frame(width: 108, height: 62)" />
                         </ZStack>
                         <Text style="font(.callout).bold().lineLimit(1).minimumScaleFactor(0.85)">Ellipse</Text>
                     </VStack>
 
-                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <ZStack style="frame(height: 80)">
                             <Rectangle style="fill(.orange).frame(width: 72, height: 72)" />
                         </ZStack>
                         <Text style="font(.callout).bold().lineLimit(1).minimumScaleFactor(0.85)">Rectangle</Text>
                     </VStack>
 
-                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <ZStack style="frame(height: 80)">
                             <RoundedRectangle cornerRadius="18" cornerStyle="continuous" style="fill(.linearGradient(colors: [.pink, .orange], startPoint: .topLeading, endPoint: .bottomTrailing)).frame(width: 84, height: 72)" />
                         </ZStack>
                         <Text style="font(.callout).bold().lineLimit(1).minimumScaleFactor(0.85)">RoundedRect</Text>
                     </VStack>
 
-                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous))">
+                    <VStack spacing="16" style="padding(28).frame(maxWidth: .infinity, minHeight: 168).background(.ultraThinMaterial, in: .rect(cornerRadius: 24, style: .continuous)).focusable(true)">
                         <ZStack style="frame(height: 80)">
                             <UnevenRoundedRectangle topLeadingRadius="28" bottomTrailingRadius="28" topTrailingRadius="6" bottomLeadingRadius="6" cornerStyle="continuous" style="stroke(.indigo, lineWidth: 6).frame(width: 84, height: 72)" />
                         </ZStack>
@@ -1150,37 +1153,37 @@ extension ShowcaseFixtures {
                 </Label>
 
                 <LazyVGrid columns="flexible, flexible, flexible" spacing="28">
-                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                         <Color name="blue" style="frame(height: 64).clipShape(.rect(cornerRadius: 14, style: .continuous))" />
                         <Text style="font(.callout).bold()">System Blue</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">Named</Text>
                     </VStack>
 
-                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                         <Color name="mint" style="frame(height: 64).clipShape(.rect(cornerRadius: 14, style: .continuous))" />
                         <Text style="font(.callout).bold()">System Mint</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">Named</Text>
                     </VStack>
 
-                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                         <Color name="#FF6B6B" style="frame(height: 64).clipShape(.rect(cornerRadius: 14, style: .continuous))" />
                         <Text style="font(.callout).bold()">#FF6B6B</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">CSS Hex</Text>
                     </VStack>
 
-                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                         <Color red="0.18" green="0.62" blue="0.96" style="frame(height: 64).clipShape(.rect(cornerRadius: 14, style: .continuous))" />
                         <Text style="font(.callout).bold()">sRGB</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">0.18, 0.62, 0.96</Text>
                     </VStack>
 
-                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                         <Color hue="0.78" saturation="0.72" brightness="0.92" style="frame(height: 64).clipShape(.rect(cornerRadius: 14, style: .continuous))" />
                         <Text style="font(.callout).bold()">HSB Model</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">H 0.78 S 0.72</Text>
                     </VStack>
 
-                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                    <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                         <Color red="0.98" green="0.45" blue="0.15" colorSpace="displayP3" style="frame(height: 64).clipShape(.rect(cornerRadius: 14, style: .continuous))" />
                         <Text style="font(.callout).bold()">Display P3</Text>
                         <Text style="font(.caption).foregroundStyle(.secondary)">Wide Gamut</Text>
@@ -1201,19 +1204,19 @@ extension ShowcaseFixtures {
                         <Circle style="fill(.mint.opacity(0.75)).frame(width: 116, height: 116)" />
                     </HStack>
                     <HStack spacing="24" style="padding(28)">
-                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.ultraThinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                             <Text style="font(.callout).bold()">Ultra Thin</Text>
                             <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.ultraThinMaterial</Text>
                         </VStack>
-                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.thinMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.thinMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                             <Text style="font(.callout).bold()">Thin</Text>
                             <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.thinMaterial</Text>
                         </VStack>
-                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.regularMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                             <Text style="font(.callout).bold()">Regular</Text>
                             <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.regularMaterial</Text>
                         </VStack>
-                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.thickMaterial, in: .rect(cornerRadius: 22, style: .continuous))">
+                        <VStack spacing="8" style="padding(24).frame(maxWidth: .infinity).background(.thickMaterial, in: .rect(cornerRadius: 22, style: .continuous)).focusable(true)">
                             <Text style="font(.callout).bold()">Thick</Text>
                             <Text style="font(.caption).monospaced().foregroundStyle(.secondary)">.thickMaterial</Text>
                         </VStack>

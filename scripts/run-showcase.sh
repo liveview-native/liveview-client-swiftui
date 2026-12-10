@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROJECT_DIR="$ROOT_DIR/Example/FyreShowcase"
 PROJECT_PATH="$PROJECT_DIR/FyreShowcase.xcodeproj"
+PROJECT_YML="$PROJECT_DIR/project.yml"
 SCHEME_MAIN="FyreShowcase"
 SCHEME_WATCH="FyreShowcaseWatch"
 BUNDLE_ID_MAIN="dev.fyre.showcase"
@@ -40,13 +41,21 @@ EOF
 }
 
 ensure_project() {
-  if [[ ! -d "$PROJECT_PATH" ]]; then
+  local pbxproj="$PROJECT_PATH/project.pbxproj"
+  if [[ ! -f "$pbxproj" ]]; then
     if command -v xcodegen >/dev/null 2>&1; then
       echo "Generating FyreShowcase.xcodeproj with xcodegen..."
       (cd "$PROJECT_DIR" && xcodegen generate)
     else
       echo "error: $PROJECT_PATH not found and xcodegen is not installed." >&2
       exit 1
+    fi
+  elif [[ -f "$PROJECT_YML" && "$PROJECT_YML" -nt "$pbxproj" ]]; then
+    if command -v xcodegen >/dev/null 2>&1; then
+      echo "Regenerating FyreShowcase.xcodeproj (project.yml updated)..."
+      (cd "$PROJECT_DIR" && xcodegen generate)
+    else
+      echo "warning: $PROJECT_YML is newer than $pbxproj, but xcodegen is not installed; using existing project." >&2
     fi
   fi
 }
@@ -132,7 +141,7 @@ for rt, devices in data.get("devices", {}).items():
         continue
 
     ver_tuple = tuple(int(p) for p in version.split(".") if p.isdigit())
-    if os_filter and os_filter not in version:
+    if os_filter and not (version == os_filter or version.startswith(os_filter + ".")):
         continue
 
     for d in devices:
@@ -355,6 +364,18 @@ case "$cmd" in
   macos)
     build_macos
     APP_PATH="$DERIVED_DATA/Build/Products/Debug/FyreShowcase.app"
+    MACOS_BIN_PATTERN="FyreShowcase\.app/Contents/MacOS/FyreShowcase"
+    if pgrep -f "$MACOS_BIN_PATTERN" >/dev/null 2>&1; then
+      echo "Terminating existing macOS FyreShowcase instance..."
+      osascript -e 'tell application id "'"$BUNDLE_ID_MAIN"'" to quit' >/dev/null 2>&1 || true
+      for _ in {1..20}; do
+        if ! pgrep -f "$MACOS_BIN_PATTERN" >/dev/null 2>&1; then
+          break
+        fi
+        sleep 0.1
+      done
+      pkill -f "$MACOS_BIN_PATTERN" >/dev/null 2>&1 || true
+    fi
     echo "Opening $APP_PATH..."
     open "$APP_PATH"
     ;;
@@ -394,11 +415,17 @@ case "$cmd" in
 
   all)
     declare -a targets=()
-    targets+=("$(resolve_simulator "" "iphone")")
-    targets+=("$(resolve_simulator "" "ipad")")
-    targets+=("$(resolve_simulator "" "watch")")
-    targets+=("$(resolve_simulator "" "vision")")
-    targets+=("$(resolve_simulator "" "tv")")
+    for kind in iphone ipad watch vision tv; do
+      if target="$(resolve_simulator "" "$kind" 2>/dev/null)"; then
+        targets+=("$target")
+      else
+        echo "warning: Skipping $kind — no available Simulator runtime/device found." >&2
+      fi
+    done
+    if [[ ${#targets[@]} -eq 0 ]]; then
+      echo "error: No available Simulator runtimes found for any platform. Run './scripts/run-showcase.sh list' to inspect devices." >&2
+      exit 1
+    fi
     launch_targets "${targets[@]}"
     ;;
 
