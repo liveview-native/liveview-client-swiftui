@@ -109,6 +109,49 @@ final class PreviewController {
 
     // MARK: - Engine & Session Lifecycle
 
+    func ensureStartedAndOpenAll() async {
+        if !engine.isStarted && !isStarting {
+            isStarting = true
+            defer { isStarting = false }
+
+            do {
+                try await engine.start()
+                startupError = nil
+            } catch {
+                let message = error.localizedDescription
+                Self.logger.error("Failed to start FyreEngine: \(message, privacy: .public)")
+                startupError = message
+                return
+            }
+        }
+
+        // Open active route first so frame 1 paints immediately, then pre-open
+        // the remaining local VML preview tabs and warm ModifierParser's cache
+        // so sidebar switching is instant with zero loading spinner.
+        await ensureSession(for: selectedRoute)
+        for route in PreviewRoute.allCases where route != selectedRoute {
+            await ensureSession(for: route)
+        }
+        prewarmModifierCache()
+    }
+
+    private func prewarmModifierCache() {
+        for session in sessionsByRoute.values {
+            if let root = session.store.root {
+                prewarmStyles(in: root)
+            }
+        }
+    }
+
+    private func prewarmStyles(in node: FyreNode) {
+        if let style = node.style, !style.isEmpty {
+            _ = engine.modifierParser.parse(style)
+        }
+        for child in node.children {
+            prewarmStyles(in: child)
+        }
+    }
+
     func ensureStartedAndOpen(_ route: PreviewRoute) async {
         if !engine.isStarted && !isStarting {
             isStarting = true
@@ -633,11 +676,13 @@ private struct PreviewRootView: View {
             }
         }
         .task {
-            await controller.ensureStartedAndOpen(controller.selectedRoute)
+            await controller.ensureStartedAndOpenAll()
         }
         .onChange(of: controller.selectedRoute) { _, newRoute in
-            Task {
-                await controller.ensureStartedAndOpen(newRoute)
+            if controller.sessionsByRoute[newRoute] == nil {
+                Task {
+                    await controller.ensureStartedAndOpen(newRoute)
+                }
             }
         }
         #else
@@ -663,11 +708,13 @@ private struct PreviewRootView: View {
             )
         }
         .task {
-            await controller.ensureStartedAndOpen(controller.selectedRoute)
+            await controller.ensureStartedAndOpenAll()
         }
         .onChange(of: controller.selectedRoute) { _, newRoute in
-            Task {
-                await controller.ensureStartedAndOpen(newRoute)
+            if controller.sessionsByRoute[newRoute] == nil {
+                Task {
+                    await controller.ensureStartedAndOpen(newRoute)
+                }
             }
         }
         #endif
@@ -956,10 +1003,8 @@ private struct LiveStatusBar: View {
         }
         .task(id: session?.id) {
             refreshGeometryCount()
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(400))
-                refreshGeometryCount()
-            }
+            try? await Task.sleep(for: .milliseconds(80))
+            refreshGeometryCount()
         }
     }
 

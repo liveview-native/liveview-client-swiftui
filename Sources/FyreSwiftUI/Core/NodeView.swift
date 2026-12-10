@@ -28,7 +28,14 @@ public struct NodeView: View {
     @Environment(FyreTabSession.self) private var session
     @Environment(ModifierParser.self) private var modifierParser
 
-    @State private var lastReportedFrame: FyreRect = .zero
+    /// Non-observable box holding the last reported frame for `.onDisappear`
+    /// so updating it inside `.onGeometryChange` never triggers a redundant
+    /// SwiftUI view-body invalidation.
+    private final class GeometryFrameBox {
+        var lastFrame: FyreRect = .zero
+    }
+
+    @State private var frameBox = GeometryFrameBox()
 
     public init(node: FyreNode) {
         self.node = node
@@ -66,7 +73,7 @@ public struct NodeView: View {
                             width: Double(newFrame.size.width),
                             height: Double(newFrame.size.height)
                         )
-                        lastReportedFrame = rect
+                        frameBox.lastFrame = rect
                         session.geometry.updateNode(
                             node.id,
                             frame: rect,
@@ -78,7 +85,7 @@ public struct NodeView: View {
                     .onDisappear {
                         session.geometry.updateNode(
                             node.id,
-                            frame: lastReportedFrame,
+                            frame: frameBox.lastFrame,
                             isRendered: false,
                             renderedText: nil
                         )
@@ -130,7 +137,7 @@ public struct NodeView: View {
                         width: Double(newFrame.size.width),
                         height: Double(newFrame.size.height)
                     )
-                    lastReportedFrame = rect
+                    frameBox.lastFrame = rect
                     session.geometry.updateNode(
                         node.id,
                         frame: rect,
@@ -142,7 +149,7 @@ public struct NodeView: View {
                 .onDisappear {
                     session.geometry.updateNode(
                         node.id,
-                        frame: lastReportedFrame,
+                        frame: frameBox.lastFrame,
                         isRendered: false,
                         renderedText: nil
                     )
