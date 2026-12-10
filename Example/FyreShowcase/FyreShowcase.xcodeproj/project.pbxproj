@@ -8,23 +8,51 @@
 
 /* Begin PBXBuildFile section */
 		1E62D4152B5CFF44592DA233 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = ACB1B6C13E4FCAB97125335E /* Assets.xcassets */; };
+		22D1E9C7244A727A21CA37C2 /* FyreShowcaseSimulatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D8E7823454953695217357 /* FyreShowcaseSimulatorTests.swift */; };
+		33F16D23033D70F921E0D6AE /* FyreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = AF7ACA0D180A018BD53249C2 /* FyreBridge */; };
 		343C4B3CF6696E1C33F92D70 /* FyreSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = 43AAFFCD457AFEE2865DBFBB /* FyreSwiftUI */; };
 		41A3701C64768D8C2AA1A9E7 /* FyreSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = F781C314766F7EA6F1975C59 /* FyreSwiftUI */; };
+		5114CE747939ED414162043C /* FyreSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = C20845219DDD97494A638AF0 /* FyreSwiftUI */; };
+		76978D499FB6CDBBBCC4BB57 /* FyreShowcaseKit in Frameworks */ = {isa = PBXBuildFile; productRef = 7495B409200C13BA5CB6A6AE /* FyreShowcaseKit */; };
+		7882D00A35195CFE08850A0F /* FyreShowcaseKit in Frameworks */ = {isa = PBXBuildFile; productRef = E514D9AABB950CF533632A44 /* FyreShowcaseKit */; };
 		7A990604F7249EF7DF03DC87 /* FyreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 8B3AC683380073B2026DBDEF /* FyreBridge */; };
 		984198F933EB0E4D7CB40AFF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = ACB1B6C13E4FCAB97125335E /* Assets.xcassets */; };
 		9BCD5EF5F25CD461896858FE /* FyreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = A15828B55BE83790ECB8BE06 /* FyreBridge */; };
 		A9E533FF7C03107DA1CCB71B /* FyreShowcaseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC95DC4EB130471E9DA4241F /* FyreShowcaseApp.swift */; };
+		C693C61AFBF80CED26A5A1AD /* FyreBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 1DCFE9415EF7B5D16D04BEA7 /* FyreBridge */; };
+		CAD6B2FBBE423492CA2F9B74 /* FyreSwiftUI in Frameworks */ = {isa = PBXBuildFile; productRef = 6AD3B5BC796F9D66941E93C7 /* FyreSwiftUI */; };
+		EDCD3620304E3DFBCBD47CED /* FyreShowcaseSimulatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D8E7823454953695217357 /* FyreShowcaseSimulatorTests.swift */; };
 		F10A1F9E1D45D5321E01E18D /* FyreShowcaseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC95DC4EB130471E9DA4241F /* FyreShowcaseApp.swift */; };
 		F7136FD1D4C1F66145BE3180 /* FyreShowcaseKit in Frameworks */ = {isa = PBXBuildFile; productRef = F6CF67628C57A0D7E1888A47 /* FyreShowcaseKit */; };
 		FEF77B20DD1FA4A6494FF56D /* FyreShowcaseKit in Frameworks */ = {isa = PBXBuildFile; productRef = 900AC0F47154F7419FF7C636 /* FyreShowcaseKit */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		7AC863BC1FC9B7B622EAED0F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 345DFDC8C6B375EEBD46D7A9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 55CDE6B0F74E9B5297259E86;
+			remoteInfo = FyreShowcase;
+		};
+		EB246CB394024D8912356F70 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 345DFDC8C6B375EEBD46D7A9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 217577165F33258343CDFB3C;
+			remoteInfo = FyreShowcaseWatch;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		0DF1D7308FD23EB6D74C9CEE /* FyreShowcaseWatch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FyreShowcaseWatch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		296EB47EA12160BC61CB9847 /* FyreShowcaseWatchTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FyreShowcaseWatchTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		46B0743980DA41371542F9D8 /* FyreShowcase.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = FyreShowcase.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A8D8E7823454953695217357 /* FyreShowcaseSimulatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FyreShowcaseSimulatorTests.swift; sourceTree = "<group>"; };
 		ACB1B6C13E4FCAB97125335E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		CC95DC4EB130471E9DA4241F /* FyreShowcaseApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FyreShowcaseApp.swift; sourceTree = "<group>"; };
 		CD75A6540B2F3AB16471B3D3 /* liveview-client-swiftui */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "liveview-client-swiftui"; path = ../..; sourceTree = SOURCE_ROOT; };
+		DDF919CFDA7D2A591B292274 /* FyreShowcaseTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = FyreShowcaseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -38,6 +66,16 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		5B32FAAEA46C6AEEFF36921D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				33F16D23033D70F921E0D6AE /* FyreBridge in Frameworks */,
+				CAD6B2FBBE423492CA2F9B74 /* FyreSwiftUI in Frameworks */,
+				7882D00A35195CFE08850A0F /* FyreShowcaseKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E5A09DBCF08BC184F6EC384F /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -48,15 +86,34 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		F6ED76B1BB0A876D42B69139 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C693C61AFBF80CED26A5A1AD /* FyreBridge in Frameworks */,
+				5114CE747939ED414162043C /* FyreSwiftUI in Frameworks */,
+				76978D499FB6CDBBBCC4BB57 /* FyreShowcaseKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		194D190B41CEFC7B56876975 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				A8D8E7823454953695217357 /* FyreShowcaseSimulatorTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
 		1E0186F91B5244E6D9FA2734 = {
 			isa = PBXGroup;
 			children = (
 				DB072C5F219D78CEDB618907 /* Packages */,
 				3CE3FC667782890587DA22A9 /* Resources */,
 				5D6F031F9B85C9E2405B3206 /* Sources */,
+				194D190B41CEFC7B56876975 /* Tests */,
 				6487DA6F76311D420A4D874E /* Products */,
 			);
 			sourceTree = "<group>";
@@ -81,7 +138,9 @@
 			isa = PBXGroup;
 			children = (
 				46B0743980DA41371542F9D8 /* FyreShowcase.app */,
+				DDF919CFDA7D2A591B292274 /* FyreShowcaseTests.xctest */,
 				0DF1D7308FD23EB6D74C9CEE /* FyreShowcaseWatch.app */,
+				296EB47EA12160BC61CB9847 /* FyreShowcaseWatchTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -141,6 +200,50 @@
 			productReference = 46B0743980DA41371542F9D8 /* FyreShowcase.app */;
 			productType = "com.apple.product-type.application";
 		};
+		5E778433450DFA27539D8B2E /* FyreShowcaseWatchTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0FD7816061DD688A86FCCD09 /* Build configuration list for PBXNativeTarget "FyreShowcaseWatchTests" */;
+			buildPhases = (
+				D6E6B74FCBD9E132707DB9A4 /* Sources */,
+				5B32FAAEA46C6AEEFF36921D /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EDBC9618A4E87AD86AB72294 /* PBXTargetDependency */,
+			);
+			name = FyreShowcaseWatchTests;
+			packageProductDependencies = (
+				AF7ACA0D180A018BD53249C2 /* FyreBridge */,
+				6AD3B5BC796F9D66941E93C7 /* FyreSwiftUI */,
+				E514D9AABB950CF533632A44 /* FyreShowcaseKit */,
+			);
+			productName = FyreShowcaseWatchTests;
+			productReference = 296EB47EA12160BC61CB9847 /* FyreShowcaseWatchTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		C2E55938E3A749710B01CA6B /* FyreShowcaseTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 451373F047C19A0FDA893968 /* Build configuration list for PBXNativeTarget "FyreShowcaseTests" */;
+			buildPhases = (
+				4429D3822AD7AA5C247E4D7D /* Sources */,
+				F6ED76B1BB0A876D42B69139 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A729DDB2AD6666284CCCE46C /* PBXTargetDependency */,
+			);
+			name = FyreShowcaseTests;
+			packageProductDependencies = (
+				1DCFE9415EF7B5D16D04BEA7 /* FyreBridge */,
+				C20845219DDD97494A638AF0 /* FyreSwiftUI */,
+				7495B409200C13BA5CB6A6AE /* FyreShowcaseKit */,
+			);
+			productName = FyreShowcaseTests;
+			productReference = DDF919CFDA7D2A591B292274 /* FyreShowcaseTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -154,6 +257,12 @@
 						ProvisioningStyle = Automatic;
 					};
 					55CDE6B0F74E9B5297259E86 = {
+						ProvisioningStyle = Automatic;
+					};
+					5E778433450DFA27539D8B2E = {
+						ProvisioningStyle = Automatic;
+					};
+					C2E55938E3A749710B01CA6B = {
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -176,7 +285,9 @@
 			projectRoot = "";
 			targets = (
 				55CDE6B0F74E9B5297259E86 /* FyreShowcase */,
+				C2E55938E3A749710B01CA6B /* FyreShowcaseTests */,
 				217577165F33258343CDFB3C /* FyreShowcaseWatch */,
+				5E778433450DFA27539D8B2E /* FyreShowcaseWatchTests */,
 			);
 		};
 /* End PBXProject section */
@@ -201,6 +312,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		4429D3822AD7AA5C247E4D7D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				22D1E9C7244A727A21CA37C2 /* FyreShowcaseSimulatorTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		642CC267E958C967244EFFC1 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -217,9 +336,52 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D6E6B74FCBD9E132707DB9A4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EDCD3620304E3DFBCBD47CED /* FyreShowcaseSimulatorTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		A729DDB2AD6666284CCCE46C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 55CDE6B0F74E9B5297259E86 /* FyreShowcase */;
+			targetProxy = 7AC863BC1FC9B7B622EAED0F /* PBXContainerItemProxy */;
+		};
+		EDBC9618A4E87AD86AB72294 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 217577165F33258343CDFB3C /* FyreShowcaseWatch */;
+			targetProxy = EB246CB394024D8912356F70 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		22086FE3EF6B4BB1DC38C0DA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				"CODE_SIGNING_ALLOWED[sdk=watchsimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.fyre.showcase.watch.tests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FyreShowcaseWatch.app/FyreShowcaseWatch";
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
+			};
+			name = Debug;
+		};
 		2C4B52068BE3D839A7DA8A27 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -342,6 +504,28 @@
 				TVOS_DEPLOYMENT_TARGET = 18.0;
 				WATCHOS_DEPLOYMENT_TARGET = 11.0;
 				XROS_DEPLOYMENT_TARGET = 2.0;
+			};
+			name = Release;
+		};
+		A0DA3E1D460B74B4B56263D8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				"CODE_SIGNING_ALLOWED[sdk=watchsimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.fyre.showcase.watch.tests;
+				SDKROOT = watchos;
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 4;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FyreShowcaseWatch.app/FyreShowcaseWatch";
+				WATCHOS_DEPLOYMENT_TARGET = 11.0;
 			};
 			name = Release;
 		};
@@ -477,14 +661,90 @@
 			};
 			name = Debug;
 		};
+		D17EC040051271E8D666AE76 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				"BUNDLE_LOADER[sdk=macosx*]" = "$(TEST_HOST)";
+				"CODE_SIGNING_ALLOWED[sdk=appletvsimulator*]" = NO;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				"CODE_SIGNING_ALLOWED[sdk=xrsimulator*]" = NO;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.fyre.showcase.tests;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator appletvos appletvsimulator xros xrsimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2,3,7";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FyreShowcase.app/FyreShowcase";
+				"TEST_HOST[sdk=macosx*]" = "$(BUILT_PRODUCTS_DIR)/FyreShowcase.app/Contents/MacOS/FyreShowcase";
+			};
+			name = Release;
+		};
+		FEC7A2C1035D7E847C6E3950 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				"BUNDLE_LOADER[sdk=macosx*]" = "$(TEST_HOST)";
+				"CODE_SIGNING_ALLOWED[sdk=appletvsimulator*]" = NO;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				"CODE_SIGNING_ALLOWED[sdk=xrsimulator*]" = NO;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "-";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.fyre.showcase.tests;
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator appletvos appletvsimulator xros xrsimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2,3,7";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/FyreShowcase.app/FyreShowcase";
+				"TEST_HOST[sdk=macosx*]" = "$(BUILT_PRODUCTS_DIR)/FyreShowcase.app/Contents/MacOS/FyreShowcase";
+			};
+			name = Debug;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		0FD7816061DD688A86FCCD09 /* Build configuration list for PBXNativeTarget "FyreShowcaseWatchTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				22086FE3EF6B4BB1DC38C0DA /* Debug */,
+				A0DA3E1D460B74B4B56263D8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 		43551D7025A2C6C97CCE5424 /* Build configuration list for PBXNativeTarget "FyreShowcase" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				2C4B52068BE3D839A7DA8A27 /* Debug */,
 				C068006AEB6AED9949DB0F65 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		451373F047C19A0FDA893968 /* Build configuration list for PBXNativeTarget "FyreShowcaseTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FEC7A2C1035D7E847C6E3950 /* Debug */,
+				D17EC040051271E8D666AE76 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -517,9 +777,21 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		1DCFE9415EF7B5D16D04BEA7 /* FyreBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FyreBridge;
+		};
 		43AAFFCD457AFEE2865DBFBB /* FyreSwiftUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FyreSwiftUI;
+		};
+		6AD3B5BC796F9D66941E93C7 /* FyreSwiftUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FyreSwiftUI;
+		};
+		7495B409200C13BA5CB6A6AE /* FyreShowcaseKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FyreShowcaseKit;
 		};
 		8B3AC683380073B2026DBDEF /* FyreBridge */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -532,6 +804,18 @@
 		A15828B55BE83790ECB8BE06 /* FyreBridge */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FyreBridge;
+		};
+		AF7ACA0D180A018BD53249C2 /* FyreBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FyreBridge;
+		};
+		C20845219DDD97494A638AF0 /* FyreSwiftUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FyreSwiftUI;
+		};
+		E514D9AABB950CF533632A44 /* FyreShowcaseKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FyreShowcaseKit;
 		};
 		F6CF67628C57A0D7E1888A47 /* FyreShowcaseKit */ = {
 			isa = XCSwiftPackageProductDependency;

@@ -29,14 +29,12 @@ extension HoverEffectModifier: RuntimeViewModifier {
     public func body(content _content: Content) -> some View {
         switch self {
         case .hoverEffect(let effect, let isEnabled):
-            if #available(iOS 18.0, tvOS 18.0, visionOS 2.0, *) {
-                // Single view branch prevents `_ConditionalContent` flips from resetting child `@State`.
-                _content.hoverEffect(effect, isEnabled: isEnabled)
-            } else if isEnabled {
-                applyConcreteHoverEffect(_content.hoverEffect, effect)
-            } else {
-                _content
-            }
+            // Keep a single view branch (preserving child `@State` across `isEnabled` toggles)
+            // while invoking the concrete `View.hoverEffect(_: HoverEffect)` overload so Xcode 27
+            // does not emit a missing `HoverEffect : CustomHoverEffect` witness table reference
+            // (`_$s7SwiftUI11HoverEffectVAA06CustomcD0AAWP`) on iOS/tvOS Simulator runtimes.
+            applyConcreteHoverEffect(_content.hoverEffect, effect)
+                .hoverEffectDisabled(!isEnabled)
         }
     }
 }

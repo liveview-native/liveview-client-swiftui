@@ -1031,7 +1031,15 @@ struct ResiliencyTests {
 
         let rootSheetBtn = try #require(findLiveElementID("btn-nav-sheet"))
         session.activate(rootSheetBtn)
-        await pumpUI(25)
+        for _ in 0..<60 {
+            if session.navigation.activeSheet != nil
+                && window.sheets.count == 1
+                && liveRenderedTexts().contains("SHEET_MARKER")
+            {
+                break
+            }
+            await pumpUI(2)
+        }
         #expect(session.navigation.activeSheet != nil)
         #expect(window.sheets.count == 1)
         #expect(liveRenderedTexts().contains("SHEET_MARKER"))

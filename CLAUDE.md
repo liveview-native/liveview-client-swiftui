@@ -9,10 +9,10 @@ Engineering guide for **FyreSwiftUI** — a zero-dependency Swift 6 multiplatfor
 | Target / Folder | Role |
 | --- | --- |
 | `Sources/FyreBridge` | Actor-agnostic protocol and value layer (`FyreEngineHost`, `FyreHostDelegate`, `RenderCommit`, `RenderOp`, `FyreSubtreeNode`, `FyreInputEvent`, `FyreControlState`, `GeometrySnapshot`, `LocalVMLMockHost`, `ProgrammaticMockHost`). Uses `Sendable` value types and `Synchronization.Mutex` with no `@MainActor` coupling. |
-| `Sources/FyreSwiftUI` | `@MainActor` + `@Observable` SwiftUI runtime: `FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreNode`, `NodeView`, `NavigationCoordinator`, `FyreElementRegistry`, `FyreDiagnostics`, zero-dependency `ModifierSyntaxParser` + LRU-cached `ModifierParser`, 142 `SyntaxConvertible` converters, 434 hand-maintained SwiftUI modifiers, and 58 SwiftUI view files. |
+| `Sources/FyreSwiftUI` | `@MainActor` + `@Observable` SwiftUI runtime: `FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreNode`, `NodeView`, `NavigationCoordinator`, `FyreElementRegistry`, `FyreDiagnostics`, zero-dependency `ModifierSyntaxParser` + LRU-cached `ModifierParser`, 140 `SyntaxConvertible` converters, 432 hand-maintained SwiftUI modifiers, and 58 SwiftUI view files. |
 | `Sources/FyreShowcaseKit` | Shared 12-screen interactive showcase (`ShowcaseController`, `ShowcaseRootView`, `ShowcaseRoute`, and platform-tailored VML fixtures for iOS/macOS/visionOS, tvOS, and watchOS). |
 | `Sources/FyrePreviewApp` | SwiftPM CLI/desktop showcase runner (`swift run FyrePreviewApp`). |
-| `Example/FyreShowcase` | Multiplatform Xcode app (iPhone, iPad, Mac, Apple Vision Pro, Apple TV, Apple Watch) generated from `project.yml` via XcodeGen. |
+| `Example/FyreShowcase` | Multiplatform Xcode app & simulator test targets (`FyreShowcaseTests`, `FyreShowcaseWatchTests`) generated from `project.yml` via XcodeGen. |
 | `Tests/FyreBridgeTests`, `Tests/FyreSwiftUITests` | Swift Testing (`Testing`) suites covering hosts, geometry, parser, modifiers, views, navigation, resiliency, and showcase fixtures. |
 
 ## Build, Test & Showcase Commands
@@ -20,8 +20,17 @@ Engineering guide for **FyreSwiftUI** — a zero-dependency Swift 6 multiplatfor
 ```bash
 swift build                                      # Build all SwiftPM targets
 swift build --target FyreSwiftUI                 # Build a single target
-swift test                                       # Run all unit tests
+swift test                                       # Run all SwiftPM unit tests (macOS)
+swift test -c release                            # Run all SwiftPM unit tests in Release mode
 swift test --filter "ModifierParserTests"        # Run a filtered test suite/case
+
+# Run automated simulator unit/hosting tests across all 5 Apple platforms
+./scripts/test-simulators.sh all                 # macOS + iOS + tvOS + watchOS + visionOS
+./scripts/test-simulators.sh simulators          # iOS + tvOS + watchOS + visionOS simulators
+./scripts/test-simulators.sh ios                 # iOS 18+ Simulator (FyreShowcaseTests)
+./scripts/test-simulators.sh tvos                # tvOS 18+ Simulator (FyreShowcaseTests)
+./scripts/test-simulators.sh watchos             # watchOS 11+ Simulator (FyreShowcaseWatchTests)
+./scripts/test-simulators.sh visionos            # visionOS 2+ Simulator (FyreShowcaseTests)
 
 # Run the 12-screen showcase via SwiftPM (macOS)
 swift run FyrePreviewApp

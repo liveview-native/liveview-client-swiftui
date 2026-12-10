@@ -7,7 +7,7 @@ A zero-dependency Swift 6 multiplatform SwiftUI runtime that renders native Appl
 - **Zero External Dependencies** — Pure Swift 6 (`swift-tools-version: 6.2`) using only Apple platform frameworks (`SwiftUI`, `Observation`, `Synchronization`, `Foundation`, `os`).
 - **5 Apple Platforms** — Native support and platform-aware guards for iOS 18+, macOS 15+, tvOS 18+, watchOS 11+, and visionOS 2+.
 - **Atomic Tree Diffing** — `FyreNodeStore` applies sequenced `RenderCommit` / `RenderOp` batches (`resetDocument`, `insertSubtree`, `removeSubtree`, `setAttribute`, `removeAttribute`, `setText`, `setControlState`, `setInteractionStates`, `setFocus`) with fine-grained `@Observable` SwiftUI invalidation.
-- **Zero-Dependency Modifier Parser** — `ModifierSyntaxParser` and LRU-cached `ModifierParser` parse standard SwiftUI `style="..."` chains into **434 hand-maintained SwiftUI modifiers** across generic views, `Text`, `Image`, and `Shape` contexts, backed by 142 `SyntaxConvertible` type converters.
+- **Zero-Dependency Modifier Parser** — `ModifierSyntaxParser` and LRU-cached `ModifierParser` parse standard SwiftUI `style="..."` chains into **432 hand-maintained SwiftUI modifiers** across generic views, `Text`, `Image`, and `Shape` contexts, backed by 140 `SyntaxConvertible` type converters.
 - **Native Navigation, Sheets & Dialogs** — `NavigationCoordinator` bridges host history traversal with SwiftUI `NavigationStack`, frozen outgoing swipe-back snapshots, native `.sheet` / `.fullScreenCover` presentations, and `alert()` / `confirm()` / `prompt()` dialogs.
 - **Thread-Safe Layout Geometry** — `GeometrySnapshot` exposes layout boxes, scroll metrics, rendered text, and synchronous hit-testing via `Synchronization.Mutex` without hopping onto `@MainActor`.
 - **Browser-Grade Fault Isolation** — Unknown tags, casing typos, bad modifier arguments, `NaN`/inverted control ranges, and throwing view builders degrade cleanly while emitting structured `FyreDiagnostics`.
@@ -17,7 +17,7 @@ A zero-dependency Swift 6 multiplatform SwiftUI runtime that renders native Appl
 | Module | Description |
 | --- | --- |
 | **`FyreBridge`** | Actor-agnostic host protocol (`FyreEngineHost`), `RenderCommit` / `RenderOp` diff wire types, `FyreInputEvent`, `FyreControlState`, `GeometrySnapshot`, `LocalVMLMockHost`, and `ProgrammaticMockHost`. |
-| **`FyreSwiftUI`** | Reactive SwiftUI runtime (`FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreNode`, `NavigationCoordinator`, `FyreElementRegistry`, `ModifierSyntaxParser`, `ModifierParser`, 434 modifiers, and built-in SwiftUI views). |
+| **`FyreSwiftUI`** | Reactive SwiftUI runtime (`FyreEngine`, `FyreTabSession`, `FyreView`, `FyreNodeStore`, `FyreNode`, `NavigationCoordinator`, `FyreElementRegistry`, `ModifierSyntaxParser`, `ModifierParser`, 432 modifiers, and built-in SwiftUI views). |
 | **`FyreShowcaseKit`** | Shared 12-screen interactive multiplatform showcase (`ShowcaseController`, `ShowcaseRootView`, and tailored VML fixtures for iOS/macOS/visionOS, tvOS, and watchOS). |
 | **`FyrePreviewApp`** | SwiftPM executable launching the showcase directly on macOS (`swift run FyrePreviewApp`). |
 | **`Example/FyreShowcase`** | Multiplatform Xcode app project (`project.yml` + XcodeGen) targeting iPhone, iPad, Mac, Apple Vision Pro, Apple TV, and Apple Watch. |
@@ -88,7 +88,14 @@ Or build and run the bundled `.app` on macOS and all Apple Simulators using `./s
 ### Running Tests
 
 ```bash
+# macOS SwiftPM test suite (Debug & Release)
 swift test
+swift test -c release
+
+# Full multiplatform test suite across macOS + iOS, tvOS, watchOS, and visionOS Simulators
+./scripts/test-simulators.sh all
+./scripts/test-simulators.sh simulators   # iOS + tvOS + watchOS + visionOS only
+./scripts/test-simulators.sh ios          # Single simulator platform (ios | tvos | watchos | visionos | macos)
 ```
 
 ## VML Markup Overview

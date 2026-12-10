@@ -106,11 +106,73 @@ targets:
         "CODE_SIGNING_ALLOWED[sdk=watchsimulator*]": false
         ENABLE_PREVIEWS: true
 
+  FyreShowcaseTests:
+    type: bundle.unit-test
+    supportedDestinations:
+      - iOS
+      - macOS
+      - tvOS
+      - visionOS
+    deploymentTarget:
+      iOS: "18.0"
+      macOS: "15.0"
+      tvOS: "18.0"
+      visionOS: "2.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: FyreShowcase
+      - package: LiveViewClientSwiftUI
+        product: FyreBridge
+      - package: LiveViewClientSwiftUI
+        product: FyreSwiftUI
+      - package: LiveViewClientSwiftUI
+        product: FyreShowcaseKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.fyre.showcase.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: true
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]": false
+        "CODE_SIGNING_ALLOWED[sdk=appletvsimulator*]": false
+        "CODE_SIGNING_ALLOWED[sdk=xrsimulator*]": false
+        "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
+        "TEST_HOST[sdk=macosx*]": "$(BUILT_PRODUCTS_DIR)/FyreShowcase.app/Contents/MacOS/FyreShowcase"
+        "BUNDLE_LOADER[sdk=macosx*]": "$(TEST_HOST)"
+
+  FyreShowcaseWatchTests:
+    type: bundle.unit-test
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: FyreShowcaseWatch
+      - package: LiveViewClientSwiftUI
+        product: FyreBridge
+      - package: LiveViewClientSwiftUI
+        product: FyreSwiftUI
+      - package: LiveViewClientSwiftUI
+        product: FyreShowcaseKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.fyre.showcase.watch.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: true
+        CODE_SIGN_STYLE: Automatic
+        "CODE_SIGNING_ALLOWED[sdk=watchsimulator*]": false
+
 schemes:
   FyreShowcase:
     build:
       targets:
         FyreShowcase: all
+        FyreShowcaseTests: [test]
+    test:
+      config: Debug
+      targets:
+        - FyreShowcaseTests
     run:
       config: Debug
     profile:
@@ -124,6 +186,11 @@ schemes:
     build:
       targets:
         FyreShowcaseWatch: all
+        FyreShowcaseWatchTests: [test]
+    test:
+      config: Debug
+      targets:
+        - FyreShowcaseWatchTests
     run:
       config: Debug
     profile:

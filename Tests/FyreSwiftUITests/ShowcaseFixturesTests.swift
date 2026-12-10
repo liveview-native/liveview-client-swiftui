@@ -593,10 +593,11 @@ struct ShowcaseFixturesTests {
         controller.selectedRoute = .benchmark
         let benchSession = try #require(controller.sessionsByRoute[.benchmark])
         let benchmarkRunner = Task { @MainActor in
-            await controller.runBenchmarkBursts(count: 100, tabID: benchSession.id, session: benchSession)
+            await controller.runBenchmarkBursts(count: 200, tabID: benchSession.id, session: benchSession)
         }
 
-        try await waitUntil { controller.isRunningBenchmark }
+        let preReloadRootID = benchSession.store.root?.id
+        try await waitUntil { controller.isRunningBenchmark || controller.benchmarkBurstCount > 0 }
         controller.reloadActiveRoute()
         await benchmarkRunner.value
 
@@ -606,9 +607,10 @@ struct ShowcaseFixturesTests {
         #expect(controller.benchmarkP50Ms == nil)
         #expect(controller.benchmarkP95Ms == nil)
 
-        // Wait for reload commit to settle, then verify benchmark runs cleanly again and resets via btn-benchmark-reset
+        // Wait for reload commit to actually replace the benchmark document root before starting the next burst
         try await waitUntil {
-            benchSession.store.root.flatMap { Self.findText(elementID: "bench-hud-runs", in: $0) } == "0"
+            benchSession.store.root?.id != preReloadRootID
+                && benchSession.store.root.flatMap { Self.findText(elementID: "bench-hud-runs", in: $0) } == "0"
         }
         await controller.runBenchmarkBursts(count: 1, tabID: benchSession.id, session: benchSession)
         #expect(controller.benchmarkBurstCount == 1)
