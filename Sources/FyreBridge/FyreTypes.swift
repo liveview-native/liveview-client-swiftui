@@ -156,6 +156,16 @@ public struct FyreSubtreeNode: Sendable, Equatable {
     }
 }
 
+/// Target alignment anchor for programmatic `element.scrollIntoView(...)` commands.
+public enum FyreScrollAnchor: String, Sendable, Equatable, Hashable {
+    case top
+    case center
+    case bottom
+    case leading
+    case trailing
+    case nearest
+}
+
 /// Atomic mutation operation applied to a tab's rendered document tree.
 public enum RenderOp: Sendable, Equatable {
     case resetDocument(root: FyreSubtreeNode)
@@ -167,6 +177,8 @@ public enum RenderOp: Sendable, Equatable {
     case setControlState(nodeID: FyreNodeID, state: FyreControlState)
     case setFocus(nodeID: FyreNodeID?)
     case setInteractionStates(nodeID: FyreNodeID, states: FyreInteractionStates)
+    case scrollTo(nodeID: FyreNodeID, x: Double, y: Double, animated: Bool = false)
+    case scrollIntoView(nodeID: FyreNodeID, anchor: FyreScrollAnchor = .center, animated: Bool = false)
 }
 
 /// Ordered, atomic batch of ``RenderOp`` mutations emitted for a tab.

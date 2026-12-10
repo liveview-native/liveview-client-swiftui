@@ -33,6 +33,25 @@ public struct FyreDebugDiagnostic: Identifiable, Sendable, Equatable {
     }
 }
 
+/// Programmatic scroll command dispatched from the engine (`scrollTo` / `scrollIntoView`)
+/// and consumed by mounted SwiftUI `<ScrollView>` containers.
+public struct FyreScrollCommand: Identifiable, Sendable, Equatable {
+    public enum Target: Sendable, Equatable {
+        case offset(containerNodeID: FyreNodeID, x: Double, y: Double)
+        case node(nodeID: FyreNodeID, anchor: FyreScrollAnchor)
+    }
+
+    public let id: UInt64
+    public let target: Target
+    public let animated: Bool
+
+    public init(id: UInt64, target: Target, animated: Bool) {
+        self.id = id
+        self.target = target
+        self.animated = animated
+    }
+}
+
 /// Manages the reactive document store, layout geometry, navigation coordinator,
 /// modal dialogs, and strictly serialized non-blocking event dispatch for a single browser tab.
 @Observable
@@ -102,6 +121,12 @@ public final class FyreTabSession: Identifiable {
 
     /// Monotonically incremented on each local ``editControl(_:state:)`` call.
     public private(set) var outboundEditRevision: UInt64 = 0
+
+    /// Most recent programmatic scroll command (`scrollTo` / `scrollIntoView`), observed by `<ScrollView>`.
+    public private(set) var latestScrollCommand: FyreScrollCommand?
+
+    @ObservationIgnored
+    private var nextScrollCommandID: UInt64 = 0
 
     /// Refcounted mounted destination map tracked by `@Observable` so
     /// ``isDestinationMounted(_:)`` triggers SwiftUI updates when a destination mounts/unmounts.
@@ -270,6 +295,9 @@ public final class FyreTabSession: Identifiable {
         if pendingFocusNodeID != nil {
             pendingFocusNodeID = nil
         }
+        if latestScrollCommand != nil {
+            latestScrollCommand = nil
+        }
         #if DEBUG
         if highlightedNodeID != nil {
             highlightedNodeID = nil
@@ -358,6 +386,9 @@ public final class FyreTabSession: Identifiable {
             if isFreshReset {
                 pendingGeometryUpdates.removeAll(keepingCapacity: true)
                 lastHoverStateByNode.removeAll(keepingCapacity: true)
+                if latestScrollCommand != nil {
+                    latestScrollCommand = nil
+                }
                 #if DEBUG
                 if highlightedNodeID != nil {
                     highlightedNodeID = nil
@@ -387,6 +418,18 @@ public final class FyreTabSession: Identifiable {
             if touchedFocus || (pendingFocusNodeID.map { store.node(for: $0) == nil } ?? false) {
                 if pendingFocusNodeID != store.focusedNodeID {
                     pendingFocusNodeID = store.focusedNodeID
+                }
+            }
+
+            // Dispatch any programmatic scroll commands after structural mutations complete.
+            for op in commit.ops {
+                switch op {
+                case let .scrollTo(nodeID, x, y, animated):
+                    scrollTo(containerNodeID: nodeID, x: x, y: y, animated: animated)
+                case let .scrollIntoView(nodeID, anchor, animated):
+                    scrollIntoView(nodeID: nodeID, anchor: anchor, animated: animated)
+                default:
+                    break
                 }
             }
 
@@ -1081,6 +1124,41 @@ public final class FyreTabSession: Identifiable {
                 await host.notifyLayoutUpdated(tabID: tabID)
             }
         }
+    }
+
+    /// Dispatches a programmatic scroll offset command to the matching `<ScrollView>` container.
+    ///
+    /// Non-finite coordinates are ignored; negative offsets are clamped to `0`.
+    public func scrollTo(
+        containerNodeID: FyreNodeID,
+        x: Double,
+        y: Double,
+        animated: Bool = false
+    ) {
+        guard !isInvalidated, x.isFinite, y.isFinite else { return }
+        nextScrollCommandID &+= 1
+        if nextScrollCommandID == 0 { nextScrollCommandID = 1 }
+        latestScrollCommand = FyreScrollCommand(
+            id: nextScrollCommandID,
+            target: .offset(containerNodeID: containerNodeID, x: max(0, x), y: max(0, y)),
+            animated: animated
+        )
+    }
+
+    /// Dispatches a programmatic `scrollIntoView` command to any ancestor `<ScrollView>` containing `nodeID`.
+    public func scrollIntoView(
+        nodeID: FyreNodeID,
+        anchor: FyreScrollAnchor = .center,
+        animated: Bool = false
+    ) {
+        guard !isInvalidated else { return }
+        nextScrollCommandID &+= 1
+        if nextScrollCommandID == 0 { nextScrollCommandID = 1 }
+        latestScrollCommand = FyreScrollCommand(
+            id: nextScrollCommandID,
+            target: .node(nodeID: nodeID, anchor: anchor),
+            animated: animated
+        )
     }
 
     // MARK: - DevTools Node Highlighting (DEBUG only)

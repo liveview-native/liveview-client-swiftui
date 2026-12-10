@@ -475,6 +475,10 @@ public final class FyreNodeStore {
             if node.interactionStates != states {
                 node.interactionStates = states
             }
+
+        case .scrollTo, .scrollIntoView:
+            // Handled imperatively by FyreTabSession after all structural commit ops apply.
+            break
         }
     }
 

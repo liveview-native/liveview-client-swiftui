@@ -1094,6 +1094,10 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     } else {
                         focusedNodeIDs.remove(nodeID)
                     }
+
+                case .scrollTo, .scrollIntoView:
+                    // Imperative scroll commands do not alter the structural DOM tree.
+                    break
                 }
             }
         }

@@ -17,6 +17,8 @@ struct ScrollView: View {
     @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
 
+    @State private var nativeScrollPosition = SwiftUI.ScrollPosition()
+
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
     }
@@ -46,6 +48,7 @@ struct ScrollView: View {
                 node.childrenViews()
                     .environment(\.fyreStackAxis, nil)
             }
+            .scrollPosition($nativeScrollPosition)
             .onScrollGeometryChange(for: FyreScrollMetrics.self) { geometry in
                 func finite(_ value: CGFloat) -> Double {
                     let converted = Double(value)
@@ -81,6 +84,80 @@ struct ScrollView: View {
                 guard let scrollPosition, !scrollPosition.isEmpty else { return }
                 proxy.scrollTo(scrollPosition, anchor: newAnchor)
             }
+            .onChange(of: activeSession?.latestScrollCommand?.id) { _, _ in
+                guard !isFrozenSnapshot && !fyreContext.isFrozenSnapshot,
+                      let activeSession,
+                      let command = activeSession.latestScrollCommand
+                else {
+                    return
+                }
+                handleScrollCommand(command, proxy: proxy, session: activeSession)
+            }
+        }
+    }
+
+    private func handleScrollCommand(
+        _ command: FyreScrollCommand,
+        proxy: ScrollViewProxy,
+        session: FyreTabSession
+    ) {
+        switch command.target {
+        case let .offset(containerNodeID, x, y):
+            let matchesThisContainer = containerNodeID == node.id
+                || containerNodeID == session.store.root?.id
+            guard matchesThisContainer else { return }
+            let point = CGPoint(x: CGFloat(x), y: CGFloat(y))
+            if command.animated {
+                withAnimation {
+                    nativeScrollPosition.scrollTo(point: point)
+                }
+            } else {
+                nativeScrollPosition.scrollTo(point: point)
+            }
+
+        case let .node(targetNodeID, anchor):
+            guard let targetNode = session.store.node(for: targetNodeID),
+                  Self.isDescendant(targetNode, of: node)
+            else {
+                return
+            }
+            let unitPoint = Self.unitPoint(for: anchor)
+            let performScroll = {
+                if let explicitID = targetNode.explicitID, !explicitID.isEmpty {
+                    proxy.scrollTo(explicitID, anchor: unitPoint)
+                } else {
+                    proxy.scrollTo(targetNode.stableRenderID, anchor: unitPoint)
+                }
+            }
+            if command.animated {
+                withAnimation {
+                    performScroll()
+                }
+            } else {
+                performScroll()
+            }
+        }
+    }
+
+    private static func isDescendant(_ candidate: FyreNode, of ancestor: FyreNode) -> Bool {
+        var cursor = candidate.parent
+        while let current = cursor {
+            if current === ancestor {
+                return true
+            }
+            cursor = current.parent
+        }
+        return false
+    }
+
+    private static func unitPoint(for anchor: FyreScrollAnchor) -> UnitPoint? {
+        switch anchor {
+        case .top: return .top
+        case .center: return .center
+        case .bottom: return .bottom
+        case .leading: return .leading
+        case .trailing: return .trailing
+        case .nearest: return nil
         }
     }
 }
