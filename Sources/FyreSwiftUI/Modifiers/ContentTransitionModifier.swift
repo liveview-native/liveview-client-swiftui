@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the content transition.
 ///
@@ -16,7 +15,7 @@ public enum ContentTransitionModifier: @unchecked Sendable {
 extension ContentTransitionModifier: RuntimeViewModifier {
     public static var baseName: String { "contentTransition" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let transition = syntax.arguments.first.flatMap({ ContentTransition(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ContentTransitionModifier", argument: "transition")
         }

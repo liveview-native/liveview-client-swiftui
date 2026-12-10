@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for tagging views for interaction activity tracking.
 ///
@@ -17,7 +16,7 @@ public enum InteractionActivityTrackingTagModifier: @unchecked Sendable {
 extension InteractionActivityTrackingTagModifier: RuntimeViewModifier {
     public static var baseName: String { "interactionActivityTrackingTag" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let tag = syntax.arguments.first.flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "InteractionActivityTrackingTagModifier", argument: "tag")
         }

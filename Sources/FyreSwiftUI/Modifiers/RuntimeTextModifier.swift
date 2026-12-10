@@ -1,4 +1,3 @@
-import SwiftSyntax
 import SwiftUI
 
 /// Protocol for modifiers that can be applied directly to `SwiftUI.Text` (not just `View`).
@@ -8,7 +7,7 @@ public protocol RuntimeTextModifier {
     static var baseName: String { get }
 
     /// Initialize from modifier call syntax.
-    init(syntax: FunctionCallExprSyntax) throws
+    init(syntax: ModifierCall) throws
 
     /// Apply the modifier to `Text` content.
     func textBody(content: SwiftUI.Text) -> SwiftUI.Text

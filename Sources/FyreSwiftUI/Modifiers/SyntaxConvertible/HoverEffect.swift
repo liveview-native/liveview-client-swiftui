@@ -1,15 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(tvOS) || os(visionOS)
 @available(iOS 13.4, tvOS 16.0, *)
 extension HoverEffect: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "automatic": self = .automatic

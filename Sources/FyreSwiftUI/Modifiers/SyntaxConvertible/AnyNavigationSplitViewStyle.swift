@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, visionOS 1.0, *)
@@ -12,11 +11,11 @@ public struct AnyNavigationSplitViewStyle: SyntaxConvertible, Sendable {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "automatic":
             self.style = .automatic
         case "balanced":

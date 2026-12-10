@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling key press events on focusable views.
@@ -13,14 +12,14 @@ public enum OnKeyPressModifier: @unchecked Sendable {
 extension OnKeyPressModifier: RuntimeViewModifier {
     public static var baseName: String { "onKeyPress" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let firstArg = syntax.arguments.first,
               let key = KeyEquivalent(syntax: firstArg.expression) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnKeyPressModifier", argument: "key")
         }
 
         let action = syntax.argument(named: "action")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "keyPress"
+            .flatMap({ $0.expression.identifierName }) ?? "keyPress"
 
         self = .onKeyPress(key: key, action: action)
     }

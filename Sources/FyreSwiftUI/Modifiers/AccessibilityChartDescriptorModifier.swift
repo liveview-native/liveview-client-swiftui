@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// NOTE: The SwiftUI `.accessibilityChartDescriptor(_:)` modifier takes a value
 /// conforming to `AXChartDescriptorRepresentable`, which generates an `AXChartDescriptor`
@@ -25,7 +24,7 @@ public enum AccessibilityChartDescriptorModifier: @unchecked Sendable {
 extension AccessibilityChartDescriptorModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityChartDescriptor" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // The accessibilityChartDescriptor modifier requires a type conforming to
         // AXChartDescriptorRepresentable, which must be a concrete implementation
         // that generates AXChartDescriptor for audio graph accessibility.

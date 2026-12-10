@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -22,7 +21,7 @@ public enum AutocapitalizationModifier: @unchecked Sendable {
 extension AutocapitalizationModifier: RuntimeViewModifier {
     public static var baseName: String { "autocapitalization" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ UITextAutocapitalizationType(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "AutocapitalizationModifier", argument: "style")
@@ -40,11 +39,10 @@ extension AutocapitalizationModifier: RuntimeViewModifier {
 }
 
 extension UITextAutocapitalizationType: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(nil, let name) = syntax else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "none":
             self = .none
         case "words":

@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for setting text truncation mode.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum TruncationModeModifier: @unchecked Sendable {
 extension TruncationModeModifier: RuntimeViewModifier {
     public static var baseName: String { "truncationMode" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let mode = syntax.arguments.first.flatMap({ Text.TruncationMode(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TruncationModeModifier", argument: "mode")
         }

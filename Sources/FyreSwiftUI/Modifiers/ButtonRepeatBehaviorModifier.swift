@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the button repeat behavior.
 ///
@@ -16,7 +15,7 @@ public enum ButtonRepeatBehaviorModifier: @unchecked Sendable {
 extension ButtonRepeatBehaviorModifier: RuntimeViewModifier {
     public static var baseName: String { "buttonRepeatBehavior" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let behavior = syntax.arguments.first.flatMap({ ButtonRepeatBehavior(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ButtonRepeatBehaviorModifier", argument: "behavior")
         }

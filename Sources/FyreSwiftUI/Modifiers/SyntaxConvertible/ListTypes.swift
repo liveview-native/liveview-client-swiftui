@@ -1,33 +1,31 @@
 import SwiftUI
-import SwiftSyntax
 
 // MARK: - ControlSize
 
 extension ControlSize: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
-            switch name {
-            case "mini":
-                self = .mini
-            case "small":
-                self = .small
-            case "regular":
-                self = .regular
-            case "large":
-                self = .large
-            case "extraLarge":
-                if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 1.0, *) {
-                    self = .extraLarge
-                } else {
-                    return nil
-                }
-            default:
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
+            return nil
+        }
+
+        switch name {
+        case "mini":
+            self = .mini
+        case "small":
+            self = .small
+        case "regular":
+            self = .regular
+        case "large":
+            self = .large
+        case "extraLarge":
+            if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 1.0, *) {
+                self = .extraLarge
+            } else {
                 return nil
             }
-            return
+        default:
+            return nil
         }
-        return nil
     }
 }
 
@@ -54,30 +52,29 @@ public struct AnyListStyle: @unchecked Sendable {
 }
 
 extension AnyListStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
-            switch name {
-            case "automatic":
-                self.style = .automatic
-            case "plain":
-                self.style = .plain
-            case "inset":
-                self.style = .inset
-            case "insetGrouped":
-                self.style = .insetGrouped
-            case "sidebar":
-                self.style = .sidebar
-            case "grouped":
-                self.style = .grouped
-            case "bordered":
-                self.style = .bordered
-            default:
-                return nil
-            }
-            return
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
+            return nil
         }
-        return nil
+
+        switch name {
+        case "automatic":
+            self.style = .automatic
+        case "plain":
+            self.style = .plain
+        case "inset":
+            self.style = .inset
+        case "insetGrouped":
+            self.style = .insetGrouped
+        case "sidebar":
+            self.style = .sidebar
+        case "grouped":
+            self.style = .grouped
+        case "bordered":
+            self.style = .bordered
+        default:
+            return nil
+        }
     }
 }
 
@@ -104,24 +101,23 @@ public struct AnyTableStyle: @unchecked Sendable {
 
 @available(iOS 16.0, macOS 12.0, visionOS 1.0, *)
 extension AnyTableStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
-            switch name {
-            case "automatic":
-                self.style = .automatic
-            case "inset":
-                self.style = .inset
-            #if os(macOS)
-            case "bordered":
-                self.style = .bordered
-            #endif
-            default:
-                return nil
-            }
-            return
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
+            return nil
         }
-        return nil
+
+        switch name {
+        case "automatic":
+            self.style = .automatic
+        case "inset":
+            self.style = .inset
+        #if os(macOS)
+        case "bordered":
+            self.style = .bordered
+        #endif
+        default:
+            return nil
+        }
     }
 }
 #endif
@@ -129,9 +125,8 @@ extension AnyTableStyle: SyntaxConvertible {
 // MARK: - VerticalEdge.Set
 
 extension VerticalEdge.Set: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
+    public init?(syntax: ModifierExpr) {
+        if case .member(_, let name) = syntax {
             switch name {
             case "all":
                 self = .all
@@ -144,12 +139,12 @@ extension VerticalEdge.Set: SyntaxConvertible {
             }
             return
         }
-        
+
         // Handle array syntax like [.top, .bottom]
-        if let arrayExpr = syntax.as(ArrayExprSyntax.self) {
+        if case .array(let elements) = syntax {
             var combined = VerticalEdge.Set()
-            for element in arrayExpr.elements {
-                if let edge = VerticalEdge.Set(syntax: element.expression) {
+            for element in elements {
+                if let edge = VerticalEdge.Set(syntax: element) {
                     combined.insert(edge)
                 } else {
                     return nil
@@ -158,7 +153,7 @@ extension VerticalEdge.Set: SyntaxConvertible {
             self = combined
             return
         }
-        
+
         return nil
     }
 }

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
 /// Generated modifier enum for NavigationBarTitleDisplayModeModifier modifiers.
@@ -11,7 +10,7 @@ public enum NavigationBarTitleDisplayModeModifier: @unchecked Sendable {
 extension NavigationBarTitleDisplayModeModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationBarTitleDisplayMode" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.NavigationBarItem.TitleDisplayMode(syntax: $0.expression) }) else {
@@ -39,9 +38,8 @@ extension NavigationBarTitleDisplayModeModifier: RuntimeViewModifier {
 }
 
 extension SwiftUI.NavigationBarItem.TitleDisplayMode: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let memberName = memberAccess.declName.baseName.text
+    public init?(syntax: ModifierExpr) {
+        if case .member(_, let memberName) = syntax {
             switch memberName {
             case "automatic":
                 self = .automatic

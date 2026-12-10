@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the default scroll anchor.
 ///
@@ -19,7 +18,7 @@ public enum DefaultScrollAnchorModifier: @unchecked Sendable {
 extension DefaultScrollAnchorModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultScrollAnchor" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let anchor = syntax.arguments.first.flatMap({ UnitPoint(syntax: $0.expression) })
         self = .defaultScrollAnchor(anchor)
     }

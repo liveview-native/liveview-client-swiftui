@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 public struct ViewReference: View, @preconcurrency SyntaxConvertible {
     @Environment(FyreNode.self) private var node: FyreNode?
@@ -11,8 +10,8 @@ public struct ViewReference: View, @preconcurrency SyntaxConvertible {
         self.reference = reference
     }
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let name = syntax.as(DeclReferenceExprSyntax.self)?.baseName.text else {
+    public init?(syntax: ModifierExpr) {
+        guard case .identifier(let name) = syntax else {
             return nil
         }
         self.reference = name

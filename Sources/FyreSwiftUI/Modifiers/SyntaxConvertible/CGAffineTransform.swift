@@ -4,15 +4,12 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 extension CGAffineTransform: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle .identity / CGAffineTransform.identity
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.declName.baseName.text == "identity" {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            if base == nil || base == "CGAffineTransform" {
+        if case .member(let base, "identity") = syntax {
+            if base == nil || base?.identifierName == "CGAffineTransform" {
                 self = .identity
                 return
             }
@@ -20,17 +17,17 @@ extension CGAffineTransform: SyntaxConvertible {
         }
 
         // Handle CGAffineTransform(...) / .init(...) constructor calls
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+        guard case .call(let functionCall) = syntax else {
             return nil
         }
 
         let isValidCall: Bool
-        if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-            isValidCall = declRef.baseName.text == "CGAffineTransform"
-        } else if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            isValidCall = memberAccess.declName.baseName.text == "init" && (base == nil || base == "CGAffineTransform")
-        } else {
+        switch functionCall.callee {
+        case .identifier(let name):
+            isValidCall = name == "CGAffineTransform"
+        case .member(let base, let name):
+            isValidCall = name == "init" && (base == nil || base?.identifierName == "CGAffineTransform")
+        default:
             isValidCall = false
         }
 

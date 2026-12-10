@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for accessibility adjustable actions.
@@ -10,10 +9,10 @@ public enum AccessibilityAdjustableActionModifier: @unchecked Sendable {
 extension AccessibilityAdjustableActionModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityAdjustableAction" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
-            guard let handler = syntax.unlabeledArgument(at: 0).flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) else {
+            guard let handler = syntax.unlabeledArgument(at: 0)?.expression.identifierName else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "AccessibilityAdjustableActionModifier", argument: "handler")
             }
             self = .accessibilityAdjustableAction(handler)

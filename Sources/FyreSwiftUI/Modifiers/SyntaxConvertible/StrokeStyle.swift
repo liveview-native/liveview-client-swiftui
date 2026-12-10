@@ -1,19 +1,18 @@
 import SwiftUI
-import SwiftSyntax
 
 extension StrokeStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .call(let functionCall) = syntax else {
             return nil
         }
 
         let isValidCall: Bool
-        if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-            isValidCall = declRef.baseName.text == "StrokeStyle"
-        } else if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            isValidCall = memberAccess.declName.baseName.text == "init" && (base == nil || base == "StrokeStyle")
-        } else {
+        switch functionCall.callee {
+        case .identifier("StrokeStyle"):
+            isValidCall = true
+        case .member(let base, "init"):
+            isValidCall = base == nil || base?.identifierName == "StrokeStyle"
+        default:
             isValidCall = false
         }
 
@@ -28,7 +27,7 @@ extension StrokeStyle: SyntaxConvertible {
         var dashPhase: CGFloat = 0
 
         for arg in functionCall.arguments {
-            switch arg.label?.text {
+            switch arg.label {
             case "lineWidth":
                 guard let v = CGFloat(syntax: arg.expression), v.isFinite, v >= 0 else { return nil }
                 lineWidth = v
@@ -45,10 +44,10 @@ extension StrokeStyle: SyntaxConvertible {
                 guard let v = CGFloat(syntax: arg.expression), v.isFinite else { return nil }
                 dashPhase = v
             case "dash":
-                guard let arrayExpr = arg.expression.as(ArrayExprSyntax.self) else { return nil }
+                guard case .array(let elements) = arg.expression else { return nil }
                 var parsedDash: [CGFloat] = []
-                for element in arrayExpr.elements {
-                    guard let value = CGFloat(syntax: element.expression),
+                for element in elements {
+                    guard let value = CGFloat(syntax: element),
                           value.isFinite,
                           value >= 0 else {
                         return nil
@@ -77,10 +76,10 @@ extension StrokeStyle: SyntaxConvertible {
 }
 
 extension CGLineCap: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "CGLineCap" {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.identifierName == "CGLineCap" {
+            switch name {
             case "butt":
                 self = .butt
             case "round":
@@ -97,10 +96,10 @@ extension CGLineCap: SyntaxConvertible {
 }
 
 extension CGLineJoin: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "CGLineJoin" {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.identifierName == "CGLineJoin" {
+            switch name {
             case "miter":
                 self = .miter
             case "round":

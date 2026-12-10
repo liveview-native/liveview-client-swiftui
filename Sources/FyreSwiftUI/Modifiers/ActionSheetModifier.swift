@@ -1,6 +1,5 @@
 #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// ActionSheet presentation modifier using NodeBinding for `$identifier` syntax.
@@ -45,7 +44,7 @@ public enum ActionSheetModifier: @unchecked Sendable {
 extension ActionSheetModifier: RuntimeViewModifier {
     public static var baseName: String { "actionSheet" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try to parse: actionSheet("Title", isPresented: $binding, message: "...", buttons: { ... })
         if let title = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }),
            let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling view appearance.
@@ -10,8 +9,8 @@ public enum OnAppearModifier: @unchecked Sendable {
 extension OnAppearModifier: RuntimeViewModifier {
     public static var baseName: String { "onAppear" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "appear"
+    public init(syntax: ModifierCall) throws {
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "appear"
         self = .onAppear(perform: perform)
     }
 

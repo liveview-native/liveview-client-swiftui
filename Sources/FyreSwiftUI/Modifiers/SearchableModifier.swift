@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for adding search functionality to views.
@@ -19,7 +18,7 @@ public enum SearchableModifier: @unchecked Sendable {
 extension SearchableModifier: RuntimeViewModifier {
     public static var baseName: String { "searchable" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(
             allowedLabels: ["text", "placement", "prompt", "tokens", "suggestedTokens", "token"],
             maxUnlabeled: 0,
@@ -234,10 +233,10 @@ private struct SearchableWithTokensModifierBody<Content: View>: View {
 }
 
 extension SearchFieldPlacement: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil {
+            switch name {
             case "automatic":
                 self = .automatic
             #if os(iOS) || os(macOS)
@@ -257,11 +256,10 @@ extension SearchFieldPlacement: SyntaxConvertible {
         }
 
         #if os(iOS)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil,
-           memberAccess.declName.baseName.text == "navigationBarDrawer" {
-            if let displayModeArg = functionCall.arguments.first(where: { $0.label?.text == "displayMode" }) {
+        if case .call(let functionCall) = syntax,
+           case .member(let base, "navigationBarDrawer") = functionCall.callee,
+           base == nil {
+            if let displayModeArg = functionCall.arguments.first(where: { $0.label == "displayMode" }) {
                 guard let displayMode = SearchFieldPlacement.NavigationBarDrawerDisplayMode(syntax: displayModeArg.expression) else {
                     return nil
                 }
@@ -281,13 +279,13 @@ extension SearchFieldPlacement: SyntaxConvertible {
 
 #if os(iOS)
 extension SearchFieldPlacement.NavigationBarDrawerDisplayMode: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "always":
             self = .always
         case "automatic":

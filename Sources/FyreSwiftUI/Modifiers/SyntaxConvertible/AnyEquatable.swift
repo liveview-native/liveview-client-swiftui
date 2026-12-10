@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// A type-erased wrapper for Equatable values.
 /// Used for modifiers that need to track value changes without knowing the concrete type.
@@ -19,7 +18,7 @@ public struct AnyEquatable: Equatable, SyntaxConvertible {
         lhs.equals(rhs.value)
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Try to parse as common equatable types
 
         // Try Int

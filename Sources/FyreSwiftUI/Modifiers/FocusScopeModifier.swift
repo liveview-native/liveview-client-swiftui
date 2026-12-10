@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for creating a focus scope.
@@ -26,10 +25,9 @@ public enum FocusScopeModifier: @unchecked Sendable {
 extension FocusScopeModifier: RuntimeViewModifier {
     public static var baseName: String { "focusScope" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Parse identifier like focusScope(loginForm)
-        if let scopeId = syntax.arguments.first
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) {
+        if let scopeId = syntax.arguments.first?.expression.identifierName {
             self = .focusScope(scopeId)
             return
         }

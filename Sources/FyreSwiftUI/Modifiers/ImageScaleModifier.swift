@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting image scale.
 ///
@@ -15,7 +14,7 @@ public enum ImageScaleModifier: @unchecked Sendable {
 extension ImageScaleModifier: RuntimeViewModifier {
     public static var baseName: String { "imageScale" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let scale = syntax.arguments.first.flatMap({ Image.Scale(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ImageScaleModifier", argument: "scale")
         }

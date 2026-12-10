@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the submit button label on text fields.
 ///
@@ -17,7 +16,7 @@ public enum SubmitLabelModifier: @unchecked Sendable {
 extension SubmitLabelModifier: RuntimeViewModifier {
     public static var baseName: String { "submitLabel" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ SubmitLabel(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SubmitLabelModifier", argument: "submitLabel")
@@ -35,11 +34,11 @@ extension SubmitLabelModifier: RuntimeViewModifier {
 }
 
 extension SubmitLabel: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "done":
             self = .done
         case "go":

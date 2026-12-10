@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for binding focus state to a view.
@@ -13,7 +12,7 @@ public enum FocusedModifier: @unchecked Sendable {
 extension FocusedModifier: RuntimeViewModifier {
     public static var baseName: String { "focused" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try focused($binding, equals: .value) or focused($binding, equals: "value")
@@ -23,7 +22,7 @@ extension FocusedModifier: RuntimeViewModifier {
                 guard let binding = syntax.unlabeledArgument(at: 0).flatMap({ NodeBinding<String>(syntax: $0.expression) }) else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "FocusedModifier", argument: "binding")
                 }
-                guard let equalsValue = equalsArg.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+                guard let equalsValue = equalsArg.expression.memberName
                     ?? String(syntax: equalsArg.expression) else {
                     throw ModifierParseError.invalidArgumentValue(modifier: "FocusedModifier", argument: "equals", reason: "expected member access or string literal")
                 }

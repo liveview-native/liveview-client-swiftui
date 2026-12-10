@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for configuring VoiceOver to always include punctuation.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum SpeechAlwaysIncludesPunctuationModifier: @unchecked Sendable {
 extension SpeechAlwaysIncludesPunctuationModifier: RuntimeViewModifier {
     public static var baseName: String { "speechAlwaysIncludesPunctuation" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .speechAlwaysIncludesPunctuation(value)
     }

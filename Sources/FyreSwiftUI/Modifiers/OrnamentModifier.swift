@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 #if os(visionOS)
@@ -28,7 +27,7 @@ public enum OrnamentModifier: @unchecked Sendable {
 extension OrnamentModifier: RuntimeViewModifier {
     public static var baseName: String { "ornament" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let visibility: Visibility = syntax.argument(named: "visibility").flatMap({ Visibility(syntax: $0.expression) }) ?? .automatic
 
         guard let attachmentAnchor = syntax.argument(named: "attachmentAnchor").flatMap({ OrnamentAttachmentAnchor(syntax: $0.expression) }) else {

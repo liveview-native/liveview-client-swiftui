@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the accent color (deprecated, prefer tint).
 ///
@@ -17,7 +16,7 @@ public enum AccentColorModifier: @unchecked Sendable {
 extension AccentColorModifier: RuntimeViewModifier {
     public static var baseName: String { "accentColor" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let color = syntax.arguments.first.flatMap({ Color(syntax: $0.expression) })
         self = .accentColor(color)
     }

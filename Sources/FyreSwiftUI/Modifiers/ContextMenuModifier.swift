@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for adding context menus to views.
 /// Supports:
@@ -13,7 +12,7 @@ public enum ContextMenuModifier: @unchecked Sendable {
 extension ContextMenuModifier: RuntimeViewModifier {
     public static var baseName: String { "contextMenu" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try .contextMenu(menuItems: myMenu, preview: myPreview)
         if syntax.argument(named: "preview") != nil {
             try syntax.validateArguments(allowedLabels: ["menuItems", "preview"], maxUnlabeled: 0, modifier: "ContextMenuModifier")

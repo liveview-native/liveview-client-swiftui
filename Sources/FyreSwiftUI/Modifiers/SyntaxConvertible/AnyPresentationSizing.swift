@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 @available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, watchOS 11.0, *)
 public struct AnyPresentationSizing: PresentationSizing, SyntaxConvertible, Sendable {
@@ -16,56 +15,49 @@ public struct AnyPresentationSizing: PresentationSizing, SyntaxConvertible, Send
 
     let sizing: Sizing
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle simple member access (e.g., .automatic, .fitted, .form, .page)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            if memberAccess.base == nil {
-                switch memberAccess.declName.baseName.text {
-                case "automatic":
-                    self.sizing = .automatic
-                case "fitted":
-                    self.sizing = .fitted
-                case "form":
-                    self.sizing = .form
-                case "page":
-                    self.sizing = .page
-                default:
-                    return nil
-                }
-                return
+        if case .member(let base, let name) = syntax, base == nil {
+            switch name {
+            case "automatic":
+                self.sizing = .automatic
+            case "fitted":
+                self.sizing = .fitted
+            case "form":
+                self.sizing = .form
+            case "page":
+                self.sizing = .page
+            default:
+                return nil
             }
+            return
         }
 
         // Handle function calls (e.g., .form.fitted(horizontal: true, vertical: false))
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let methodName = memberAccess.declName.baseName.text
+        if case .call(let functionCall) = syntax,
+           case .member(let baseExpr, let methodName) = functionCall.callee,
+           let baseExpr,
+           case .member(let innerBase, let baseName) = baseExpr,
+           innerBase == nil {
+            // Parse horizontal/vertical arguments with defaults
+            let horizontal: Bool = functionCall.argument(named: "horizontal", default: true)
+            let vertical: Bool = functionCall.argument(named: "vertical", default: true)
 
-            // Parse the base (.form or .page)
-            if let base = memberAccess.base?.as(MemberAccessExprSyntax.self),
-               base.base == nil {
-                let baseName = base.declName.baseName.text
-
-                // Parse horizontal/vertical arguments with defaults
-                let horizontal = functionCall.argument(named: "horizontal").flatMap { Bool(syntax: $0.expression) } ?? true
-                let vertical = functionCall.argument(named: "vertical").flatMap { Bool(syntax: $0.expression) } ?? true
-
-                switch (baseName, methodName) {
-                case ("form", "fitted"):
-                    self.sizing = .formFitted(horizontal: horizontal, vertical: vertical)
-                    return
-                case ("page", "fitted"):
-                    self.sizing = .pageFitted(horizontal: horizontal, vertical: vertical)
-                    return
-                case ("form", "sticky"):
-                    self.sizing = .formSticky(horizontal: horizontal, vertical: vertical)
-                    return
-                case ("page", "sticky"):
-                    self.sizing = .pageSticky(horizontal: horizontal, vertical: vertical)
-                    return
-                default:
-                    break
-                }
+            switch (baseName, methodName) {
+            case ("form", "fitted"):
+                self.sizing = .formFitted(horizontal: horizontal, vertical: vertical)
+                return
+            case ("page", "fitted"):
+                self.sizing = .pageFitted(horizontal: horizontal, vertical: vertical)
+                return
+            case ("form", "sticky"):
+                self.sizing = .formSticky(horizontal: horizontal, vertical: vertical)
+                return
+            case ("page", "sticky"):
+                self.sizing = .pageSticky(horizontal: horizontal, vertical: vertical)
+                return
+            default:
+                break
             }
         }
 

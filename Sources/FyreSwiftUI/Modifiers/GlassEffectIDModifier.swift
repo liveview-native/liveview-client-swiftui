@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for glass effect IDs.
 ///
@@ -28,20 +27,20 @@ public enum GlassEffectIDModifier: @unchecked Sendable {
 extension GlassEffectIDModifier: RuntimeViewModifier {
     public static var baseName: String { "glassEffectID" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             do {
                 // Parse id - can be nil, string, int, etc.
                 let id: AnyHashableSendable?
                 if let firstArg = syntax.arguments.first {
-                    if firstArg.expression.is(NilLiteralExprSyntax.self) {
+                    if firstArg.expression.isNil {
                         id = nil
                     } else if let parsedId = AnyHashableSendable(syntax: firstArg.expression) {
                         id = parsedId
                     } else {
                         // Try parsing as identifier reference
-                        if let identifierName = firstArg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                        if let identifierName = firstArg.expression.identifierName {
                             id = AnyHashableSendable(identifierName)
                         } else {
                             throw ModifierParseError.missingRequiredArgument(modifier: "GlassEffectIDModifier", argument: "id")
@@ -53,7 +52,7 @@ extension GlassEffectIDModifier: RuntimeViewModifier {
 
                 // Parse namespace as identifier (e.g., heroAnimation) or string literal (e.g., "heroAnimation")
                 let namespaceId: String
-                if let identifierName = syntax.argument(named: "in")?.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
                     namespaceId = identifierName
                 } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
                     namespaceId = stringLiteral
@@ -103,7 +102,7 @@ private struct GlassEffectIDBody<Content: View>: View {
 public struct AnyHashableSendable: Hashable, @unchecked Sendable, SyntaxConvertible {
     let value: AnyHashable
     
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         guard let value = AnyHashable(syntax: syntax)
         else { return nil }
         self.value = value

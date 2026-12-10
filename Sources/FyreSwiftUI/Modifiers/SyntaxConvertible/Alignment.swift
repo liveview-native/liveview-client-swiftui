@@ -1,13 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Alignment: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax
         else { return nil }
-        
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+
+        if base == nil {
+            switch name {
             case "bottom":
                 self = .bottom
             case "bottomLeading":

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for controlling scroll indicator visibility.
 /// Usage: .scrollIndicators(.hidden) or .scrollIndicators(.visible, axes: .vertical)
@@ -12,7 +11,7 @@ public enum ScrollIndicatorsModifier: @unchecked Sendable {
 extension ScrollIndicatorsModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollIndicators" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let visibilityArg = syntax.arguments.first,
               let visibility = ScrollIndicatorVisibility(syntax: visibilityArg.expression) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ScrollIndicatorsModifier", argument: "visibility")
@@ -21,9 +20,9 @@ extension ScrollIndicatorsModifier: RuntimeViewModifier {
         // Parse axes if provided, default to both
         var axes: Axis.Set = [.vertical, .horizontal]
         if let axesArg = syntax.argument(named: "axes") {
-            if let memberAccess = axesArg.expression.as(MemberAccessExprSyntax.self),
-               memberAccess.base == nil {
-                switch memberAccess.declName.baseName.text {
+            if case .member(let base, let name) = axesArg.expression,
+               base == nil {
+                switch name {
                 case "vertical":
                     axes = .vertical
                 case "horizontal":

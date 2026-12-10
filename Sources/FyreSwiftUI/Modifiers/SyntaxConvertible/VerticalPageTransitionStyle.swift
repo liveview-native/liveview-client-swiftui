@@ -1,14 +1,11 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(watchOS)
 extension VerticalPageTabViewStyle.TransitionStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "identity":

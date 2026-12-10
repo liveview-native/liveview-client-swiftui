@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for glass effect unions.
 ///
@@ -14,7 +13,7 @@ public enum GlassEffectUnionModifier: @unchecked Sendable {
 extension GlassEffectUnionModifier: RuntimeViewModifier {
     public static var baseName: String { "glassEffectUnion" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             try syntax.validateArguments(allowedLabels: ["id", "namespace"], maxUnlabeled: 0, modifier: "GlassEffectUnionModifier")
@@ -22,11 +21,11 @@ extension GlassEffectUnionModifier: RuntimeViewModifier {
             // Parse id as optional (nil, string, int, double, or identifier)
             let id: AnyHashableSendable?
             if let idArg = syntax.argument(named: "id") {
-                if idArg.expression.is(NilLiteralExprSyntax.self) {
+                if idArg.expression.isNil {
                     id = nil
                 } else if let parsedId = AnyHashableSendable(syntax: idArg.expression) {
                     id = parsedId
-                } else if let identifierName = idArg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                } else if let identifierName = idArg.expression.identifierName {
                     id = AnyHashableSendable(identifierName)
                 } else {
                     throw ModifierParseError.invalidArgumentValue(modifier: "GlassEffectUnionModifier", argument: "id", reason: "expected string, number, identifier, or nil")
@@ -37,7 +36,7 @@ extension GlassEffectUnionModifier: RuntimeViewModifier {
 
             // Parse namespace as identifier (e.g., glassUnion) or string literal (e.g., "glassUnion")
             let namespaceId: String
-            if let identifierName = syntax.argument(named: "namespace")?.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            if let identifierName = syntax.argument(named: "namespace")?.expression.identifierName {
                 namespaceId = identifierName
             } else if let stringLiteral = syntax.argument(named: "namespace").flatMap({ String(syntax: $0.expression) }) {
                 namespaceId = stringLiteral

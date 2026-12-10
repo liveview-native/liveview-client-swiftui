@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the button border shape.
 ///
@@ -16,7 +15,7 @@ public enum ButtonBorderShapeModifier: @unchecked Sendable {
 extension ButtonBorderShapeModifier: RuntimeViewModifier {
     public static var baseName: String { "buttonBorderShape" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let shape = syntax.arguments.first.flatMap({ ButtonBorderShape(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ButtonBorderShapeModifier", argument: "shape")
         }

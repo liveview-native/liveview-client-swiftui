@@ -1,6 +1,5 @@
 #if os(watchOS)
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for tracking Digital Crown rotation on watchOS.
@@ -33,7 +32,7 @@ public enum DigitalCrownRotationModifier: @unchecked Sendable {
 extension DigitalCrownRotationModifier: RuntimeViewModifier {
     public static var baseName: String { "digitalCrownRotation" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try to parse: digitalCrownRotation($binding)
         if let firstArg = syntax.arguments.first,
            let binding = NodeBinding<Double>(syntax: firstArg.expression) {

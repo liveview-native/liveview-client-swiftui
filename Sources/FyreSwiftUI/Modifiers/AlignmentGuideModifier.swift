@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for SwiftUI's alignmentGuide(_:computeValue:).
 /// Since closures cannot be parsed from syntax, this accepts a fixed CGFloat value
@@ -12,7 +11,7 @@ public enum AlignmentGuideModifier: @unchecked Sendable {
 extension AlignmentGuideModifier: RuntimeViewModifier {
     public static var baseName: String { "alignmentGuide" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try parsing as HorizontalAlignment

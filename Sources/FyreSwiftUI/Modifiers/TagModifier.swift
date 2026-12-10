@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Generated modifier enum for TagModifier modifiers.
 /// Unboxes concrete `String`, `Int`, and `Double` tags from `AnyHashable` so
 /// `List`, `Picker`, and `TabView` selection bindings match accurately.
@@ -11,7 +9,7 @@ public enum TagModifier: @unchecked Sendable {
 extension TagModifier: RuntimeViewModifier {
     public static var baseName: String { "tag" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             try syntax.validateArguments(allowedLabels: ["includeOptional"], maxUnlabeled: 1, modifier: "TagModifier")

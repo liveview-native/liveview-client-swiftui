@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for adding basic search functionality to views.
@@ -27,7 +26,7 @@ public enum SearchModifier: @unchecked Sendable {
 extension SearchModifier: RuntimeViewModifier {
     public static var baseName: String { "search" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Parse text binding (required)
         guard let textArg = syntax.argument(named: "text"),
               let text = NodeBinding<String>(syntax: textArg.expression) else {

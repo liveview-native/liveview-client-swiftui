@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(macOS)
 /// Generated modifier enum for FileDialogBrowserOptionsModifier modifiers.
@@ -11,7 +10,7 @@ public enum FileDialogBrowserOptionsModifier: @unchecked Sendable {
 extension FileDialogBrowserOptionsModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogBrowserOptions" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.FileDialogBrowserOptions(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FileDialogBrowserOptionsModifier", argument: "options")
         }

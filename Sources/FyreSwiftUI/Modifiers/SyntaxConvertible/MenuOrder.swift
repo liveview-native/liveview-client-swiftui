@@ -1,15 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS) || os(visionOS)
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, visionOS 1.0, *)
 extension MenuOrder: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "automatic": self = .automatic

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling accessibility zoom actions.
@@ -10,11 +9,11 @@ public enum AccessibilityZoomActionModifier: @unchecked Sendable {
 extension AccessibilityZoomActionModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityZoomAction" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "AccessibilityZoomActionModifier")
         let handler: String
         if let arg = syntax.unlabeledArgument(at: 0) {
-            guard let name = arg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text else {
+            guard let name = arg.expression.identifierName else {
                 throw ModifierParseError.invalidArgumentValue(
                     modifier: "AccessibilityZoomActionModifier",
                     argument: "handler",

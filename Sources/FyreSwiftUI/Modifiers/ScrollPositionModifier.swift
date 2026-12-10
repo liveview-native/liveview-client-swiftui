@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for controlling scroll position in a ScrollView.
@@ -40,7 +39,7 @@ public enum ScrollPositionModifier: @unchecked Sendable {
 extension ScrollPositionModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollPosition" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try to parse: scrollPosition(id: $binding, anchor: .top)
         if let idBinding = syntax.argument(named: "id").flatMap({ NodeBinding<String?>(syntax: $0.expression) }) {
             let anchor = syntax.argument(named: "anchor").flatMap({ UnitPoint(syntax: $0.expression) })

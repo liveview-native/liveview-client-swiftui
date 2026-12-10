@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling move/reorder actions on list items.
@@ -11,9 +10,9 @@ public enum OnMoveModifier: @unchecked Sendable {
 extension OnMoveModifier: RuntimeViewModifier {
     public static var baseName: String { "onMove" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text })
+            .flatMap({ $0.expression.identifierName })
             ?? syntax.argument(named: "perform").flatMap({ String(syntax: $0.expression) })
             ?? "move"
         self = .onMove(perform: perform)

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for adding search scope filtering to searchable views.
@@ -43,7 +42,7 @@ public enum SearchScopesModifier: @unchecked Sendable {
 extension SearchScopesModifier: RuntimeViewModifier {
     public static var baseName: String { "searchScopes" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Parse selection binding (required, first argument)
         guard let selectionArg = syntax.arguments.first,
               let selection = NodeBinding<String>(syntax: selectionArg.expression) else {
@@ -114,13 +113,13 @@ private struct SearchScopesModifierBody: View {
 
 @available(iOS 16.4, macOS 13.3, tvOS 16.4, *)
 extension SearchScopeActivation: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "automatic":
             self = .automatic
         #if !os(tvOS)

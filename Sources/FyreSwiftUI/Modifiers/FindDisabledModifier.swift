@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for disabling find/replace functionality.
 ///
@@ -18,7 +17,7 @@ public enum FindDisabledModifier: @unchecked Sendable {
 extension FindDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "findDisabled" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let disabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .findDisabled(disabled)
     }

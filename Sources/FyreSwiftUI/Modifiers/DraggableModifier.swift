@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 import UniformTypeIdentifiers
 
@@ -31,7 +30,7 @@ public enum DraggableModifier: @unchecked Sendable {
 extension DraggableModifier: RuntimeViewModifier {
     public static var baseName: String { "draggable" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let payload = syntax.arguments.first.flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DraggableModifier", argument: "payload")
         }

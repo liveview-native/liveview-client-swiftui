@@ -1,34 +1,25 @@
 import SwiftUI
-import SwiftSyntax
 
 extension SwiftUICore.Image: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle function call expressions (e.g., Image(systemName: "star"), Image("assetName"))
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
-            // Ensure it's an Image initializer
-            guard let calledExpr = functionCall.calledExpression.as(DeclReferenceExprSyntax.self),
-                  calledExpr.baseName.text == "Image"
-            else { return nil }
+        guard case .call(let call) = syntax,
+              case .identifier("Image") = call.callee else {
+            return nil
+        }
 
-            let args = functionCall.arguments
+        // Image(systemName: String)
+        if let systemNameArg: ModifierArgument = call.argument(named: "systemName"),
+           let systemName = String(syntax: systemNameArg.expression) {
+            self = Image(systemName: systemName)
+            return
+        }
 
-            // Image(systemName: String)
-            if let systemNameArg = args.first(where: { $0.label?.text == "systemName" }),
-               let stringLiteral = systemNameArg.expression.as(StringLiteralExprSyntax.self),
-               let systemName = stringLiteral.segments.first?.as(StringSegmentSyntax.self)?.content.text {
-                self = Image(systemName: systemName)
-                return
-            }
-
-            // Image(_ name: String) - named asset
-            if args.count >= 1,
-               let firstArg = args.first,
-               firstArg.label == nil,
-               let stringLiteral = firstArg.expression.as(StringLiteralExprSyntax.self),
-               let assetName = stringLiteral.segments.first?.as(StringSegmentSyntax.self)?.content.text {
-                self = Image(assetName)
-                return
-            }
+        // Image(_ name: String) - named asset
+        if let firstArg = call.unlabeledArgument(at: 0),
+           let assetName = String(syntax: firstArg.expression) {
+            self = Image(assetName)
+            return
         }
 
         return nil

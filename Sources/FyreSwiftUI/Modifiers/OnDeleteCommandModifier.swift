@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling delete command (macOS only).
@@ -11,8 +10,8 @@ public enum OnDeleteCommandModifier: @unchecked Sendable {
 extension OnDeleteCommandModifier: RuntimeViewModifier {
     public static var baseName: String { "onDeleteCommand" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "deleteCommand"
+    public init(syntax: ModifierCall) throws {
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "deleteCommand"
         self = .onDeleteCommand(perform: perform)
     }
 

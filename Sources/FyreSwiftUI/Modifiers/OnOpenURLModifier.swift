@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling URL open events.
@@ -10,8 +9,8 @@ public enum OnOpenURLModifier: @unchecked Sendable {
 extension OnOpenURLModifier: RuntimeViewModifier {
     public static var baseName: String { "onOpenURL" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "openURL"
+    public init(syntax: ModifierCall) throws {
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "openURL"
         self = .onOpenURL(perform: perform)
     }
 

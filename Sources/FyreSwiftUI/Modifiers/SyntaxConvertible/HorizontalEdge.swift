@@ -1,22 +1,17 @@
 import SwiftUI
-import SwiftSyntax
 
 extension HorizontalEdge: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
-        else { return nil }
-        
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
-            case "leading":
-                self = .leading
-            case "trailing":
-                self = .trailing
-            default:
-                return nil
-            }
-        } else {
-            // FIXME: Handle base name
+    public init?(syntax: ModifierExpr) {
+        guard case .member(.none, let name) = syntax else {
+            return nil
+        }
+
+        switch name {
+        case "leading":
+            self = .leading
+        case "trailing":
+            self = .trailing
+        default:
             return nil
         }
     }

@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 /// Shape-specific scale modifier.
 /// - `scale(_ scale: CGFloat, anchor: UnitPoint = .center) -> ScaledShape<Self>`
@@ -16,13 +15,13 @@ enum ScaleShapeModifier: RuntimeShapeModifier {
 
     static let baseName: String = "scale"
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
 
-        let hasX = args.contains { $0.label?.text == "x" }
-        let hasY = args.contains { $0.label?.text == "y" }
+        let hasX = args.contains { $0.label == "x" }
+        let hasY = args.contains { $0.label == "y" }
 
-        if hasX || hasY || (syntax.unlabeledArgument(at: 0) == nil && args.contains { $0.label?.text == "anchor" }) || args.isEmpty {
+        if hasX || hasY || (syntax.unlabeledArgument(at: 0) == nil && args.contains { $0.label == "anchor" }) || args.isEmpty {
             try syntax.validateArguments(allowedLabels: ["x", "y", "anchor"], maxUnlabeled: 0, modifier: "ScaleShapeModifier")
             let x: CGFloat = try syntax.parseDefaultArgument(named: "x", default: 1, modifier: "ScaleShapeModifier")
             let y: CGFloat = try syntax.parseDefaultArgument(named: "y", default: 1, modifier: "ScaleShapeModifier")

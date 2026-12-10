@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for configuring VoiceOver to queue announcements.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum SpeechAnnouncementsQueuedModifier: @unchecked Sendable {
 extension SpeechAnnouncementsQueuedModifier: RuntimeViewModifier {
     public static var baseName: String { "speechAnnouncementsQueued" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .speechAnnouncementsQueued(value)
     }

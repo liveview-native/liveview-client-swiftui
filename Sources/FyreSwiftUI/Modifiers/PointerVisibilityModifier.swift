@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 #if os(macOS) || os(tvOS) || os(visionOS)
 /// Modifier for controlling pointer visibility.
 ///
@@ -17,7 +15,7 @@ public enum PointerVisibilityModifier: @unchecked Sendable {
 extension PointerVisibilityModifier: RuntimeViewModifier {
     public static var baseName: String { "pointerVisibility" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let visibility = syntax.arguments.first.flatMap({ Visibility(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "PointerVisibilityModifier", argument: "visibility")
         }

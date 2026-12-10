@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling attribute value changes.
@@ -11,13 +10,13 @@ public enum OnChangeModifier: @unchecked Sendable {
 extension OnChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        guard let attributeName = syntax.argument(named: "of").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) else {
+    public init(syntax: ModifierCall) throws {
+        guard let attributeName = syntax.argument(named: "of").flatMap({ $0.expression.identifierName }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnChangeModifier", argument: "of")
         }
 
         let initial = syntax.argument(named: "initial").flatMap({ Bool(syntax: $0.expression) }) ?? false
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "\(attributeName)Changed"
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "\(attributeName)Changed"
 
         self = .onChange(of: attributeName, initial: initial, perform: perform)
     }

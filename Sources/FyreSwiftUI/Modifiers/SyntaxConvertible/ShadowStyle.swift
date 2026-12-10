@@ -1,20 +1,17 @@
 import SwiftUI
-import SwiftSyntax
 
 extension ShadowStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle function calls like .drop(radius: 5) or .inner(radius: 5)
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self),
-              let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) else {
+        guard case .call(let functionCall) = syntax,
+              case .member(let baseExpr, let name) = functionCall.callee else {
             return nil
         }
 
-        let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-        guard base == nil || base == "ShadowStyle" else {
+        guard baseExpr == nil || baseExpr?.identifierName == "ShadowStyle" else {
             return nil
         }
 
-        let name = memberAccess.declName.baseName.text
         guard name == "drop" || name == "inner" else {
             return nil
         }
@@ -25,7 +22,7 @@ extension ShadowStyle: SyntaxConvertible {
         var y: CGFloat = 0
 
         for arg in functionCall.arguments {
-            switch arg.label?.text {
+            switch arg.label {
             case "color":
                 guard let parsed = Color(syntax: arg.expression) else { return nil }
                 color = parsed

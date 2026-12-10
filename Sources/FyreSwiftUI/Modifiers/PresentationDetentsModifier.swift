@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Generated modifier enum for PresentationDetentsModifier modifiers.
@@ -13,7 +12,7 @@ public enum PresentationDetentsModifier: @unchecked Sendable {
 extension PresentationDetentsModifier: RuntimeViewModifier {
     public static var baseName: String { "presentationDetents" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 1, modifier: "PresentationDetentsModifier")
         guard syntax.arguments.count == 1 else {
             throw ModifierParseError.unexpectedArgumentCount(modifier: "PresentationDetentsModifier", expected: [1], found: syntax.arguments.count)
@@ -40,11 +39,10 @@ extension PresentationDetentsModifier: RuntimeViewModifier {
 
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, visionOS 1.0, *)
 extension PresentationDetent: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle member access like .medium, .large
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "PresentationDetent" {
-            let name = memberAccess.declName.baseName.text
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.identifierName == "PresentationDetent" {
             switch name {
             case "medium":
                 self = .medium
@@ -57,12 +55,11 @@ extension PresentationDetent: SyntaxConvertible {
         }
 
         // Handle function calls like .fraction(0.5), .height(200)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text == "PresentationDetent",
+        if case .call(let functionCall) = syntax,
+           case .member(let base, let name) = functionCall.callee,
+           base == nil || base?.identifierName == "PresentationDetent",
            functionCall.arguments.count == 1,
            let arg = functionCall.unlabeledArgument(at: 0) {
-            let name = memberAccess.declName.baseName.text
             switch name {
             case "fraction":
                 if let value = Double(syntax: arg.expression),

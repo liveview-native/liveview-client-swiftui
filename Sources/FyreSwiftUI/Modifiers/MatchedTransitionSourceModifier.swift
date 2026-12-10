@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for matched transition source effects.
 ///
@@ -27,7 +26,7 @@ public enum MatchedTransitionSourceModifier: @unchecked Sendable {
 extension MatchedTransitionSourceModifier: RuntimeViewModifier {
     public static var baseName: String { "matchedTransitionSource" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
@@ -36,7 +35,7 @@ extension MatchedTransitionSourceModifier: RuntimeViewModifier {
 
             // Parse namespace as identifier (e.g., zoomTransition) or string literal (e.g., "zoomTransition")
             let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
                 namespaceId = identifierName
             } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
                 namespaceId = stringLiteral

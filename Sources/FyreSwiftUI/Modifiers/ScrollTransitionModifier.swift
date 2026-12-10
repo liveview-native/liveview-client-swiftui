@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for applying scroll transition effects.
 ///
@@ -42,7 +41,7 @@ public enum ScrollTransitionModifier: @unchecked Sendable {
 extension ScrollTransitionModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollTransition" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Parse configuration (first positional argument or default to .interactive)
         let configuration: ScrollTransitionConfiguration
         if let firstArg = syntax.arguments.first,
@@ -77,13 +76,13 @@ extension ScrollTransitionModifier: RuntimeViewModifier {
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 extension ScrollTransitionConfiguration: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "interactive":
             self = .interactive
         case "animated":

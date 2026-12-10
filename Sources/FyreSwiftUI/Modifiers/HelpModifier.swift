@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for adding help text to views.
 ///
@@ -14,7 +13,7 @@ public enum HelpModifier: @unchecked Sendable {
 extension HelpModifier: RuntimeViewModifier {
     public static var baseName: String { "help" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let text = syntax.arguments.first.flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "HelpModifier", argument: "text")
         }

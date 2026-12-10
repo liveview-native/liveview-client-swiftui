@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling asynchronous tasks when a view appears.
@@ -10,9 +9,9 @@ public enum TaskModifier: @unchecked Sendable {
 extension TaskModifier: RuntimeViewModifier {
     public static var baseName: String { "task" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let priority = syntax.argument(named: "priority").flatMap({ TaskPriority(syntax: $0.expression) }) ?? .userInitiated
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "task"
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "task"
         self = .task(priority: priority, action: action)
     }
 

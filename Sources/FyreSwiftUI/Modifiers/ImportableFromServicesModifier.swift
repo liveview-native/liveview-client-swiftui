@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling content imported from macOS Services menu.
@@ -13,9 +12,8 @@ public enum ImportableFromServicesModifier: @unchecked Sendable {
 extension ImportableFromServicesModifier: RuntimeViewModifier {
     public static var baseName: String { "importableFromServices" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "serviceImport"
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action")?.expression.identifierName ?? "serviceImport"
         self = .importableFromServices(action: action)
     }
 

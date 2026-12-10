@@ -1,42 +1,42 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Gradient.Stop: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Parse Gradient.Stop(color: .red, location: 0.5)
         // or .init(color: .red, location: 0.5)
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+        guard case .call(let call) = syntax else {
             return nil
         }
-        
+
         // Check it's a Gradient.Stop or .init call
-        let calledExpr = functionCall.calledExpression.description.trimmingCharacters(in: .whitespaces)
+        let calledExpr = call.callee.trimmedDescription
         guard calledExpr == "Gradient.Stop" || calledExpr == ".init" else {
             return nil
         }
-        
-        guard let colorArg = functionCall.argument(named: "color"),
+
+        guard let colorArg: ModifierArgument = call.argument(named: "color"),
               let color = Color(syntax: colorArg.expression),
-              let locationArg = functionCall.argument(named: "location"),
+              let locationArg: ModifierArgument = call.argument(named: "location"),
               let location = CGFloat(syntax: locationArg.expression) else {
             return nil
         }
-        
+
         self = Gradient.Stop(color: color, location: location)
     }
 }
 
 // Helper to parse arrays of colors or stops
 extension Array: SyntaxConvertible where Element: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Parse array literal [element1, element2, ...]
-        guard let arrayExpr = syntax.as(ArrayExprSyntax.self) else {
+        guard case .array(let elements) = syntax else {
             return nil
         }
-        
+
         var result: [Element] = []
-        for element in arrayExpr.elements {
-            guard let value = Element(syntax: element.expression) else {
+        result.reserveCapacity(elements.count)
+        for element in elements {
+            guard let value = Element(syntax: element) else {
                 return nil
             }
             result.append(value)

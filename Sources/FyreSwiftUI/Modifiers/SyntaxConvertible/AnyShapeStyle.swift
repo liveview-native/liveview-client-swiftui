@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 extension AnyShapeStyle: SyntaxConvertible {
     private enum StyleTransform {
@@ -12,41 +11,37 @@ extension AnyShapeStyle: SyntaxConvertible {
         case shadow(ShadowStyle)
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Iteratively peel chained style transforms (e.g., .blue.opacity(0.5).tertiary)
         // from outermost to innermost so deep chains never recurse on the call stack.
         var transforms: [StyleTransform] = []
-        var current: Syntax = Syntax(syntax)
+        var current: ModifierExpr = syntax
 
         while true {
-            if let memberAccess = current.as(MemberAccessExprSyntax.self),
-               let base = memberAccess.base {
-                let name = memberAccess.declName.baseName.text
+            if case .member(let base?, let name) = current {
                 switch name {
                 case "secondary":
                     transforms.append(.secondary)
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "tertiary":
                     transforms.append(.tertiary)
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "quaternary":
                     transforms.append(.quaternary)
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "quinary":
                     transforms.append(.quinary)
-                    current = Syntax(base)
+                    current = base
                     continue
                 default:
                     // Could be Color.red or similar qualified base — stop peeling.
                     break
                 }
-            } else if let functionCall = current.as(FunctionCallExprSyntax.self),
-                      let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-                      let base = memberAccess.base {
-                let methodName = memberAccess.declName.baseName.text
+            } else if case .call(let functionCall) = current,
+                      case .member(let base?, let methodName) = functionCall.callee {
                 switch methodName {
                 case "opacity":
                     guard functionCall.arguments.count == 1,
@@ -56,7 +51,7 @@ extension AnyShapeStyle: SyntaxConvertible {
                         return nil
                     }
                     transforms.append(.opacity(opacity))
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "blendMode":
                     guard functionCall.arguments.count == 1,
@@ -65,7 +60,7 @@ extension AnyShapeStyle: SyntaxConvertible {
                         return nil
                     }
                     transforms.append(.blendMode(blendMode))
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "shadow":
                     guard functionCall.arguments.count == 1,
@@ -74,7 +69,7 @@ extension AnyShapeStyle: SyntaxConvertible {
                         return nil
                     }
                     transforms.append(.shadow(shadowStyle))
-                    current = Syntax(base)
+                    current = base
                     continue
                 default:
                     break
@@ -111,16 +106,15 @@ extension AnyShapeStyle: SyntaxConvertible {
 
     // MARK: - Base Style Parsing
 
-    private static func parseBaseStyle(_ syntax: Syntax) -> AnyShapeStyle? {
+    private static func parseBaseStyle(_ syntax: ModifierExpr) -> AnyShapeStyle? {
         // Try Color first (handles .red, Color.red, Color(red:green:blue:), etc.)
         if let color = Color(syntax: syntax) {
             return AnyShapeStyle(color)
         }
 
-        // Standalone static properties require `memberAccess.base == nil`
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            let name = memberAccess.declName.baseName.text
+        // Standalone static properties require `base == nil`
+        if case .member(let base, let name) = syntax,
+           base == nil {
 
             // Hierarchical styles
             switch name {
@@ -188,7 +182,7 @@ extension AnyShapeStyle: SyntaxConvertible {
         }
 
         // Gradients (.linearGradient(...), .radialGradient(...), etc.)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
+        if case .call(let functionCall) = syntax {
             return parseGradient(functionCall)
         }
 
@@ -197,13 +191,13 @@ extension AnyShapeStyle: SyntaxConvertible {
 
     // MARK: - Gradient Parsing
 
-    private static func parseGradient(_ functionCall: FunctionCallExprSyntax) -> AnyShapeStyle? {
-        guard let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    private static func parseGradient(_ functionCall: ModifierCall) -> AnyShapeStyle? {
+        guard case .member(let base, let name) = functionCall.callee,
+              base == nil else {
             return nil
         }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "linearGradient":
             return parseLinearGradient(functionCall)
         case "radialGradient":
@@ -219,7 +213,7 @@ extension AnyShapeStyle: SyntaxConvertible {
         }
     }
 
-    private static func parseLinearGradient(_ functionCall: FunctionCallExprSyntax) -> AnyShapeStyle? {
+    private static func parseLinearGradient(_ functionCall: ModifierCall) -> AnyShapeStyle? {
         let startPoint: UnitPoint
         if let arg = functionCall.argument(named: "startPoint") {
             guard let parsed = UnitPoint(syntax: arg.expression) else { return nil }
@@ -249,7 +243,7 @@ extension AnyShapeStyle: SyntaxConvertible {
         return nil
     }
 
-    private static func parseRadialGradient(_ functionCall: FunctionCallExprSyntax) -> AnyShapeStyle? {
+    private static func parseRadialGradient(_ functionCall: ModifierCall) -> AnyShapeStyle? {
         let center: UnitPoint
         if let arg = functionCall.argument(named: "center") {
             guard let parsed = UnitPoint(syntax: arg.expression) else { return nil }
@@ -287,7 +281,7 @@ extension AnyShapeStyle: SyntaxConvertible {
         return nil
     }
 
-    private static func parseAngularGradient(_ functionCall: FunctionCallExprSyntax) -> AnyShapeStyle? {
+    private static func parseAngularGradient(_ functionCall: ModifierCall) -> AnyShapeStyle? {
         let center: UnitPoint
         if let arg = functionCall.argument(named: "center") {
             guard let parsed = UnitPoint(syntax: arg.expression) else { return nil }
@@ -325,7 +319,7 @@ extension AnyShapeStyle: SyntaxConvertible {
         return nil
     }
 
-    private static func parseConicGradient(_ functionCall: FunctionCallExprSyntax) -> AnyShapeStyle? {
+    private static func parseConicGradient(_ functionCall: ModifierCall) -> AnyShapeStyle? {
         let center: UnitPoint
         if let arg = functionCall.argument(named: "center") {
             guard let parsed = UnitPoint(syntax: arg.expression) else { return nil }
@@ -355,7 +349,7 @@ extension AnyShapeStyle: SyntaxConvertible {
         return nil
     }
 
-    private static func parseEllipticalGradient(_ functionCall: FunctionCallExprSyntax) -> AnyShapeStyle? {
+    private static func parseEllipticalGradient(_ functionCall: ModifierCall) -> AnyShapeStyle? {
         let center: UnitPoint
         if let arg = functionCall.argument(named: "center") {
             guard let parsed = UnitPoint(syntax: arg.expression) else { return nil }
@@ -395,14 +389,14 @@ extension AnyShapeStyle: SyntaxConvertible {
 
     // MARK: - Array Parsing Helpers
 
-    private static func parseColorArray(_ syntax: some SyntaxProtocol) -> [Color]? {
-        guard let arrayExpr = syntax.as(ArrayExprSyntax.self) else {
+    private static func parseColorArray(_ syntax: ModifierExpr) -> [Color]? {
+        guard case .array(let elements) = syntax else {
             return nil
         }
 
         var colors: [Color] = []
-        for element in arrayExpr.elements {
-            guard let color = Color(syntax: element.expression) else {
+        for element in elements {
+            guard let color = Color(syntax: element) else {
                 return nil
             }
             colors.append(color)
@@ -410,14 +404,14 @@ extension AnyShapeStyle: SyntaxConvertible {
         return colors
     }
 
-    private static func parseStopsArray(_ syntax: some SyntaxProtocol) -> [Gradient.Stop]? {
-        guard let arrayExpr = syntax.as(ArrayExprSyntax.self) else {
+    private static func parseStopsArray(_ syntax: ModifierExpr) -> [Gradient.Stop]? {
+        guard case .array(let elements) = syntax else {
             return nil
         }
 
         var stops: [Gradient.Stop] = []
-        for element in arrayExpr.elements {
-            guard let stop = Gradient.Stop(syntax: element.expression) else {
+        for element in elements {
+            guard let stop = Gradient.Stop(syntax: element) else {
                 return nil
             }
             stops.append(stop)

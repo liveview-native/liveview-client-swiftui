@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 /// Shape-specific size modifier.
 /// - `size(_ size: CGSize) -> some Shape`
@@ -20,12 +19,12 @@ enum SizeShapeModifier: RuntimeShapeModifier {
 
     static let baseName: String = "size"
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
 
-        let hasWidth = args.contains { $0.label?.text == "width" }
-        let hasHeight = args.contains { $0.label?.text == "height" }
-        let hasAnchor = args.contains { $0.label?.text == "anchor" }
+        let hasWidth = args.contains { $0.label == "width" }
+        let hasHeight = args.contains { $0.label == "height" }
+        let hasAnchor = args.contains { $0.label == "anchor" }
 
         if hasWidth || hasHeight {
             try syntax.validateArguments(allowedLabels: ["width", "height", "anchor"], maxUnlabeled: 0, modifier: "SizeShapeModifier")

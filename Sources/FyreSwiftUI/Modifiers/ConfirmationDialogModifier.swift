@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Confirmation dialog presentation modifier using NodeBinding for `$identifier` syntax.
@@ -24,7 +23,7 @@ public enum ConfirmationDialogModifier: @unchecked Sendable {
 extension ConfirmationDialogModifier: RuntimeViewModifier {
     public static var baseName: String { "confirmationDialog" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         do {

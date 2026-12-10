@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// NOTE: The SwiftUI `.searchSelection(_:)` modifier takes a `Binding<TextSelection?>`
 /// as its argument. `TextSelection` is an opaque SwiftUI type that represents text
 /// selection state (ranges, insertion points, etc.) and cannot be serialized to/from
@@ -31,7 +29,7 @@ public enum SearchSelectionModifier: @unchecked Sendable {
 extension SearchSelectionModifier: RuntimeViewModifier {
     public static var baseName: String { "searchSelection" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // The searchSelection modifier requires a Binding<TextSelection?> argument.
         // TextSelection is an opaque SwiftUI type that represents text selection state
         // and cannot be created from syntax because:

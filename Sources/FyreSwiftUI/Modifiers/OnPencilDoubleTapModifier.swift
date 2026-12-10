@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for Apple Pencil double-tap gesture events.
@@ -11,11 +10,11 @@ public enum OnPencilDoubleTapModifier: @unchecked Sendable {
 extension OnPencilDoubleTapModifier: RuntimeViewModifier {
     public static var baseName: String { "onPencilDoubleTap" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: ["perform"], maxUnlabeled: 0, modifier: "OnPencilDoubleTapModifier")
         let perform: String
         if let arg = syntax.argument(named: "perform") {
-            guard let name = arg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text else {
+            guard let name = arg.expression.identifierName else {
                 throw ModifierParseError.invalidArgumentValue(
                     modifier: "OnPencilDoubleTapModifier",
                     argument: "perform",

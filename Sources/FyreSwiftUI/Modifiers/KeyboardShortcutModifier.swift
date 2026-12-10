@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for adding keyboard shortcuts to buttons and controls.
 ///
@@ -18,7 +17,7 @@ public enum KeyboardShortcutModifier: @unchecked Sendable {
 extension KeyboardShortcutModifier: RuntimeViewModifier {
     public static var baseName: String { "keyboardShortcut" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try parsing as a KeyboardShortcut first (.defaultAction, .cancelAction)
         if let firstArg = syntax.arguments.first,
            let shortcut = KeyboardShortcut(syntax: firstArg.expression) {
@@ -50,11 +49,10 @@ extension KeyboardShortcutModifier: RuntimeViewModifier {
 }
 
 extension KeyboardShortcut: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(nil, let name) = syntax else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "defaultAction":
             self = .defaultAction
         case "cancelAction":
@@ -66,19 +64,17 @@ extension KeyboardShortcut: SyntaxConvertible {
 }
 
 extension KeyEquivalent: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle string literal like "s" or "a"
-        if let stringLiteral = syntax.as(StringLiteralExprSyntax.self),
-           let segment = stringLiteral.segments.first?.as(StringSegmentSyntax.self),
-           let firstChar = segment.content.text.first {
+        if case .string(let value, _) = syntax,
+           let firstChar = value.first {
             self.init(firstChar)
             return
         }
 
         // Handle member access like .return, .escape, .delete, etc.
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .member(nil, let name) = syntax {
+            switch name {
             case "return":
                 self = .return
             case "tab":
@@ -120,11 +116,10 @@ extension KeyEquivalent: SyntaxConvertible {
 }
 
 extension EventModifiers: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(nil, let name) = syntax else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "command":
             self = .command
         case "shift":

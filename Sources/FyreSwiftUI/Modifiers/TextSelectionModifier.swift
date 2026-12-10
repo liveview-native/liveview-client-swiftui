@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for controlling text selection behavior.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum TextSelectionModifier: @unchecked Sendable {
 extension TextSelectionModifier: RuntimeViewModifier {
     public static var baseName: String { "textSelection" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let selectability = syntax.arguments.first.flatMap({ TextSelectabilityValue(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TextSelectionModifier", argument: "selectability")
         }

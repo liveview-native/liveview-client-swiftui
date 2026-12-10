@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for ignoring safe area insets.
 ///
@@ -16,7 +15,7 @@ public enum IgnoresSafeAreaModifier: @unchecked Sendable {
 extension IgnoresSafeAreaModifier: RuntimeViewModifier {
     public static var baseName: String { "ignoresSafeArea" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let regions = syntax.arguments.first.flatMap({ SafeAreaRegions(syntax: $0.expression) }) ?? .all
         let edges = syntax.argument(named: "edges").flatMap({ Edge.Set(syntax: $0.expression) }) ?? .all
         self = .ignoresSafeArea(regions, edges: edges)

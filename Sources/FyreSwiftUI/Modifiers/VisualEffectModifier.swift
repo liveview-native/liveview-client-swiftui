@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// NOTE: The SwiftUI `.visualEffect(_:)` modifier takes a closure that receives
 /// an EmptyVisualEffect and GeometryProxy, and returns a VisualEffect.
 /// Since closures cannot be parsed from syntax at runtime, this modifier
@@ -26,7 +24,7 @@ public enum VisualEffectModifier: @unchecked Sendable {
 extension VisualEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "visualEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // The visualEffect modifier requires a closure that takes (EmptyVisualEffect, GeometryProxy)
         // and returns some VisualEffect. This cannot be parsed from syntax at runtime.
         //

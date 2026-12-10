@@ -1,15 +1,12 @@
 #if os(visionOS)
 import SwiftUI
-import SwiftSyntax
 
 @available(visionOS 2.0, *)
 extension SquareAzimuth.Set: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "all": self = .all

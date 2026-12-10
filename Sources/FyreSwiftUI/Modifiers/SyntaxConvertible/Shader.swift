@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if !os(watchOS)
 extension Shader: SyntaxConvertible {
@@ -8,35 +7,25 @@ extension Shader: SyntaxConvertible {
     /// - `ShaderLibrary.myShader()`
     /// - `ShaderLibrary.myShader(.float(1.0), .color(.red))`
     /// - `ShaderLibrary.default.myShader()`
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Shader is created via ShaderLibrary.shaderName(...args...)
         // The syntax is a function call on a member access of ShaderLibrary
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+        guard case .call(let functionCall) = syntax,
+              case .member(let base, let shaderName) = functionCall.callee,
+              let base else {
             return nil
         }
-
-        // Get the shader function name and library reference
-        // Can be ShaderLibrary.shaderName() or ShaderLibrary.default.shaderName()
-        guard let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) else {
-            return nil
-        }
-
-        let shaderName = memberAccess.declName.baseName.text
 
         // Verify this is a ShaderLibrary call by checking the base
-        var isShaderLibrary = false
-
-        // Check for ShaderLibrary.shaderName
-        if let baseRef = memberAccess.base?.as(DeclReferenceExprSyntax.self),
-           baseRef.baseName.text == "ShaderLibrary" {
+        // Can be ShaderLibrary.shaderName() or ShaderLibrary.default.shaderName()
+        let isShaderLibrary: Bool
+        switch base {
+        case .identifier("ShaderLibrary"):
             isShaderLibrary = true
-        }
-
-        // Check for ShaderLibrary.default.shaderName
-        if let baseMemberAccess = memberAccess.base?.as(MemberAccessExprSyntax.self),
-           let baseRef = baseMemberAccess.base?.as(DeclReferenceExprSyntax.self),
-           baseRef.baseName.text == "ShaderLibrary" {
-            isShaderLibrary = true
+        case .member(let innerBase, _):
+            isShaderLibrary = innerBase?.identifierName == "ShaderLibrary"
+        default:
+            isShaderLibrary = false
         }
 
         guard isShaderLibrary else {
@@ -68,11 +57,11 @@ extension Shader.Argument: SyntaxConvertible {
     /// - `.color(.red)`
     /// - `.colorArray([.red, .blue])`
     /// - `.boundingRect`
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle simple member access for properties like .boundingRect
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .member(let base, let name) = syntax,
+           base == nil {
+            switch name {
             case "boundingRect":
                 self = .boundingRect
                 return
@@ -82,13 +71,12 @@ extension Shader.Argument: SyntaxConvertible {
         }
 
         // Handle function calls like .float(1.0), .color(.red)
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self),
-              let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+        guard case .call(let functionCall) = syntax,
+              case .member(let base, let methodName) = functionCall.callee,
+              base == nil else {
             return nil
         }
 
-        let methodName = memberAccess.declName.baseName.text
         let args = functionCall.arguments
 
         switch methodName {
@@ -135,12 +123,12 @@ extension Shader.Argument: SyntaxConvertible {
 
         case "colorArray":
             guard args.count == 1,
-                  let arrayExpr = args[0].expression.as(ArrayExprSyntax.self) else {
+                  case .array(let elements) = args[0].expression else {
                 return nil
             }
             var colors: [Color] = []
-            for element in arrayExpr.elements {
-                guard let color = Color(syntax: element.expression) else {
+            for element in elements {
+                guard let color = Color(syntax: element) else {
                     return nil
                 }
                 colors.append(color)
@@ -163,7 +151,7 @@ extension Shader.Argument: SyntaxConvertible {
 #endif
 
 extension Float: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         guard let doubleValue = Double(syntax: syntax), !doubleValue.isNaN else {
             return nil
         }

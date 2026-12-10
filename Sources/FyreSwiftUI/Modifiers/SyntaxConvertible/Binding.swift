@@ -1,9 +1,8 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 
 extension Binding: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Bindings cannot be created at parse time since they need runtime FyreNode access.
         // Use NodeBinding instead, which stores the attribute name and creates
         // the binding at runtime.
@@ -36,19 +35,15 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
         self.eventName = "\(attributeName)Changed"
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Parse $identifier syntax (e.g., $showAlert).
-        // In SwiftSyntax, $showAlert is represented as a DeclReferenceExprSyntax
-        // with baseName.text == "$showAlert".
-        if let declRef = syntax.as(DeclReferenceExprSyntax.self) {
-            let name = declRef.baseName.text
-            if name.hasPrefix("$") {
-                let baseName = String(name.dropFirst())
-                guard !baseName.isEmpty else { return nil }
-                self.attributeName = baseName
-                self.eventName = "\(baseName)Changed"
-                return
-            }
+        // In ModifierExpr, $showAlert is represented as `.identifier("$showAlert")`.
+        if case .identifier(let name) = syntax, name.hasPrefix("$") {
+            let baseName = String(name.dropFirst())
+            guard !baseName.isEmpty else { return nil }
+            self.attributeName = baseName
+            self.eventName = "\(baseName)Changed"
+            return
         }
         return nil
     }

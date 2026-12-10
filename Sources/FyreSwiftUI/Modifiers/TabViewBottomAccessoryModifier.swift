@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for `tabViewBottomAccessory` (iOS 26.0+).
 #if os(iOS)
 public enum TabViewBottomAccessoryModifier: @unchecked Sendable {
@@ -10,7 +8,7 @@ public enum TabViewBottomAccessoryModifier: @unchecked Sendable {
 extension TabViewBottomAccessoryModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewBottomAccessory" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {

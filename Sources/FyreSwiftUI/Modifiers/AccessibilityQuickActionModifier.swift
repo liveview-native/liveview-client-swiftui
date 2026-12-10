@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Simplified AccessibilityQuickActionModifier for watchOS accessibility quick actions.
@@ -22,11 +21,11 @@ public enum AccessibilityQuickActionModifier: @unchecked Sendable {
         case outline
         case prompt
 
-        init?(syntax: some SyntaxProtocol) {
-            guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+        init?(syntax: ModifierExpr) {
+            guard case .member(_, let name) = syntax else {
                 return nil
             }
-            switch memberAccess.declName.baseName.text {
+            switch name {
             case "outline":
                 self = .outline
             case "prompt":
@@ -47,7 +46,7 @@ public enum AccessibilityQuickActionModifier: @unchecked Sendable {
 extension AccessibilityQuickActionModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityQuickAction" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(watchOS)
         var errors: [Error] = []
 

@@ -1,8 +1,7 @@
 import SwiftUI
-import SwiftSyntax
 
 extension SwiftUICore.Text: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // String literal: "Hello"
         if let literal = String(syntax: syntax) {
             self = SwiftUICore.Text(literal)
@@ -10,15 +9,15 @@ extension SwiftUICore.Text: SyntaxConvertible {
         }
 
         // Text("Hello"), SwiftUI.Text("Hello"), SwiftUICore.Text("Hello"), Text(verbatim: "Hello")
-        if let call = syntax.as(FunctionCallExprSyntax.self) {
+        if case .call(let call) = syntax {
             let isTextCall: Bool
-            if let declRef = call.calledExpression.as(DeclReferenceExprSyntax.self) {
-                isTextCall = declRef.baseName.text == "Text"
-            } else if let memberAccess = call.calledExpression.as(MemberAccessExprSyntax.self),
-                      memberAccess.declName.baseName.text == "Text",
-                      let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            switch call.callee {
+            case .identifier("Text"):
+                isTextCall = true
+            case .member(let baseExpr, "Text"):
+                let base = baseExpr?.identifierName
                 isTextCall = base == "SwiftUI" || base == "SwiftUICore"
-            } else {
+            default:
                 isTextCall = false
             }
 

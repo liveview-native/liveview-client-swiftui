@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for responding to world recentering events in visionOS.
@@ -13,8 +12,8 @@ public enum OnWorldRecenterModifier: @unchecked Sendable {
 extension OnWorldRecenterModifier: RuntimeViewModifier {
     public static var baseName: String { "onWorldRecenter" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "worldRecenter"
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "worldRecenter"
         self = .onWorldRecenter(action: action)
     }
 

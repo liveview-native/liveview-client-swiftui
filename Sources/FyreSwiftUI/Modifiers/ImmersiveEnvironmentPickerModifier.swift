@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for displaying an immersive environment picker on visionOS.
 ///
@@ -21,7 +20,7 @@ public enum ImmersiveEnvironmentPickerModifier: @unchecked Sendable {
 extension ImmersiveEnvironmentPickerModifier: RuntimeViewModifier {
     public static var baseName: String { "immersiveEnvironmentPicker" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) else {

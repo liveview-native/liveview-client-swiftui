@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Toolbar modifier dispatching `<ToolbarItem>`, `<ToolbarItemGroup>`, `<ToolbarTitleMenu>`,
 /// and plain view children via ``FyreToolbarContent`` / ``FyreCustomizableToolbarContent``.
 ///
@@ -21,7 +19,7 @@ public enum ToolbarModifier: @unchecked Sendable {
 extension ToolbarModifier: RuntimeViewModifier {
     public static var baseName: String { "toolbar" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         if let id = syntax.argument(named: "id").flatMap({ String(syntax: $0.expression) }),
            let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) })
         {

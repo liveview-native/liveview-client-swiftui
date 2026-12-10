@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for binding search focus state to a view.
@@ -16,10 +15,10 @@ public enum SearchFocusedModifier: @unchecked Sendable {
 extension SearchFocusedModifier: RuntimeViewModifier {
     public static var baseName: String { "searchFocused" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         if let binding = syntax.arguments.first.flatMap({ NodeBinding<String>(syntax: $0.expression) }),
            let equalsArg = syntax.argument(named: "equals"),
-           let equalsValue = equalsArg.expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
+           let equalsValue = equalsArg.expression.memberName
             ?? String(syntax: equalsArg.expression) {
             self = .searchFocusedEquals(binding, equals: equalsValue)
             return

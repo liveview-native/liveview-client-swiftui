@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(tvOS) || os(visionOS)
 /// Modifier for setting the default hover effect.
@@ -19,7 +18,7 @@ public enum DefaultHoverEffectModifier: @unchecked Sendable {
 extension DefaultHoverEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultHoverEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value0: SwiftUI.HoverEffect? = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.HoverEffect(syntax: $0.expression) }) ?? nil
         self = .defaultHoverEffect(value0)
     }

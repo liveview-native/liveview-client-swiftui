@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for rasterizing a view hierarchy.
 ///
@@ -16,7 +15,7 @@ public enum DrawingGroupModifier: @unchecked Sendable {
 extension DrawingGroupModifier: RuntimeViewModifier {
     public static var baseName: String { "drawingGroup" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let opaque = syntax.argument(named: "opaque").flatMap({ Bool(syntax: $0.expression) }) ?? false
         let colorMode = syntax.argument(named: "colorMode").flatMap({ ColorRenderingMode(syntax: $0.expression) }) ?? .nonLinear
         self = .drawingGroup(opaque: opaque, colorMode: colorMode)

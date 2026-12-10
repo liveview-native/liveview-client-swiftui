@@ -1,13 +1,10 @@
 import SwiftUI
-import SwiftSyntax
 
 extension CGSize: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle .zero / CGSize.zero
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.declName.baseName.text == "zero" {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            if base == nil || base == "CGSize" {
+        if case .member(let base, "zero") = syntax {
+            if base == nil || base?.identifierName == "CGSize" {
                 self = .zero
                 return
             }
@@ -15,15 +12,15 @@ extension CGSize: SyntaxConvertible {
         }
 
         // Handle CGSize(width: 100, height: 200) or .init(width: 100, height: 200)
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else { return nil }
+        guard case .call(let functionCall) = syntax else { return nil }
 
         let isValidCall: Bool
-        if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            isValidCall = memberAccess.declName.baseName.text == "init" && (base == nil || base == "CGSize")
-        } else if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-            isValidCall = declRef.baseName.text == "CGSize"
-        } else {
+        switch functionCall.callee {
+        case .member(let base, let name):
+            isValidCall = name == "init" && (base == nil || base?.identifierName == "CGSize")
+        case .identifier(let name):
+            isValidCall = name == "CGSize"
+        default:
             isValidCall = false
         }
 

@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for adding safe area padding.
 ///
 /// Usage:
@@ -21,7 +19,7 @@ public enum SafeAreaPaddingModifier: @unchecked Sendable {
 extension SafeAreaPaddingModifier: RuntimeViewModifier {
     public static var baseName: String { "safeAreaPadding" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try parsing as just a length
         if let length = syntax.arguments.first.flatMap({ CGFloat(syntax: $0.expression) }) {
             self = .safeAreaPaddingLength(length)

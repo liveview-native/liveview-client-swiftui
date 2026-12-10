@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling the exit command (Menu button on tvOS, Escape key on macOS).
@@ -11,8 +10,8 @@ public enum OnExitCommandModifier: @unchecked Sendable {
 extension OnExitCommandModifier: RuntimeViewModifier {
     public static var baseName: String { "onExitCommand" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "exitCommand"
+    public init(syntax: ModifierCall) throws {
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "exitCommand"
         self = .onExitCommand(perform: perform)
     }
 

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for attaching gestures to views.
@@ -39,7 +38,7 @@ public enum GestureModifier: @unchecked Sendable {
 extension GestureModifier: RuntimeViewModifier {
     public static var baseName: String { "gesture" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let gesture = syntax.arguments.first.flatMap({ ParsedGesture(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "GestureModifier", argument: "gesture")
         }

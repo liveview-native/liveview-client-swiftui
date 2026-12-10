@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(macOS)
 /// Generated modifier enum for DialogSeverityModifier modifiers.
@@ -11,7 +10,7 @@ public enum DialogSeverityModifier: @unchecked Sendable {
 extension DialogSeverityModifier: RuntimeViewModifier {
     public static var baseName: String { "dialogSeverity" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.DialogSeverity(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DialogSeverityModifier", argument: "severity")
         }

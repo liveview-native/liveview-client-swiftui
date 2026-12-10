@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 /// Shape modifier for `union(_ other: T, eoFill: Bool)`
 /// Returns a new shape with filled regions in either this shape or the given shape.
@@ -13,7 +12,7 @@ enum UnionShapeModifier: RuntimeShapeModifier {
     
     static let baseName = "union"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let shapeArg = args.first(where: { $0.label == nil })?.expression,
@@ -21,7 +20,7 @@ enum UnionShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "union", argument: "shape")
         }
         
-        let eoFill = args.first(where: { $0.label?.text == "eoFill" })
+        let eoFill = args.first(where: { $0.label == "eoFill" })
             .flatMap { Bool(syntax: $0.expression) } ?? false
         
         self = .union(shape, eoFill: eoFill)
@@ -42,7 +41,7 @@ enum IntersectionShapeModifier: RuntimeShapeModifier {
     
     static let baseName = "intersection"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let shapeArg = args.first(where: { $0.label == nil })?.expression,
@@ -50,7 +49,7 @@ enum IntersectionShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "intersection", argument: "shape")
         }
         
-        let eoFill = args.first(where: { $0.label?.text == "eoFill" })
+        let eoFill = args.first(where: { $0.label == "eoFill" })
             .flatMap { Bool(syntax: $0.expression) } ?? false
         
         self = .intersection(shape, eoFill: eoFill)
@@ -71,7 +70,7 @@ enum SubtractingShapeModifier: RuntimeShapeModifier {
     
     static let baseName = "subtracting"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let shapeArg = args.first(where: { $0.label == nil })?.expression,
@@ -79,7 +78,7 @@ enum SubtractingShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "subtracting", argument: "shape")
         }
         
-        let eoFill = args.first(where: { $0.label?.text == "eoFill" })
+        let eoFill = args.first(where: { $0.label == "eoFill" })
             .flatMap { Bool(syntax: $0.expression) } ?? false
         
         self = .subtracting(shape, eoFill: eoFill)
@@ -100,7 +99,7 @@ enum SymmetricDifferenceShapeModifier: RuntimeShapeModifier {
     
     static let baseName = "symmetricDifference"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let shapeArg = args.first(where: { $0.label == nil })?.expression,
@@ -108,7 +107,7 @@ enum SymmetricDifferenceShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "symmetricDifference", argument: "shape")
         }
         
-        let eoFill = args.first(where: { $0.label?.text == "eoFill" })
+        let eoFill = args.first(where: { $0.label == "eoFill" })
             .flatMap { Bool(syntax: $0.expression) } ?? false
         
         self = .symmetricDifference(shape, eoFill: eoFill)
@@ -129,7 +128,7 @@ enum LineIntersectionShapeModifier: RuntimeShapeModifier {
     
     static let baseName = "lineIntersection"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let shapeArg = args.first(where: { $0.label == nil })?.expression,
@@ -137,7 +136,7 @@ enum LineIntersectionShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "lineIntersection", argument: "shape")
         }
         
-        let eoFill = args.first(where: { $0.label?.text == "eoFill" })
+        let eoFill = args.first(where: { $0.label == "eoFill" })
             .flatMap { Bool(syntax: $0.expression) } ?? false
         
         self = .lineIntersection(shape, eoFill: eoFill)
@@ -158,7 +157,7 @@ enum LineSubtractionShapeModifier: RuntimeShapeModifier {
     
     static let baseName = "lineSubtraction"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let shapeArg = args.first(where: { $0.label == nil })?.expression,
@@ -166,7 +165,7 @@ enum LineSubtractionShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "lineSubtraction", argument: "shape")
         }
         
-        let eoFill = args.first(where: { $0.label?.text == "eoFill" })
+        let eoFill = args.first(where: { $0.label == "eoFill" })
             .flatMap { Bool(syntax: $0.expression) } ?? false
         
         self = .lineSubtraction(shape, eoFill: eoFill)

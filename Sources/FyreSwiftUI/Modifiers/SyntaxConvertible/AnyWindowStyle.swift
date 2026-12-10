@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Type-erased WindowStyle for runtime parsing.
 /// Available on macOS 13+ and visionOS 1+.
@@ -20,30 +19,26 @@ public struct AnyWindowStyle: SyntaxConvertible, Sendable {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
-        else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
-            case "automatic":
-                self.style = .automatic
-            #if os(macOS)
-            case "hiddenTitleBar":
-                self.style = .hiddenTitleBar
-            case "titleBar":
-                self.style = .titleBar
-            #endif
-            #if os(visionOS)
-            case "plain":
-                self.style = .plain
-            case "volumetric":
-                self.style = .volumetric
-            #endif
-            default:
-                return nil
-            }
-        } else {
+        switch name {
+        case "automatic":
+            self.style = .automatic
+        #if os(macOS)
+        case "hiddenTitleBar":
+            self.style = .hiddenTitleBar
+        case "titleBar":
+            self.style = .titleBar
+        #endif
+        #if os(visionOS)
+        case "plain":
+            self.style = .plain
+        case "volumetric":
+            self.style = .volumetric
+        #endif
+        default:
             return nil
         }
     }

@@ -1,13 +1,10 @@
 import SwiftUI
-import SwiftSyntax
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 26.0, *)
 extension SensoryFeedback: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle member access like .success, .warning, etc.
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
-
+        if case .member(_, let name) = syntax {
             switch name {
             // Standard feedback types
             case "success": self = .success
@@ -28,24 +25,20 @@ extension SensoryFeedback: SyntaxConvertible {
         }
 
         // Handle function calls like .impact(flexibility:intensity:) or .impact(weight:intensity:)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
-
+        if case .call(let functionCall) = syntax,
+           case .member(_, let name) = functionCall.callee {
             switch name {
             case "impact":
                 // Parse .impact(flexibility:intensity:) or .impact(weight:intensity:)
                 if let flexibilityArg = functionCall.argument(named: "flexibility"),
                    let flexibility = SensoryFeedback.Flexibility(syntax: flexibilityArg.expression) {
-                    let intensity = functionCall.argument(named: "intensity")
-                        .flatMap({ Double(syntax: $0.expression) }) ?? 1.0
+                    let intensity: Double = functionCall.argument(named: "intensity", default: 1.0)
                     self = .impact(flexibility: flexibility, intensity: intensity)
                     return
                 }
                 if let weightArg = functionCall.argument(named: "weight"),
                    let weight = SensoryFeedback.Weight(syntax: weightArg.expression) {
-                    let intensity = functionCall.argument(named: "intensity")
-                        .flatMap({ Double(syntax: $0.expression) }) ?? 1.0
+                    let intensity: Double = functionCall.argument(named: "intensity", default: 1.0)
                     self = .impact(weight: weight, intensity: intensity)
                     return
                 }
@@ -65,12 +58,10 @@ extension SensoryFeedback: SyntaxConvertible {
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 26.0, *)
 extension SensoryFeedback.Flexibility: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "rigid": self = .rigid
@@ -85,12 +76,10 @@ extension SensoryFeedback.Flexibility: SyntaxConvertible {
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, visionOS 26.0, *)
 extension SensoryFeedback.Weight: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "light": self = .light

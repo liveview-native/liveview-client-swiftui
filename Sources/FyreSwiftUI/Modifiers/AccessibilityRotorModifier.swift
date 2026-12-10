@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Accessibility rotor modifier supporting custom label and system rotors.
@@ -12,7 +11,7 @@ public enum AccessibilityRotorModifier: @unchecked Sendable {
 extension AccessibilityRotorModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityRotor" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         do {

@@ -1,24 +1,14 @@
 import Foundation
-import SwiftSyntax
 
 extension URL: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle URL(string: "...") or URL(fileURLWithPath: "...")
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
+        if case .call(let functionCall) = syntax {
             // Check if this is a URL initializer
-            let calledName: String?
-            if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-                calledName = declRef.baseName.text
-            } else if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-                calledName = memberAccess.declName.baseName.text
-            } else {
-                calledName = nil
-            }
-
-            guard calledName == "URL" else { return nil }
+            guard functionCall.name == "URL" else { return nil }
 
             // Try URL(string:)
-            if let stringArg = functionCall.arguments.first(where: { $0.label?.text == "string" }),
+            if let stringArg = functionCall.argument(named: "string"),
                let urlString = String(syntax: stringArg.expression),
                let url = URL(string: urlString) {
                 self = url
@@ -26,7 +16,7 @@ extension URL: SyntaxConvertible {
             }
 
             // Try URL(fileURLWithPath:)
-            if let pathArg = functionCall.arguments.first(where: { $0.label?.text == "fileURLWithPath" }),
+            if let pathArg = functionCall.argument(named: "fileURLWithPath"),
                let path = String(syntax: pathArg.expression) {
                 self = URL(fileURLWithPath: path)
                 return

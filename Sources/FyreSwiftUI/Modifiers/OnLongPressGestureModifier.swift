@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling long press gestures on views.
@@ -11,12 +10,12 @@ public enum OnLongPressGestureModifier: @unchecked Sendable {
 extension OnLongPressGestureModifier: RuntimeViewModifier {
     public static var baseName: String { "onLongPressGesture" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let rawDuration = syntax.argument(named: "minimumDuration").flatMap({ Double(syntax: $0.expression) }) ?? 0.5
         let minimumDuration = rawDuration.isFinite ? max(0, rawDuration) : 0.5
         let rawDistance = syntax.argument(named: "maximumDistance").flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
         let maximumDistance = rawDistance.isFinite ? max(0, rawDistance) : 10
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "longPress"
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "longPress"
         self = .onLongPressGesture(minimumDuration: minimumDuration, maximumDistance: maximumDistance, perform: perform)
     }
 

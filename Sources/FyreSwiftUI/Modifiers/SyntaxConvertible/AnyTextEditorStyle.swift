@@ -1,16 +1,15 @@
 import SwiftUI
-import SwiftSyntax
 
 #if !os(tvOS) && !os(watchOS)
 public struct AnyTextEditorStyle: TextEditorStyle, @preconcurrency SyntaxConvertible {
     let style: any TextEditorStyle
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax
         else { return nil }
 
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if base == nil {
+            switch name {
             case "automatic":
                 self.style = .automatic
             case "plain":
@@ -40,7 +39,7 @@ public struct AnyTextEditorStyle: TextEditorStyle, @preconcurrency SyntaxConvert
 }
 #else
 public struct AnyTextEditorStyle: SyntaxConvertible, Sendable {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         return nil
     }
 }

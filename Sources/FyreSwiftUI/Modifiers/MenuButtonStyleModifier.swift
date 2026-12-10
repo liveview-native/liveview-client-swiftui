@@ -1,6 +1,5 @@
 #if os(macOS)
 import SwiftUI
-import SwiftSyntax
 
 /// Generated modifier enum for MenuButtonStyleModifier modifiers.
 /// Note: MenuButtonStyle is deprecated in macOS 12.3+ but still available for compatibility.
@@ -13,7 +12,7 @@ public enum MenuButtonStyleModifier: @unchecked Sendable {
 extension MenuButtonStyleModifier: RuntimeViewModifier {
     public static var baseName: String { "menuButtonStyle" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let value0 = syntax.unlabeledArgument(at: 0).flatMap({ AnyMenuButtonStyle(syntax: $0.expression) }) else {

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling submit actions on text fields and other inputs.
@@ -10,9 +9,9 @@ public enum OnSubmitModifier: @unchecked Sendable {
 extension OnSubmitModifier: RuntimeViewModifier {
     public static var baseName: String { "onSubmit" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let of = syntax.argument(named: "of").flatMap({ SubmitTriggers(syntax: $0.expression) }) ?? .text
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "submit"
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "submit"
         self = .onSubmit(of: of, action: action)
     }
 
@@ -42,11 +41,11 @@ private struct OnSubmitModifierBody<Content: View>: View {
 }
 
 extension SubmitTriggers: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "text":
             self = .text
         case "search":

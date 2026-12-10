@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import SwiftSyntax
 import SwiftUI
 import Synchronization
 #if os(macOS)
@@ -40,7 +39,7 @@ private struct NodeEnvProbeModifier: RuntimeViewModifier {
     static var baseName: String { "nodeEnvProbe" }
     static var activeRecorder: EnvProbeRecorder?
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func body(content: Content) -> some View {
         NodeEnvProbeBody(content: content)

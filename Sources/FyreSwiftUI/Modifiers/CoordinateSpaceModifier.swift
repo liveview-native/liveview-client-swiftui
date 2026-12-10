@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the coordinate space name.
 ///
@@ -17,7 +16,7 @@ public enum CoordinateSpaceModifier: @unchecked Sendable {
 extension CoordinateSpaceModifier: RuntimeViewModifier {
     public static var baseName: String { "coordinateSpace" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let space = syntax.arguments.first.flatMap({ NamedCoordinateSpace(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "CoordinateSpaceModifier", argument: "name")
         }

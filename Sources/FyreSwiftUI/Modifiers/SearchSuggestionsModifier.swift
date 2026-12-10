@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for adding search suggestions to searchable views.
 ///
 /// Usage:
@@ -22,7 +20,7 @@ public enum SearchSuggestionsModifier: @unchecked Sendable {
 extension SearchSuggestionsModifier: RuntimeViewModifier {
     public static var baseName: String { "searchSuggestions" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Parse the first argument as a ViewReference
         guard let suggestionsArg = syntax.arguments.first,
               let suggestions = ViewReference(syntax: suggestionsArg.expression) else {

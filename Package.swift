@@ -24,9 +24,7 @@ let package = Package(
             targets: ["FyrePreviewApp"]
         ),
     ],
-    dependencies: [
-        .package(url: "https://github.com/swiftlang/swift-syntax", from: "602.0.0"),
-    ],
+    dependencies: [],
     targets: [
         .target(
             name: "FyreBridge",
@@ -34,10 +32,7 @@ let package = Package(
         ),
         .target(
             name: "FyreSwiftUI",
-            dependencies: [
-                "FyreBridge",
-                .product(name: "SwiftParser", package: "swift-syntax"),
-            ]
+            dependencies: ["FyreBridge"]
         ),
         .target(
             name: "FyreShowcaseKit",
@@ -64,7 +59,6 @@ let package = Package(
                 "FyreBridge",
                 "FyreSwiftUI",
                 "FyreShowcaseKit",
-                .product(name: "SwiftSyntax", package: "swift-syntax"),
             ]
         ),
     ]

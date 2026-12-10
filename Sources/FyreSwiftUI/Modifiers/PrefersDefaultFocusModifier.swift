@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for indicating a view should receive default focus within a scope.
 ///
@@ -25,14 +24,14 @@ public enum PrefersDefaultFocusModifier: @unchecked Sendable {
 extension PrefersDefaultFocusModifier: RuntimeViewModifier {
     public static var baseName: String { "prefersDefaultFocus" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let prefersDefault = syntax.arguments.first
             .flatMap({ Bool(syntax: $0.expression) }) ?? true
 
         // Parse the scope identifier from the "in:" parameter
         if let inArg = syntax.argument(named: "in") {
             // Try identifier: prefersDefaultFocus(in: loginForm)
-            if let scopeId = inArg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            if let scopeId = inArg.expression.identifierName {
                 self = .prefersDefaultFocus(prefersDefault, in: scopeId)
                 return
             }

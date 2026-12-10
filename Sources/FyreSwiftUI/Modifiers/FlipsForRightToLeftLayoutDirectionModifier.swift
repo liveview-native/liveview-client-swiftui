@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for flipping views for right-to-left layout direction.
 ///
@@ -15,7 +14,7 @@ public enum FlipsForRightToLeftLayoutDirectionModifier: @unchecked Sendable {
 extension FlipsForRightToLeftLayoutDirectionModifier: RuntimeViewModifier {
     public static var baseName: String { "flipsForRightToLeftLayoutDirection" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let enabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FlipsForRightToLeftLayoutDirectionModifier", argument: "enabled")
         }

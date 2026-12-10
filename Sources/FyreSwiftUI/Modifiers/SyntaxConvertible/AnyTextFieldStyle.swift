@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 public struct AnyTextFieldStyle: SyntaxConvertible, Sendable {
     enum Style: Sendable {
@@ -12,15 +11,13 @@ public struct AnyTextFieldStyle: SyntaxConvertible, Sendable {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
-        else { return nil }
-
-        guard memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "automatic":
             self.style = .automatic
         case "plain":

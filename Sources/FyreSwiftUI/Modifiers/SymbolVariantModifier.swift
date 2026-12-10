@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for setting symbol variant.
 ///
 /// Usage:
@@ -15,7 +13,7 @@ public enum SymbolVariantModifier: @unchecked Sendable {
 extension SymbolVariantModifier: RuntimeViewModifier {
     public static var baseName: String { "symbolVariant" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let variant = syntax.arguments.first.flatMap({ SymbolVariants(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SymbolVariantModifier", argument: "variant")
         }

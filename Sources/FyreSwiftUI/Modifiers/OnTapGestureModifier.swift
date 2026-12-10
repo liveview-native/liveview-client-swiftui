@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling tap gestures on views.
@@ -10,9 +9,9 @@ public enum OnTapGestureModifier: @unchecked Sendable {
 extension OnTapGestureModifier: RuntimeViewModifier {
     public static var baseName: String { "onTapGesture" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let count = max(1, syntax.argument(named: "count").flatMap({ Int(syntax: $0.expression) }) ?? 1)
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "tap"
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "tap"
         self = .onTapGesture(count: count, perform: perform)
     }
 

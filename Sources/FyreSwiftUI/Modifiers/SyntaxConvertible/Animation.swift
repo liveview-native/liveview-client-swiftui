@@ -1,31 +1,30 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Animation: SyntaxConvertible {
-    private static func isValidAnimationBase(_ base: ExprSyntax?) -> Bool {
+    private static func isValidAnimationBase(_ base: ModifierExpr?) -> Bool {
         guard let base else { return true }
-        return base.as(DeclReferenceExprSyntax.self)?.baseName.text == "Animation"
+        return base.identifierName == "Animation"
     }
 
-    private static func parseNonNegativeFinite(_ expr: ExprSyntax) -> Double? {
+    private static func parseNonNegativeFinite(_ expr: ModifierExpr) -> Double? {
         guard let value = Double(syntax: expr), value.isFinite, value >= 0 else {
             return nil
         }
         return value
     }
 
-    private static func parseFinite(_ expr: ExprSyntax) -> Double? {
+    private static func parseFinite(_ expr: ModifierExpr) -> Double? {
         guard let value = Double(syntax: expr), value.isFinite else {
             return nil
         }
         return value
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle simple member access like .default, .easeIn, Animation.spring
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           Self.isValidAnimationBase(memberAccess.base) {
-            switch memberAccess.declName.baseName.text {
+        if case .member(let base, let name) = syntax,
+           Self.isValidAnimationBase(base) {
+            switch name {
             case "default": self = .default
             case "easeIn": self = .easeIn
             case "easeOut": self = .easeOut
@@ -42,10 +41,9 @@ extension Animation: SyntaxConvertible {
         }
 
         // Handle function calls like .easeIn(duration: 0.5), .spring(bounce: 0.3), .bouncy(extraBounce: 0.2)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           Self.isValidAnimationBase(memberAccess.base) {
-            let methodName = memberAccess.declName.baseName.text
+        if case .call(let functionCall) = syntax,
+           case .member(let base, let methodName) = functionCall.callee,
+           Self.isValidAnimationBase(base) {
 
             switch methodName {
             case "easeIn", "easeOut", "easeInOut", "linear":
@@ -80,7 +78,7 @@ extension Animation: SyntaxConvertible {
                 var bounce: Double?
                 var blendDuration: Double?
                 for arg in functionCall.arguments {
-                    switch arg.label?.text {
+                    switch arg.label {
                     case "duration":
                         guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
                         duration = v
@@ -109,7 +107,7 @@ extension Animation: SyntaxConvertible {
                 var duration: Double?
                 var extraBounce: Double?
                 for arg in functionCall.arguments {
-                    switch arg.label?.text {
+                    switch arg.label {
                     case "duration":
                         guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
                         duration = v
@@ -149,7 +147,7 @@ extension Animation: SyntaxConvertible {
                 var extraBounce: Double?
                 var blendDuration: Double?
                 for arg in functionCall.arguments {
-                    switch arg.label?.text {
+                    switch arg.label {
                     case "duration":
                         guard let v = Self.parseNonNegativeFinite(arg.expression) else { return nil }
                         duration = v

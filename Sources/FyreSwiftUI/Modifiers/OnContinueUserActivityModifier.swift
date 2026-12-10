@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling user activity continuation (Handoff, Spotlight, Universal Links).
@@ -11,11 +10,11 @@ public enum OnContinueUserActivityModifier: @unchecked Sendable {
 extension OnContinueUserActivityModifier: RuntimeViewModifier {
     public static var baseName: String { "onContinueUserActivity" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let activityType = syntax.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnContinueUserActivityModifier", argument: "activityType")
         }
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "continueUserActivity"
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "continueUserActivity"
         self = .onContinueUserActivity(activityType: activityType, perform: perform)
     }
 

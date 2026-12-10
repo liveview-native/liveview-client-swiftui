@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import Symbols
 import FyreBridge
 
@@ -36,7 +35,7 @@ public enum SymbolEffectModifier: @unchecked Sendable {
 extension SymbolEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "symbolEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         do {
@@ -90,8 +89,8 @@ extension SymbolEffectModifier: RuntimeViewModifier {
                 if let binding = NodeBinding<String>(syntax: valueArg.expression) {
                     self = .effectOptionsValue(effect, options: options, valueAttribute: binding.attributeName)
                     return
-                } else if let declRef = valueArg.expression.as(DeclReferenceExprSyntax.self) {
-                    self = .effectOptionsValue(effect, options: options, valueAttribute: declRef.baseName.text)
+                } else if let attributeName = valueArg.expression.identifierName {
+                    self = .effectOptionsValue(effect, options: options, valueAttribute: attributeName)
                     return
                 } else {
                     throw ModifierParseError.invalidArgumentValue(

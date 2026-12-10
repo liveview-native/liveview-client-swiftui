@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for controlling the status bar visibility using statusBar(hidden:).
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum StatusBarModifier: @unchecked Sendable {
 extension StatusBarModifier: RuntimeViewModifier {
     public static var baseName: String { "statusBar" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let hidden = syntax.argument(named: "hidden").flatMap({ Bool(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "StatusBarModifier", argument: "hidden")
         }

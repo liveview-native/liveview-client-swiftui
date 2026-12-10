@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(macOS)
 /// Generated modifier enum for FileDialogURLEnabledModifier modifiers.
@@ -13,7 +12,7 @@ public enum FileDialogURLEnabledModifier: @unchecked Sendable {
 extension FileDialogURLEnabledModifier: RuntimeViewModifier {
     public static var baseName: String { "fileDialogURLEnabled" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         if let arg = syntax.arguments.first?.expression {
             if let enabled = Bool(syntax: arg) {
                 self = .fileDialogURLEnabled(#Predicate<URL> { _ in enabled })

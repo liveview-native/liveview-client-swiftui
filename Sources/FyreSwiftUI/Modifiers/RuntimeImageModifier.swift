@@ -1,4 +1,3 @@
-import SwiftSyntax
 import SwiftUI
 
 /// Protocol for modifiers that can be applied directly to `SwiftUI.Image` (not just `View`).
@@ -8,7 +7,7 @@ public protocol RuntimeImageModifier {
     static var baseName: String { get }
 
     /// Initialize from modifier call syntax.
-    init(syntax: FunctionCallExprSyntax) throws
+    init(syntax: ModifierCall) throws
 
     /// Apply the modifier to `Image` content.
     func imageBody(content: SwiftUI.Image) -> SwiftUI.Image

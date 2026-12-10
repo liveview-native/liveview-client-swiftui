@@ -1,12 +1,11 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Axis: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax
         else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "horizontal":
             self = .horizontal
         case "vertical":
@@ -18,11 +17,11 @@ extension Axis: SyntaxConvertible {
 }
 
 extension Axis.Set: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax
         else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "horizontal":
             self = .horizontal
         case "vertical":

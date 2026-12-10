@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting header prominence.
 ///
@@ -15,7 +14,7 @@ public enum HeaderProminenceModifier: @unchecked Sendable {
 extension HeaderProminenceModifier: RuntimeViewModifier {
     public static var baseName: String { "headerProminence" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let prominence = syntax.arguments.first.flatMap({ Prominence(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "HeaderProminenceModifier", argument: "prominence")
         }

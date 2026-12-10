@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// NOTE: The SwiftUI `.accessibilityDefaultFocus(_:_:)` modifier takes an
 /// `AccessibilityFocusState.Binding` as its first argument. This is a property wrapper
@@ -35,7 +34,7 @@ public enum AccessibilityDefaultFocusModifier: @unchecked Sendable {
 extension AccessibilityDefaultFocusModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityDefaultFocus" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // The accessibilityDefaultFocus modifier requires an AccessibilityFocusState.Binding
         // as its first argument. This is a property wrapper binding type that:
         //

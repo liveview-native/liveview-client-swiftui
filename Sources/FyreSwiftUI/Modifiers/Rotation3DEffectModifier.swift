@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for applying 3D rotation effects to views.
 ///
@@ -16,7 +15,7 @@ public enum Rotation3DEffectModifier: @unchecked Sendable {
 extension Rotation3DEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "rotation3DEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             try syntax.validateArguments(
@@ -49,9 +48,9 @@ extension Rotation3DEffectModifier: RuntimeViewModifier {
     }
 
     /// Parse a tuple expression like (x: 1, y: 0, z: 0) with finite entries.
-    private static func parseAxisTuple(syntax: some SyntaxProtocol) -> (x: CGFloat, y: CGFloat, z: CGFloat)? {
-        guard let tuple = syntax.as(TupleExprSyntax.self),
-              tuple.elements.count == 3 else {
+    private static func parseAxisTuple(syntax: ModifierExpr) -> (x: CGFloat, y: CGFloat, z: CGFloat)? {
+        guard case .tuple(let elements) = syntax,
+              elements.count == 3 else {
             return nil
         }
 
@@ -59,8 +58,8 @@ extension Rotation3DEffectModifier: RuntimeViewModifier {
         var y: CGFloat?
         var z: CGFloat?
 
-        for element in tuple.elements {
-            guard let label = element.label?.text else { return nil }
+        for element in elements {
+            guard let label = element.label else { return nil }
             switch label {
             case "x":
                 guard let v = CGFloat(syntax: element.expression), v.isFinite else { return nil }

@@ -1,6 +1,5 @@
 import Foundation
 import os
-import SwiftSyntax
 import SwiftUI
 import FyreBridge
 
@@ -12,10 +11,10 @@ public final class FyreElementRegistry {
 
     public typealias ViewBuilderClosure = @MainActor (FyreNode) -> AnyView
     public typealias ThrowingViewBuilderClosure = @MainActor (FyreNode) throws -> AnyView
-    public typealias ViewModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeViewModifier
-    public typealias TextModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeTextModifier
-    public typealias ImageModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeImageModifier
-    public typealias ShapeModifierFactory = @MainActor (FunctionCallExprSyntax) throws -> AnyRuntimeShapeModifier
+    public typealias ViewModifierFactory = @MainActor (ModifierCall) throws -> AnyRuntimeViewModifier
+    public typealias TextModifierFactory = @MainActor (ModifierCall) throws -> AnyRuntimeTextModifier
+    public typealias ImageModifierFactory = @MainActor (ModifierCall) throws -> AnyRuntimeImageModifier
+    public typealias ShapeModifierFactory = @MainActor (ModifierCall) throws -> AnyRuntimeShapeModifier
     public typealias NativeFunctionHandler = @MainActor (FyreTabSession, FyreNode, String?) async -> String?
 
     /// Result of attempting to render a registered view for a ``FyreNode``.
@@ -225,7 +224,7 @@ public final class FyreElementRegistry {
     /// so custom overrides take precedence over built-ins.
     public func resolveViewModifier(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> AnyRuntimeViewModifier? {
         resolveViewModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
@@ -233,7 +232,7 @@ public final class FyreElementRegistry {
     /// Resolves a view modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
     public func resolveViewModifierWithDiagnostic(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> (modifier: AnyRuntimeViewModifier?, lastError: (any Error)?) {
         guard let factories = viewModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
@@ -250,7 +249,7 @@ public final class FyreElementRegistry {
     /// Resolves a text modifier in O(1) by its `baseName`.
     public func resolveTextModifier(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> AnyRuntimeTextModifier? {
         resolveTextModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
@@ -258,7 +257,7 @@ public final class FyreElementRegistry {
     /// Resolves a text modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
     public func resolveTextModifierWithDiagnostic(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> (modifier: AnyRuntimeTextModifier?, lastError: (any Error)?) {
         guard let factories = textModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
@@ -275,7 +274,7 @@ public final class FyreElementRegistry {
     /// Resolves an image modifier in O(1) by its `baseName`.
     public func resolveImageModifier(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> AnyRuntimeImageModifier? {
         resolveImageModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
@@ -283,7 +282,7 @@ public final class FyreElementRegistry {
     /// Resolves an image modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
     public func resolveImageModifierWithDiagnostic(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> (modifier: AnyRuntimeImageModifier?, lastError: (any Error)?) {
         guard let factories = imageModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?
@@ -300,7 +299,7 @@ public final class FyreElementRegistry {
     /// Resolves a shape modifier in O(1) by its `baseName`.
     public func resolveShapeModifier(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> AnyRuntimeShapeModifier? {
         resolveShapeModifierWithDiagnostic(named: name, syntax: syntax).modifier
     }
@@ -308,7 +307,7 @@ public final class FyreElementRegistry {
     /// Resolves a shape modifier in O(1) and returns the last parse error when registered factories reject `syntax`.
     public func resolveShapeModifierWithDiagnostic(
         named name: String,
-        syntax: FunctionCallExprSyntax
+        syntax: ModifierCall
     ) -> (modifier: AnyRuntimeShapeModifier?, lastError: (any Error)?) {
         guard let factories = shapeModifiers[name] else { return (nil, nil) }
         var lastError: (any Error)?

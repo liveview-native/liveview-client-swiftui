@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for adjusting the speech pitch for VoiceOver.
 ///
 /// Usage:
@@ -15,7 +13,7 @@ public enum SpeechAdjustedPitchModifier: @unchecked Sendable {
 extension SpeechAdjustedPitchModifier: RuntimeViewModifier {
     public static var baseName: String { "speechAdjustedPitch" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value = syntax.arguments.first.flatMap({ Double(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "SpeechAdjustedPitchModifier", argument: "value")
         }

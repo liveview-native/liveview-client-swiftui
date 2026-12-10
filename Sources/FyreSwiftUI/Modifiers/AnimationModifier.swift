@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for applying animations to views.
@@ -16,8 +15,8 @@ public enum AnimationModifier: @unchecked Sendable {
 extension AnimationModifier: RuntimeViewModifier {
     public static var baseName: String { "animation" }
 
-    private static func parseLiteralValueToken(_ expr: ExprSyntax) -> String? {
-        if expr.is(NilLiteralExprSyntax.self) {
+    private static func parseLiteralValueToken(_ expr: ModifierExpr) -> String? {
+        if expr.isNil {
             return "nil"
         }
         if let boolVal = Bool(syntax: expr) {
@@ -35,7 +34,7 @@ extension AnimationModifier: RuntimeViewModifier {
         return nil
     }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try to parse .animation(anim, value: identifierOrLiteral)
@@ -47,7 +46,7 @@ extension AnimationModifier: RuntimeViewModifier {
                 }
 
                 let animation: Animation?
-                if firstArg.expression.is(NilLiteralExprSyntax.self) {
+                if firstArg.expression.isNil {
                     animation = nil
                 } else if let parsed = Animation(syntax: firstArg.expression) {
                     animation = parsed
@@ -59,8 +58,7 @@ extension AnimationModifier: RuntimeViewModifier {
                     )
                 }
 
-                if let declRef = valueArg.expression.as(DeclReferenceExprSyntax.self) {
-                    let rawName = declRef.baseName.text
+                if let rawName = valueArg.expression.identifierName {
                     let attributeName = rawName.hasPrefix("$") && rawName.count > 1
                         ? String(rawName.dropFirst())
                         : rawName

@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for enabling scroll target layout behavior.
 ///
 /// Usage:
@@ -19,7 +17,7 @@ public enum ScrollTargetLayoutModifier: @unchecked Sendable {
 extension ScrollTargetLayoutModifier: RuntimeViewModifier {
     public static var baseName: String { "scrollTargetLayout" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .scrollTargetLayout(isEnabled: isEnabled)
     }

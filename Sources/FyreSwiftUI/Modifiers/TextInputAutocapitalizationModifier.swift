@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting text input autocapitalization behavior.
 ///
@@ -18,7 +17,7 @@ public enum TextInputAutocapitalizationModifier: @unchecked Sendable {
 extension TextInputAutocapitalizationModifier: RuntimeViewModifier {
     public static var baseName: String { "textInputAutocapitalization" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ TextInputAutocapitalization(syntax: $0.expression) })
         self = .textInputAutocapitalization(value)
@@ -34,11 +33,11 @@ extension TextInputAutocapitalizationModifier: RuntimeViewModifier {
 }
 
 extension TextInputAutocapitalization: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "never":
             self = .never
         case "words":

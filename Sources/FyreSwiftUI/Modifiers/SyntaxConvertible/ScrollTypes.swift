@@ -1,17 +1,16 @@
 import SwiftUI
-import SwiftSyntax
 
 // MARK: - ScrollIndicatorVisibility
 
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension ScrollIndicatorVisibility: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
-        
-        switch memberAccess.declName.baseName.text {
+
+        switch name {
         case "automatic":
             self = .automatic
         case "visible":
@@ -31,13 +30,13 @@ extension ScrollIndicatorVisibility: SyntaxConvertible {
 #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension ScrollDismissesKeyboardMode: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
-        
-        switch memberAccess.declName.baseName.text {
+
+        switch name {
         case "automatic":
             self = .automatic
         case "immediately":
@@ -59,22 +58,22 @@ extension ScrollDismissesKeyboardMode: SyntaxConvertible {
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 public struct AnyScrollTargetBehavior: ScrollTargetBehavior, SyntaxConvertible {
     private let _updateTarget: (inout ScrollTarget, ScrollTargetBehaviorContext) -> Void
-    
+
     public init<T: ScrollTargetBehavior>(_ behavior: T) {
         self._updateTarget = behavior.updateTarget
     }
-    
+
     public func updateTarget(_ target: inout ScrollTarget, context: ScrollTargetBehaviorContext) {
         _updateTarget(&target, context)
     }
-    
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
-        
-        switch memberAccess.declName.baseName.text {
+
+        switch name {
         case "paging":
             self.init(PagingScrollTargetBehavior())
         case "viewAligned":
@@ -90,13 +89,13 @@ public struct AnyScrollTargetBehavior: ScrollTargetBehavior, SyntaxConvertible {
 #if os(iOS) || os(macOS) || os(tvOS) || os(watchOS)
 @available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *)
 extension ScrollEdgeEffectStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else {
             return nil
         }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "automatic": self = .automatic
         case "soft": self = .soft
         case "hard": self = .hard

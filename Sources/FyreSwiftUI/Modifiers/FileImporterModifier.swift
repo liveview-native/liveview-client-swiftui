@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import UniformTypeIdentifiers
 import FyreBridge
 
@@ -22,7 +21,7 @@ public enum FileImporterModifier: @unchecked Sendable {
 extension FileImporterModifier: RuntimeViewModifier {
     public static var baseName: String { "fileImporter" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
         var errors: [Error] = []
 
@@ -36,8 +35,7 @@ extension FileImporterModifier: RuntimeViewModifier {
             guard let allowsMultipleSelection = syntax.argument(named: "allowsMultipleSelection").flatMap({ Bool(syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "allowsMultipleSelection")
             }
-            let onCompletion = syntax.argument(named: "onCompletion")
-                .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "fileImportCompleted"
+            let onCompletion = syntax.argument(named: "onCompletion")?.expression.identifierName ?? "fileImportCompleted"
 
             self = .multipleSelection(
                 isPresented: isPresented,
@@ -57,8 +55,7 @@ extension FileImporterModifier: RuntimeViewModifier {
             guard let allowedContentTypes = syntax.argument(named: "allowedContentTypes").flatMap({ [UTType](syntax: $0.expression) }) else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "FileImporterModifier", argument: "allowedContentTypes")
             }
-            let onCompletion = syntax.argument(named: "onCompletion")
-                .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "fileImportCompleted"
+            let onCompletion = syntax.argument(named: "onCompletion")?.expression.identifierName ?? "fileImportCompleted"
 
             self = .singleSelection(
                 isPresented: isPresented,

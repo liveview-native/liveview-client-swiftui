@@ -1,4 +1,3 @@
-import SwiftSyntax
 import SwiftUI
 
 /// Result of applying a shape modifier — either preserves `Shape` type or converts to `View`.
@@ -14,7 +13,7 @@ public protocol RuntimeShapeModifier {
     static var baseName: String { get }
 
     /// Initialize from modifier call syntax.
-    init(syntax: FunctionCallExprSyntax) throws
+    init(syntax: ModifierCall) throws
 
     /// Apply the modifier to `Shape` content.
     /// Returns either a `Shape` (for chainable modifiers like `trim`) or a `View`

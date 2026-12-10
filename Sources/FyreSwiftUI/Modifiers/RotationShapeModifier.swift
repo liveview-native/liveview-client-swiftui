@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 /// Shape-specific rotation modifier.
 /// - `rotation(_ angle: Angle, anchor: UnitPoint = .center) -> RotatedShape<Self>`
@@ -14,7 +13,7 @@ enum RotationShapeModifier: RuntimeShapeModifier {
     
     static let baseName: String = "rotation"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         guard let first = args.first,
@@ -23,7 +22,7 @@ enum RotationShapeModifier: RuntimeShapeModifier {
             throw ModifierParseError.missingRequiredArgument(modifier: "rotation", argument: "angle")
         }
         
-        let anchor: UnitPoint = args.first { $0.label?.text == "anchor" }
+        let anchor: UnitPoint = args.first { $0.label == "anchor" }
             .flatMap { UnitPoint(syntax: $0.expression) } ?? .center
         
         self = .rotation(angle: angle, anchor: anchor)

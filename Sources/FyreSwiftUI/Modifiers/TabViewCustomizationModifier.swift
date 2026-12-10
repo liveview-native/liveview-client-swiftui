@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for enabling tab view customization.
@@ -17,7 +16,7 @@ public struct TabViewCustomizationState: @unchecked Sendable {}
 extension TabViewCustomizationModifier: RuntimeViewModifier {
     public static var baseName: String { "tabViewCustomization" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
         if let firstArg = syntax.arguments.first,
            let nodeBinding = NodeBinding<TabViewCustomizationState>(syntax: firstArg.expression) {

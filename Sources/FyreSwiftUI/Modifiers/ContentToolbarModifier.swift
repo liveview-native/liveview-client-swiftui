@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// ContentToolbar modifier dispatching `<ToolbarItem>`, `<ToolbarItemGroup>`, `<ToolbarTitleMenu>`,
 /// and plain view children via ``FyreToolbarContent``.
@@ -23,7 +22,7 @@ public enum ContentToolbarModifier: @unchecked Sendable {
 extension ContentToolbarModifier: RuntimeViewModifier {
     public static var baseName: String { "contentToolbar" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let placement = syntax.argument(named: "for").flatMap({ ContentToolbarPlacement(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "ContentToolbarModifier", argument: "for")
         }

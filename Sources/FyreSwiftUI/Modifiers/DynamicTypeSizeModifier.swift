@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the dynamic type size.
 ///
@@ -15,7 +14,7 @@ public enum DynamicTypeSizeModifier: @unchecked Sendable {
 extension DynamicTypeSizeModifier: RuntimeViewModifier {
     public static var baseName: String { "dynamicTypeSize" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let size = syntax.arguments.first.flatMap({ DynamicTypeSize(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DynamicTypeSizeModifier", argument: "size")
         }

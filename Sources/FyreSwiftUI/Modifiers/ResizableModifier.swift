@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 /// Image modifier for `resizable(capInsets:resizingMode:)`
 @MainActor
@@ -18,7 +17,7 @@ enum ResizableModifier: RuntimeImageModifier {
     
     static let baseName = "resizable"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: ["capInsets", "resizingMode"], maxUnlabeled: 0, modifier: "ResizableModifier")
         let args = syntax.arguments
 
@@ -31,7 +30,7 @@ enum ResizableModifier: RuntimeImageModifier {
         var resizingMode: Image.ResizingMode?
 
         for arg in args {
-            switch arg.label?.text {
+            switch arg.label {
             case "capInsets":
                 guard let parsed = EdgeInsets(syntax: arg.expression) else {
                     throw ModifierParseError.invalidArgumentValue(
@@ -53,8 +52,8 @@ enum ResizableModifier: RuntimeImageModifier {
             default:
                 throw ModifierParseError.invalidArgumentValue(
                     modifier: "ResizableModifier",
-                    argument: arg.label?.text ?? "",
-                    reason: "unknown argument label '\(arg.label?.text ?? "")'"
+                    argument: arg.label ?? "",
+                    reason: "unknown argument label '\(arg.label ?? "")'"
                 )
             }
         }

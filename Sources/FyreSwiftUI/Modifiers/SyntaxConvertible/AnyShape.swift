@@ -1,17 +1,16 @@
 import SwiftUI
-import SwiftSyntax
 
 extension AnyShape: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         guard let shape = Self._parse(syntax: syntax) else { return nil }
         self = shape
     }
 
-    private static func _parse(syntax: some SyntaxProtocol) -> AnyShape? {
+    private static func _parse(syntax: ModifierExpr) -> AnyShape? {
         // Handle simple member access (e.g., .circle, .rect)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .member(let base, let name) = syntax,
+           base == nil {
+            switch name {
             case "buttonBorder":
                 return AnyShape(.buttonBorder)
             case "capsule":
@@ -30,11 +29,9 @@ extension AnyShape: SyntaxConvertible {
         }
 
         // Handle function calls (e.g., .rect(cornerRadius: 10), .capsule(style: .continuous))
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            let functionName = memberAccess.declName.baseName.text
-
+        if case .call(let functionCall) = syntax,
+           case .member(let base, let functionName) = functionCall.callee,
+           base == nil {
             switch functionName {
             case "capsule":
                 // .capsule(style: RoundedCornerStyle)
@@ -61,7 +58,7 @@ extension AnyShape: SyntaxConvertible {
         return nil
     }
 
-    private static func parseNonNegativeFiniteRadius(_ arg: LabeledExprSyntax) -> CGFloat? {
+    private static func parseNonNegativeFiniteRadius(_ arg: ModifierArgument) -> CGFloat? {
         guard let value = CGFloat(syntax: arg.expression),
               value.isFinite,
               value >= 0 else {
@@ -70,14 +67,14 @@ extension AnyShape: SyntaxConvertible {
         return value
     }
 
-    private static func parseRect(from functionCall: FunctionCallExprSyntax) -> AnyShape? {
+    private static func parseRect(from functionCall: ModifierCall) -> AnyShape? {
         let args = functionCall.arguments
 
-        let hasCornerRadius = args.contains { $0.label?.text == "cornerRadius" }
-        let hasCornerSize = args.contains { $0.label?.text == "cornerSize" }
-        let hasCornerRadii = args.contains { $0.label?.text == "cornerRadii" }
+        let hasCornerRadius = args.contains { $0.label == "cornerRadius" }
+        let hasCornerSize = args.contains { $0.label == "cornerSize" }
+        let hasCornerRadii = args.contains { $0.label == "cornerRadii" }
         let hasUnevenCornerRadius = args.contains {
-            let label = $0.label?.text
+            let label = $0.label
             return label == "topLeadingRadius"
                 || label == "bottomLeadingRadius"
                 || label == "bottomTrailingRadius"

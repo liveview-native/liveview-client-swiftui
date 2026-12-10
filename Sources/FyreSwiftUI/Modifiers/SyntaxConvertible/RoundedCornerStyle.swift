@@ -1,13 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 extension RoundedCornerStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil
         else { return nil }
-        
-        switch memberAccess.declName.baseName.text {
+
+        switch name {
         case "circular":
             self = .circular
         case "continuous":

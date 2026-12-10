@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// FileExporter modifier - NOT IMPLEMENTED
 ///
@@ -30,7 +29,7 @@ public enum FileExporterModifier: @unchecked Sendable {
 extension FileExporterModifier: RuntimeViewModifier {
     public static var baseName: String { "fileExporter" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         throw ModifierParseError.noMatchingVariant(
             modifier: "FileExporterModifier",
             errors: [FileExporterError.notImplemented]

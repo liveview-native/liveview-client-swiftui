@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling interactive window resize events.
@@ -12,8 +11,8 @@ public enum OnInteractiveResizeChangeModifier: @unchecked Sendable {
 extension OnInteractiveResizeChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onInteractiveResizeChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "interactiveResizeChange"
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "interactiveResizeChange"
         self = .onInteractiveResizeChange(action: action)
     }
 

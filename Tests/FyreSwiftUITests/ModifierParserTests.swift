@@ -1,5 +1,4 @@
 import Foundation
-import SwiftSyntax
 import SwiftUI
 import Testing
 @testable import FyreBridge
@@ -12,7 +11,7 @@ private struct CacheHitProbeModifier: RuntimeViewModifier {
     static var baseName: String { "cacheHitProbe" }
     static var initCount: Int = 0
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         Self.initCount += 1
     }
 
@@ -26,7 +25,7 @@ private struct LRUEvictionProbeModifier: RuntimeViewModifier {
     static var baseName: String { "lruProbe" }
     static var parsedValues: [Int] = []
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let value = syntax.arguments.first.flatMap { Int(syntax: $0.expression) } ?? -1
         Self.parsedValues.append(value)
     }
@@ -41,7 +40,7 @@ private struct ClearCacheProbeModifier: RuntimeViewModifier {
     static var baseName: String { "clearProbe" }
     static var initCount: Int = 0
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         Self.initCount += 1
     }
 
@@ -58,7 +57,7 @@ private struct LeakProbeModifier: RuntimeViewModifier {
     static var lastCreatedToken: (() -> LeakProbeToken)?
     let token: LeakProbeToken
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         self.token = Self.lastCreatedToken?() ?? LeakProbeToken()
     }
 
@@ -76,7 +75,7 @@ private enum ShapeSpyLog {
 private struct ShapeSpyChainModifier: RuntimeShapeModifier {
     static var baseName: String { "spyTrim" }
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
         ShapeSpyLog.events.append("chain")
@@ -88,7 +87,7 @@ private struct ShapeSpyChainModifier: RuntimeShapeModifier {
 private struct ShapeSpyTerminalModifier: RuntimeShapeModifier {
     static var baseName: String { "spyFill" }
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
         ShapeSpyLog.events.append("terminal")
@@ -100,7 +99,7 @@ private struct ShapeSpyTerminalModifier: RuntimeShapeModifier {
 private struct ShapeSpyPostTerminalModifier: RuntimeShapeModifier {
     static var baseName: String { "spyAfterTerminal" }
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
         ShapeSpyLog.events.append("afterTerminal")
@@ -112,7 +111,7 @@ private struct ShapeSpyPostTerminalModifier: RuntimeShapeModifier {
 private struct ShapeSpyViewModifier: RuntimeViewModifier {
     static var baseName: String { "spyView" }
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func body(content: Content) -> some View {
         content
@@ -362,23 +361,23 @@ struct ModifierParserTests {
     @Test("NodeBinding<Bool> and NodeBinding<String> preserve exact camelCase attributeName and eventName")
     func nodeBindingPreservesCamelCaseForBoolAndString() throws {
         let boolBinding = try #require(
-            NodeBinding<Bool>(syntax: DeclReferenceExprSyntax(baseName: .identifier("$showAlert")))
+            NodeBinding<Bool>(syntax: ModifierExpr.identifier("$showAlert"))
         )
         #expect(boolBinding.attributeName == "showAlert")
         #expect(boolBinding.eventName == "showAlertChanged")
 
         let stringBinding = try #require(
-            NodeBinding<String>(syntax: DeclReferenceExprSyntax(baseName: .identifier("$userSearchQuery")))
+            NodeBinding<String>(syntax: ModifierExpr.identifier("$userSearchQuery"))
         )
         #expect(stringBinding.attributeName == "userSearchQuery")
         #expect(stringBinding.eventName == "userSearchQueryChanged")
 
         // Identifiers without leading '$' and non-identifier syntax nodes must fail cleanly.
-        #expect(NodeBinding<Bool>(syntax: DeclReferenceExprSyntax(baseName: .identifier("showAlert"))) == nil)
-        #expect(NodeBinding<String>(syntax: IntegerLiteralExprSyntax(literal: .integerLiteral("42"))) == nil)
+        #expect(NodeBinding<Bool>(syntax: ModifierExpr.identifier("showAlert")) == nil)
+        #expect(NodeBinding<String>(syntax: ModifierExpr.integer(42)) == nil)
 
         // SwiftUI.Binding itself intentionally returns nil at parse time.
-        #expect(SwiftUI.Binding<Bool>(syntax: DeclReferenceExprSyntax(baseName: .identifier("$showAlert"))) == nil)
+        #expect(SwiftUI.Binding<Bool>(syntax: ModifierExpr.identifier("$showAlert")) == nil)
     }
 
     @Test("NodeBinding<Bool> and NodeBinding<String> parse inside alert() and searchable() modifiers")
@@ -425,14 +424,8 @@ struct ModifierParserTests {
             Issue.record("Expected OffsetModifier(x:y:) variant")
         }
 
-        let negIntSyntax = PrefixOperatorExprSyntax(
-            operator: .prefixOperator("-"),
-            expression: IntegerLiteralExprSyntax(literal: .integerLiteral("42"))
-        )
-        let negFloatSyntax = PrefixOperatorExprSyntax(
-            operator: .prefixOperator("-"),
-            expression: FloatLiteralExprSyntax(literal: .floatLiteral("3.25"))
-        )
+        let negIntSyntax = ModifierExpr.prefix(op: "-", operand: .integer(42))
+        let negFloatSyntax = ModifierExpr.prefix(op: "-", operand: .float(3.25))
         #expect(Int(syntax: negIntSyntax) == -42)
         #expect(Double(syntax: negIntSyntax) == -42.0)
         #expect(Double(syntax: negFloatSyntax) == -3.25)
@@ -442,11 +435,11 @@ struct ModifierParserTests {
     @Test("Optional and nil literals parse accurately directly and in lineLimit, font, and frame modifiers")
     func optionalAndNilLiteralsParseCorrectly() throws {
         // Direct Optional<Int> syntax conversion
-        let parsedNil = Optional<Int>(syntax: NilLiteralExprSyntax())
+        let parsedNil = Optional<Int>(syntax: ModifierExpr.nil)
         let unwrappedNil = try #require(parsedNil)
         #expect(unwrappedNil == nil)
 
-        let parsedSome = Optional<Int>(syntax: IntegerLiteralExprSyntax(literal: .integerLiteral("7")))
+        let parsedSome = Optional<Int>(syntax: ModifierExpr.integer(7))
         let unwrappedSome = try #require(parsedSome)
         #expect(unwrappedSome == 7)
 
@@ -480,23 +473,9 @@ struct ModifierParserTests {
 
     @Test("Set parses both array literals and single elements in presentationDetents and Set<Int>")
     func setSyntaxConvertibleParsesArrayAndSingleElement() throws {
-        let arraySyntax = ArrayExprSyntax(
-            elements: ArrayElementListSyntax([
-                ArrayElementSyntax(
-                    expression: IntegerLiteralExprSyntax(literal: .integerLiteral("1")),
-                    trailingComma: .commaToken()
-                ),
-                ArrayElementSyntax(
-                    expression: IntegerLiteralExprSyntax(literal: .integerLiteral("2")),
-                    trailingComma: .commaToken()
-                ),
-                ArrayElementSyntax(
-                    expression: IntegerLiteralExprSyntax(literal: .integerLiteral("3"))
-                ),
-            ])
-        )
+        let arraySyntax = ModifierExpr.array([.integer(1), .integer(2), .integer(3)])
         #expect(Set<Int>(syntax: arraySyntax) == Set([1, 2, 3]))
-        #expect(Set<Int>(syntax: IntegerLiteralExprSyntax(literal: .integerLiteral("9"))) == Set([9]))
+        #expect(Set<Int>(syntax: ModifierExpr.integer(9)) == Set([9]))
 
         let parser = makeStandardParser()
 
@@ -558,14 +537,8 @@ struct ModifierParserTests {
         }
 
         // Direct Color(syntax:) checks
-        let mintSyntax = MemberAccessExprSyntax(
-            period: .periodToken(),
-            declName: DeclReferenceExprSyntax(baseName: .identifier("mint"))
-        )
-        let invalidSyntax = MemberAccessExprSyntax(
-            period: .periodToken(),
-            declName: DeclReferenceExprSyntax(baseName: .identifier("notARealColor"))
-        )
+        let mintSyntax = ModifierExpr.member(name: "mint")
+        let invalidSyntax = ModifierExpr.member(name: "notARealColor")
         #expect(SwiftUI.Color(syntax: mintSyntax) == .mint)
         #expect(SwiftUI.Color(syntax: invalidSyntax) == nil)
     }
@@ -602,7 +575,7 @@ struct ModifierParserTests {
 
         // Direct ViewReference + overlay(alignment:content:) integration
         let directRef = try #require(
-            ViewReference(syntax: DeclReferenceExprSyntax(baseName: .identifier("headerTemplate")))
+            ViewReference(syntax: ModifierExpr.identifier("headerTemplate"))
         )
         #expect(directRef.reference == "headerTemplate")
 
@@ -1034,15 +1007,451 @@ struct ModifierParserTests {
         #expect(parser.parse("frame(width: 100, maxWidth: 200)").modifiers.first?.issue?.code == "FYRE-MOD-002")
 
         // Bare "$" rejected by NodeBinding
-        #expect(NodeBinding<Bool>(syntax: DeclReferenceExprSyntax(baseName: .identifier("$"))) == nil)
+        #expect(NodeBinding<Bool>(syntax: ModifierExpr.identifier("$")) == nil)
 
         // Unary + parses cleanly
-        let plusInt = PrefixOperatorExprSyntax(
-            operator: .prefixOperator("+"),
-            expression: IntegerLiteralExprSyntax(literal: .integerLiteral("15"))
-        )
+        let plusInt = ModifierExpr.prefix(op: "+", operand: .integer(15))
         #expect(Int(syntax: plusInt) == 15)
         #expect(Double(syntax: plusInt) == 15.0)
         #expect(CGFloat(syntax: plusInt) == 15.0)
+    }
+
+    // MARK: - ModifierSyntaxParser Edge Cases
+
+    @Test("ModifierSyntaxParser decodes string escapes, raw strings, multiline strings, unterminated fallback, and interpolation rejection")
+    func modifierSyntaxParserStringLiteralsEdgeCases() throws {
+        let parser = makeStandardParser()
+
+        // Standard escapes: \n, \r, \t, \\, \", \', \0, \u{1F600}
+        let escapedExpr = try #require(
+            ModifierSyntaxParser.parseExpression(#""a\nb\rc\td\\e\"f\'g\0h\u{1F600}""#)
+        )
+        #expect(String(syntax: escapedExpr) == "a\nb\rc\td\\e\"f'g\0h\u{1F600}")
+
+        // Invalid escapes fail String(syntax:) cleanly without crashing
+        let invalidEscape = try #require(ModifierSyntaxParser.parseExpression(#""bad\qescape""#))
+        #expect(String(syntax: invalidEscape) == nil)
+        let invalidUnicode = try #require(ModifierSyntaxParser.parseExpression(#""bad\u{ZZZZ}""#))
+        #expect(String(syntax: invalidUnicode) == nil)
+
+        // Raw strings: unescaped backslash vs hash-escaped newline vs multi-hash delimiters
+        let rawUnescaped = try #require(
+            ModifierSyntaxParser.parseExpression(###"#"line\nnot-escaped"#"###)
+        )
+        #expect(String(syntax: rawUnescaped) == "line\\nnot-escaped")
+
+        let rawEscaped = try #require(
+            ModifierSyntaxParser.parseExpression(###"#"escaped \#n newline"#"###)
+        )
+        #expect(String(syntax: rawEscaped) == "escaped \n newline")
+
+        let multiHashRaw = try #require(
+            ModifierSyntaxParser.parseExpression(###"##"contains "# and \##t tab"##"###)
+        )
+        #expect(String(syntax: multiHashRaw) == "contains \"# and \t tab")
+
+        // Multiline strings (standard, embedded quotes, and raw multiline)
+        let multilineExpr = try #require(
+            ModifierSyntaxParser.parseExpression("\"\"\"\nHello\nWorld\"\"\"")
+        )
+        #expect(String(syntax: multilineExpr) == "Hello\nWorld")
+
+        let multilineQuotes = try #require(
+            ModifierSyntaxParser.parseExpression("\"\"\"Line 1\n\"Quoted\"\nLine 3\"\"\"")
+        )
+        #expect(String(syntax: multilineQuotes) == "Line 1\n\"Quoted\"\nLine 3")
+
+        let rawMultiline = try #require(
+            ModifierSyntaxParser.parseExpression("#\"\"\"\nRaw \\n line\"\"\"#")
+        )
+        #expect(String(syntax: rawMultiline) == "Raw \\n line")
+
+        // Unterminated strings: safe fallback + FYRE-MOD-004 without losing valid earlier/later calls
+        #expect(ModifierSyntaxParser.parseExpression(#""unterminated"#) == nil)
+
+        let unterminatedChain = ModifierSyntaxParser.parseChains(
+            from: #"padding(8).navigationTitle("unterminated"#
+        )
+        #expect(unterminatedChain.calls.first?.name == "padding")
+        #expect(unterminatedChain.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let unterminatedNewline = ModifierSyntaxParser.parseChains(
+            from: "\"unterminated\npadding(8)"
+        )
+        #expect(unterminatedNewline.calls.map(\.name) == ["padding"])
+        #expect(unterminatedNewline.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let parsedUnterminated = parser.parse(#"padding(8).navigationTitle("unterminated"#)
+        #expect(parsedUnterminated.hasIssues)
+        #expect(parsedUnterminated.issues.contains { $0.code == "FYRE-MOD-004" })
+        #expect(parsedUnterminated.allAsViewModifiers.modifiers.count == 1)
+
+        // Interpolated strings: preserved as .interpolatedString and rejected by modifiers with FYRE-MOD-002
+        let interpExpr = try #require(ModifierSyntaxParser.parseExpression(#""hi \(x)""#))
+        #expect(interpExpr == .interpolatedString(raw: #""hi \(x)""#))
+        #expect(String(syntax: interpExpr) == nil)
+
+        let interpParsed = parser.parse(#"alert("hi \(x)", isPresented: $show, actions: act)"#)
+        #expect(interpParsed.modifiers.count == 1)
+        #expect(interpParsed.modifiers[0].viewModifier == nil)
+        #expect(interpParsed.modifiers[0].issue?.code == "FYRE-MOD-002")
+
+        // Raw string interpolation (\#(x)) is rejected with FYRE-MOD-002, while literal \(x) in raw string succeeds
+        let rawInterp = parser.parse(###"alert(#"hi \#(x)"#, isPresented: $show, actions: act)"###)
+        #expect(rawInterp.modifiers.first?.viewModifier == nil)
+        #expect(rawInterp.modifiers.first?.issue?.code == "FYRE-MOD-002")
+
+        let rawLiteral = parser.parse(###"alert(#"hi \(x)"#, isPresented: $show, actions: act)"###)
+        #expect(!rawLiteral.hasIssues)
+        let rawAlertMod = try #require(rawLiteral.modifiers.first?.viewModifier?.modifier as? AlertModifier)
+        if case let .titleIsPresentedActions(title, _, _) = rawAlertMod {
+            #expect(title == #"hi \(x)"#)
+        } else {
+            Issue.record("Expected AlertModifier.titleIsPresentedActions for raw string literal")
+        }
+    }
+
+    @Test("ModifierSyntaxParser parses numeric underscores, radices, scientific notation, unary signs, Int.min, overflow rejection, and ranges")
+    func modifierSyntaxParserNumericLiteralsAndRanges() throws {
+        let parser = makeStandardParser()
+
+        // Underscore separators
+        let underscoredInt = try #require(ModifierSyntaxParser.parseExpression("1_000"))
+        #expect(Int(syntax: underscoredInt) == 1000)
+        #expect(Double(syntax: underscoredInt) == 1000.0)
+
+        let underscoredFloat = try #require(ModifierSyntaxParser.parseExpression("0.25_5"))
+        #expect(Double(syntax: underscoredFloat) == 0.255)
+        #expect(CGFloat(syntax: underscoredFloat) == 0.255)
+
+        // Hex, binary, octal ints (with underscores & uppercase prefixes) and hex float
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0xFF"))) == 255)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0X1A"))) == 26)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0xFF_00"))) == 0xFF00)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0b1010"))) == 10)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0b1010_0101"))) == 0b1010_0101)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0o77"))) == 63)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("0o7_7"))) == 63)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("0x1.8p2"))) == 6.0)
+
+        // Scientific notation
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("1.5e2"))) == 150.0)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("2.5e-1"))) == 0.25)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("1e+3"))) == 1000.0)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("5E2"))) == 500.0)
+
+        // Unary + / -
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("+42"))) == 42)
+        #expect(Int(syntax: try #require(ModifierSyntaxParser.parseExpression("-42"))) == -42)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("+3.5"))) == 3.5)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("-3.5"))) == -3.5)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("-.infinity"))) == -.infinity)
+        #expect(CGFloat(syntax: try #require(ModifierSyntaxParser.parseExpression("-.infinity"))) == -.infinity)
+        #expect(Double(syntax: try #require(ModifierSyntaxParser.parseExpression("+.infinity"))) == .infinity)
+
+        // Int.min & Int.max exact boundary handling
+        let intMinExpr = try #require(ModifierSyntaxParser.parseExpression("-9223372036854775808"))
+        #expect(Int(syntax: intMinExpr) == Int.min)
+        let intMaxExpr = try #require(ModifierSyntaxParser.parseExpression("9223372036854775807"))
+        #expect(Int(syntax: intMaxExpr) == Int.max)
+        let intMaxPlusOne = try #require(ModifierSyntaxParser.parseExpression("9223372036854775808"))
+        #expect(Int(syntax: intMaxPlusOne) == nil)
+        let intMinMinusOne = try #require(ModifierSyntaxParser.parseExpression("-9223372036854775809"))
+        #expect(Int(syntax: intMinMinusOne) == nil)
+
+        // Overflow rejection
+        let hugeInt = try #require(ModifierSyntaxParser.parseExpression("99999999999999999999999999"))
+        #expect(Int(syntax: hugeInt) == nil)
+        #expect(parser.parse("lineLimit(99999999999999999999999999)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+
+        let hugeFloat = try #require(ModifierSyntaxParser.parseExpression("1e400"))
+        #expect(Double(syntax: hugeFloat) == nil)
+        #expect(CGFloat(syntax: hugeFloat) == nil)
+        let negHugeFloat = try #require(ModifierSyntaxParser.parseExpression("-1e400"))
+        #expect(Double(syntax: negHugeFloat) == nil)
+        #expect(parser.parse("opacity(1e400)").modifiers.first?.issue?.code == "FYRE-MOD-002")
+
+        // Ints and floats adjacent to range operators
+        #expect(
+            ModifierSyntaxParser.parseExpression("2...5")
+                == .infix(lhs: .integer(2), op: "...", rhs: .integer(5))
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("5...")
+                == .postfix(operand: .integer(5), op: "...")
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("...5")
+                == .prefix(op: "...", operand: .integer(5))
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("-2...3")
+                == .infix(lhs: .prefix(op: "-", operand: .integer(2)), op: "...", rhs: .integer(3))
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("1..<5")
+                == .infix(lhs: .integer(1), op: "..<", rhs: .integer(5))
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("0.5...2.5")
+                == .infix(lhs: .float(0.5), op: "...", rhs: .float(2.5))
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("...-5")
+                == .prefix(op: "...", operand: .prefix(op: "-", operand: .integer(5)))
+        )
+        #expect(ModifierSyntaxParser.parseExpression("5..<") == nil)
+    }
+
+    @Test("ModifierSyntaxParser handles comments, nested block comments, trailing commas, semicolons, and multiline chained dots")
+    func modifierSyntaxParserCommentsTrailingCommasSemicolonsAndMultilineDots() {
+        let parser = makeStandardParser()
+
+        // Line comments and nested block comments
+        let commented = ModifierSyntaxParser.parseChains(from: """
+        // leading line comment
+        padding(/* outer /* inner */ outer */ 16) // inline comment
+        /* block comment
+           /* nested /* deeply nested */ block */
+           closing outer */
+        .opacity(0.75) // trailing comment
+        """)
+        #expect(commented.issues.isEmpty)
+        #expect(commented.calls.map(\.name) == ["padding", "opacity"])
+        #expect(commented.calls[0].arguments == [ModifierArgument(expression: .integer(16))])
+        #expect(commented.calls[1].arguments == [ModifierArgument(expression: .float(0.75))])
+
+        // Unterminated nested block comment reports FYRE-MOD-004 without discarding prior calls
+        let unterminatedComment = ModifierSyntaxParser.parseChains(
+            from: "padding(8) /* outer /* inner */ still open"
+        )
+        #expect(unterminatedComment.calls.map(\.name) == ["padding"])
+        #expect(unterminatedComment.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        // Trailing commas in arrays and calls
+        #expect(
+            ModifierSyntaxParser.parseExpression("[1, 2, 3,]")
+                == .array([.integer(1), .integer(2), .integer(3)])
+        )
+
+        let callTrailing = ModifierSyntaxParser.parseChains(from: "frame(width: 100, height: 50,)")
+        #expect(callTrailing.issues.isEmpty)
+        #expect(callTrailing.calls.count == 1)
+        #expect(callTrailing.calls[0].arguments == [
+            ModifierArgument(label: "width", expression: .integer(100)),
+            ModifierArgument(label: "height", expression: .integer(50)),
+        ])
+
+        #expect(!parser.parse("presentationDetents([.medium, .large,])").hasIssues)
+        #expect(!parser.parse("frame(width: 100, height: 50,)").hasIssues)
+
+        // Semicolons between and around calls
+        let semi = ModifierSyntaxParser.parseChains(from: "; padding(8); ; opacity(0.5); .bold();")
+        #expect(semi.issues.isEmpty)
+        #expect(semi.calls.map(\.name) == ["padding", "opacity", "bold"])
+
+        // Multiline chained dots
+        let multilineDots = """
+        font(.title)
+          .bold()
+          .padding(8)
+        """
+        let dotChain = ModifierSyntaxParser.parseChains(from: multilineDots)
+        #expect(dotChain.issues.isEmpty)
+        #expect(dotChain.calls.map(\.name) == ["font", "bold", "padding"])
+
+        let parsedDotChain = parser.parse(multilineDots)
+        #expect(!parsedDotChain.hasIssues)
+        #expect(parsedDotChain.modifiers.map(\.name) == ["font", "bold", "padding"])
+        #expect(parsedDotChain.allAsViewModifiers.modifiers.count == 3)
+    }
+
+    @Test("ModifierSyntaxParser supports backtick identifiers and Swift keywords as argument labels and member names")
+    func modifierSyntaxParserBackticksAndKeywords() {
+        let parser = makeStandardParser()
+
+        // Backtick-escaped identifiers
+        #expect(ModifierSyntaxParser.parseExpression("`default`") == .identifier("default"))
+        #expect(ModifierSyntaxParser.parseExpression(".`default`") == .member(name: "default"))
+        #expect(ModifierSyntaxParser.parseExpression("`in`") == .identifier("in"))
+        #expect(ModifierSyntaxParser.parseExpression("``") == nil)
+
+        let unterminatedBacktick = ModifierSyntaxParser.parseChains(from: "padding(`unterminated)")
+        #expect(unterminatedBacktick.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        // Swift keywords used as argument labels (in:, for:, default:, repeat:, class:)
+        let keywordLabels = ModifierSyntaxParser.parseChains(
+            from: "custom(in: .rect, for: Item, default: .none, repeat: 2, class: .primary)"
+        )
+        #expect(keywordLabels.issues.isEmpty)
+        #expect(keywordLabels.calls.count == 1)
+        #expect(keywordLabels.calls[0].arguments.map(\.label) == ["in", "for", "default", "repeat", "class"])
+
+        // Swift keywords used as member names (.default, .init(...), .repeat(2))
+        #expect(ModifierSyntaxParser.parseExpression(".default") == .member(name: "default"))
+        #expect(
+            ModifierSyntaxParser.parseExpression(".init(width: 10, height: 20)") == .call(
+                ModifierCall(
+                    callee: .member(name: "init"),
+                    arguments: [
+                        ModifierArgument(label: "width", expression: .integer(10)),
+                        ModifierArgument(label: "height", expression: .integer(20)),
+                    ]
+                )
+            )
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression(".repeat(2)") == .call(
+                ModifierCall(
+                    callee: .member(name: "repeat"),
+                    arguments: [ModifierArgument(expression: .integer(2))]
+                )
+            )
+        )
+        #expect(
+            ModifierSyntaxParser.parseExpression("Animation.default")
+                == .member(base: .identifier("Animation"), name: "default")
+        )
+
+        // End-to-end resolution with keyword labels and keyword member names
+        #expect(!parser.parse("background(.blue, in: .rect(cornerRadius: 8))").hasIssues)
+        #expect(!parser.parse("symbolEffect(.bounce, options: .repeat(2))").hasIssues)
+        #expect(!parser.parse("animation(.default)").hasIssues)
+    }
+
+    @Test("ModifierSyntaxParser parses key paths and tuples")
+    func modifierSyntaxParserKeyPathsAndTuples() throws {
+        let parser = makeStandardParser()
+
+        // KeyPaths: implicit root, explicit root, multi-segment, and invalid forms
+        let implicitKeyPath = try #require(ModifierSyntaxParser.parseExpression(#"\.colorScheme"#))
+        #expect(implicitKeyPath == .keyPath(root: nil, components: ["colorScheme"]))
+        #expect(implicitKeyPath.trimmedDescription == #"\.colorScheme"#)
+
+        let rootedKeyPath = try #require(
+            ModifierSyntaxParser.parseExpression(#"\EnvironmentValues.colorScheme"#)
+        )
+        #expect(rootedKeyPath == .keyPath(root: "EnvironmentValues", components: ["colorScheme"]))
+        #expect(rootedKeyPath.trimmedDescription == #"\EnvironmentValues.colorScheme"#)
+
+        let nestedKeyPath = try #require(ModifierSyntaxParser.parseExpression(#"\.user.profile.name"#))
+        #expect(nestedKeyPath == .keyPath(root: nil, components: ["user", "profile", "name"]))
+        #expect(nestedKeyPath.trimmedDescription == #"\.user.profile.name"#)
+
+        #expect(ModifierSyntaxParser.parseExpression(#"\"#) == nil)
+        #expect(ModifierSyntaxParser.parseExpression(#"\EnvironmentValues"#) == nil)
+        #expect(ModifierSyntaxParser.parseExpression(#"\.123"#) == nil)
+
+        let envChain = ModifierSyntaxParser.parseChains(from: #"environment(\.colorScheme, .dark)"#)
+        #expect(envChain.issues.isEmpty)
+        #expect(envChain.calls.count == 1)
+        #expect(envChain.calls[0].arguments == [
+            ModifierArgument(expression: .keyPath(root: nil, components: ["colorScheme"])),
+            ModifierArgument(expression: .member(name: "dark")),
+        ])
+        #expect(!parser.parse(#"environment(\.colorScheme, .dark)"#).hasIssues)
+
+        // Tuples: labeled, unlabeled, empty, single labeled, and single unlabeled parenthesized unwrap
+        let axisTuple = try #require(ModifierSyntaxParser.parseExpression("(x: 1, y: 0, z: 0)"))
+        #expect(axisTuple == .tuple([
+            ModifierArgument(label: "x", expression: .integer(1)),
+            ModifierArgument(label: "y", expression: .integer(0)),
+            ModifierArgument(label: "z", expression: .integer(0)),
+        ]))
+        #expect(axisTuple.trimmedDescription == "(x: 1, y: 0, z: 0)")
+
+        #expect(ModifierSyntaxParser.parseExpression("(1, 2)") == .tuple([
+            ModifierArgument(expression: .integer(1)),
+            ModifierArgument(expression: .integer(2)),
+        ]))
+        #expect(ModifierSyntaxParser.parseExpression("()") == .tuple([]))
+        #expect(ModifierSyntaxParser.parseExpression("(x: 1)") == .tuple([
+            ModifierArgument(label: "x", expression: .integer(1)),
+        ]))
+        #expect(ModifierSyntaxParser.parseExpression("(42)") == .integer(42))
+
+        let rot3D = parser.parse("rotation3DEffect(.degrees(45), axis: (x: 1, y: 0, z: 0))")
+        #expect(!rot3D.hasIssues)
+        #expect(rot3D.modifiers.first?.viewModifier?.modifier is Rotation3DEffectModifier)
+    }
+
+    @Test("ModifierSyntaxParser rejects trailing closures, statement keywords, and adversarial nesting depth safely")
+    func modifierSyntaxParserRejectsTrailingClosuresStatementsAndDeepNesting() {
+        let parser = makeStandardParser()
+
+        // Trailing closures skipped with FYRE-MOD-004
+        let trailingClosure = ModifierSyntaxParser.parseChains(from: #"padding(8) { Text("x") }"#)
+        #expect(trailingClosure.calls.isEmpty)
+        #expect(trailingClosure.issues.count == 1)
+        #expect(trailingClosure.issues[0].code == "FYRE-MOD-004")
+
+        let trailingThenValid = ModifierSyntaxParser.parseChains(from: #"padding(8) { Text("x") }.opacity(0.5)"#)
+        #expect(trailingThenValid.calls.map(\.name) == ["opacity"])
+        #expect(trailingThenValid.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let bareTrailing = ModifierSyntaxParser.parseChains(from: #"overlay { Text("x") }"#)
+        #expect(bareTrailing.calls.isEmpty)
+        #expect(bareTrailing.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let multiTrailing = ModifierSyntaxParser.parseChains(
+            from: #"alert("Hi") { Button("OK") {} } message: { Text("Body") }"#
+        )
+        #expect(multiTrailing.calls.isEmpty)
+        #expect(multiTrailing.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        // Statement keywords rejected cleanly without executing nested calls
+        let letStmt = ModifierSyntaxParser.parseChains(from: "let x = 1; padding(8)")
+        #expect(letStmt.calls.map(\.name) == ["padding"])
+        #expect(letStmt.issues.count == 1)
+        #expect(letStmt.issues[0].code == "FYRE-MOD-004")
+
+        let ifStmt = ModifierSyntaxParser.parseChains(from: "if false { opacity(0) }")
+        #expect(ifStmt.calls.isEmpty)
+        #expect(ifStmt.issues.count == 1)
+        #expect(ifStmt.issues[0].code == "FYRE-MOD-004")
+
+        let ifElseStmt = ModifierSyntaxParser.parseChains(from: "if false { opacity(0) } else { hidden() }")
+        #expect(ifElseStmt.calls.isEmpty)
+        #expect(ifElseStmt.issues.count == 1)
+        #expect(ifElseStmt.issues[0].code == "FYRE-MOD-004")
+
+        let funcStmt = ModifierSyntaxParser.parseChains(from: "func f() { padding(8) }")
+        #expect(funcStmt.calls.isEmpty)
+        #expect(funcStmt.issues.count == 1)
+        #expect(funcStmt.issues[0].code == "FYRE-MOD-004")
+
+        let varNewlineStmt = ModifierSyntaxParser.parseChains(from: "var y = 2\nopacity(0.5)")
+        #expect(varNewlineStmt.calls.map(\.name) == ["opacity"])
+        #expect(varNewlineStmt.issues.count == 1)
+        #expect(varNewlineStmt.issues[0].code == "FYRE-MOD-004")
+
+        // Adversarial nesting depth aborts safely without stack overflow
+        let bareDeepParens = String(repeating: "(", count: 300)
+        let bareDeepResult = ModifierSyntaxParser.parseChains(from: bareDeepParens)
+        #expect(bareDeepResult.calls.isEmpty)
+        #expect(bareDeepResult.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let deepBalancedCall = "padding(" + String(repeating: "(", count: 300) + "8" + String(repeating: ")", count: 300) + ")"
+        let deepBalancedResult = ModifierSyntaxParser.parseChains(from: deepBalancedCall)
+        #expect(deepBalancedResult.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let deepBalancedParsed = parser.parse(deepBalancedCall)
+        #expect(deepBalancedParsed.hasIssues)
+        #expect(deepBalancedParsed.issues.contains { $0.code == "FYRE-MOD-004" })
+        #expect(deepBalancedParsed.modifiers.first?.viewModifier == nil)
+
+        let deepUnclosedCall = "padding(" + String(repeating: "(", count: 300)
+        let deepUnclosedResult = ModifierSyntaxParser.parseChains(from: deepUnclosedCall)
+        #expect(deepUnclosedResult.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        let deepArraysCall = "padding(" + String(repeating: "[", count: 300) + "1" + String(repeating: "]", count: 300) + ")"
+        let deepArraysResult = ModifierSyntaxParser.parseChains(from: deepArraysCall)
+        #expect(deepArraysResult.issues.contains { $0.code == "FYRE-MOD-004" })
+
+        #expect(
+            ModifierSyntaxParser.parseExpression(
+                String(repeating: "(", count: 300) + "1" + String(repeating: ")", count: 300)
+            ) == nil
+        )
     }
 }

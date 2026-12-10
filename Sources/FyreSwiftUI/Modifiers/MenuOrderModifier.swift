@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting menu order behavior.
 ///
@@ -19,7 +18,7 @@ public enum MenuOrderModifier: @unchecked Sendable {
 extension MenuOrderModifier: RuntimeViewModifier {
     public static var baseName: String { "menuOrder" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let order = syntax.arguments.first.flatMap({ MenuOrder(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "MenuOrderModifier", argument: "order")
         }

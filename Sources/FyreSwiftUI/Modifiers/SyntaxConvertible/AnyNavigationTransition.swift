@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// A type-erased wrapper for NavigationTransition values.
 /// This struct exists without availability constraints so it can be stored in Any
@@ -12,18 +11,14 @@ public struct AnyNavigationTransition: SyntaxConvertible, Sendable {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
-        else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
-            case "automatic":
-                self.style = .automatic
-            default:
-                return nil
-            }
-        } else {
+        switch name {
+        case "automatic":
+            self.style = .automatic
+        default:
             return nil
         }
     }

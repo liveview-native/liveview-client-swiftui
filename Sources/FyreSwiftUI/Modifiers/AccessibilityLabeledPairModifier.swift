@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for accessibility labeled pairs.
 ///
@@ -30,7 +29,7 @@ public enum AccessibilityLabeledPairModifier: @unchecked Sendable {
 extension AccessibilityLabeledPairModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityLabeledPair" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let role = syntax.argument(named: "role").flatMap({ SwiftUI.AccessibilityLabeledPairRole(syntax: $0.expression) }) else {
@@ -42,7 +41,7 @@ extension AccessibilityLabeledPairModifier: RuntimeViewModifier {
 
             // Parse namespace as identifier (e.g., myAccessibility) or string literal (e.g., "myAccessibility")
             let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
                 namespaceId = identifierName
             } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
                 namespaceId = stringLiteral

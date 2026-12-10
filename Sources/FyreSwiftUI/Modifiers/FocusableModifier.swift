@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for making views focusable.
 public enum FocusableModifier: @unchecked Sendable {
@@ -9,7 +8,7 @@ public enum FocusableModifier: @unchecked Sendable {
 extension FocusableModifier: RuntimeViewModifier {
     public static var baseName: String { "focusable" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let isFocusable = syntax.arguments.first
             .flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .focusable(isFocusable)

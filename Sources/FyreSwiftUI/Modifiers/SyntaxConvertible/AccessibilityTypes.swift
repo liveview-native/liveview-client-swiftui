@@ -1,26 +1,24 @@
 import SwiftUI
-import SwiftSyntax
 import Accessibility
 
 // MARK: - AccessibilityTraits
 
 extension AccessibilityTraits: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle single trait like .isButton
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
+        if case .member(_, let name) = syntax {
             if let trait = Self.trait(for: name) {
                 self = trait
                 return
             }
             return nil
         }
-        
+
         // Handle array of traits like [.isButton, .isHeader]
-        if let arrayExpr = syntax.as(ArrayExprSyntax.self) {
+        if case .array(let elements) = syntax {
             var combined = AccessibilityTraits()
-            for element in arrayExpr.elements {
-                if let trait = AccessibilityTraits(syntax: element.expression) {
+            for element in elements {
+                if let trait = AccessibilityTraits(syntax: element) {
                     _ = combined.insert(trait)
                 } else {
                     return nil
@@ -29,7 +27,7 @@ extension AccessibilityTraits: SyntaxConvertible {
             self = combined
             return
         }
-        
+
         return nil
     }
     
@@ -82,9 +80,8 @@ extension AccessibilityTraits: SyntaxConvertible {
 // MARK: - AccessibilityChildBehavior
 
 extension AccessibilityChildBehavior: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let name = memberAccess.declName.baseName.text
+    public init?(syntax: ModifierExpr) {
+        if case .member(_, let name) = syntax {
             switch name {
             case "ignore":
                 self = .ignore
@@ -104,12 +101,10 @@ extension AccessibilityChildBehavior: SyntaxConvertible {
 // MARK: - AccessibilityHeadingLevel
 
 extension AccessibilityHeadingLevel: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "unspecified": self = .unspecified
@@ -127,12 +122,10 @@ extension AccessibilityHeadingLevel: SyntaxConvertible {
 // MARK: - AccessibilityTextContentType
 
 extension AccessibilityTextContentType: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "plain": self = .plain
@@ -151,12 +144,10 @@ extension AccessibilityTextContentType: SyntaxConvertible {
 // MARK: - AccessibilityDirectTouchOptions
 
 extension AccessibilityDirectTouchOptions: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "silentOnTouch": self = .silentOnTouch
@@ -169,12 +160,10 @@ extension AccessibilityDirectTouchOptions: SyntaxConvertible {
 // MARK: - AccessibilityActionCategory
 
 extension AccessibilityActionCategory: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "default": self = .default
@@ -187,12 +176,10 @@ extension AccessibilityActionCategory: SyntaxConvertible {
 // MARK: - AccessibilitySystemRotor
 
 extension AccessibilitySystemRotor: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "links": self = .links
@@ -214,25 +201,14 @@ extension AccessibilitySystemRotor: SyntaxConvertible {
 // MARK: - AccessibilityCustomContentKey
 
 extension AccessibilityCustomContentKey: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle AccessibilityCustomContentKey("label") constructor
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
-            // Check if it's a constructor call like AccessibilityCustomContentKey("...")
-            if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-               memberAccess.declName.baseName.text == "AccessibilityCustomContentKey",
-               let firstArg = functionCall.arguments.first,
-               let stringValue = String(syntax: firstArg.expression) {
-                self.init(LocalizedStringKey(stringValue))
-                return
-            }
-            // Direct call like AccessibilityCustomContentKey("...")
-            if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self),
-               declRef.baseName.text == "AccessibilityCustomContentKey",
-               let firstArg = functionCall.arguments.first,
-               let stringValue = String(syntax: firstArg.expression) {
-                self.init(LocalizedStringKey(stringValue))
-                return
-            }
+        if case .call(let functionCall) = syntax,
+           functionCall.name == "AccessibilityCustomContentKey",
+           let firstArg = functionCall.arguments.first,
+           let stringValue = String(syntax: firstArg.expression) {
+            self.init(LocalizedStringKey(stringValue))
+            return
         }
 
         // Handle string literal directly as a convenience
@@ -248,12 +224,10 @@ extension AccessibilityCustomContentKey: SyntaxConvertible {
 // MARK: - AXCustomContent.Importance
 
 extension AXCustomContent.Importance: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "default": self = .default

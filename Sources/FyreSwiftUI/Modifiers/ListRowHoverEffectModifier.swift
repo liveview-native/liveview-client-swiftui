@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting the hover effect on a list row.
 ///
@@ -18,7 +17,7 @@ public enum ListRowHoverEffectModifier: @unchecked Sendable {
 extension ListRowHoverEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "listRowHoverEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(visionOS)
         let value0: SwiftUI.HoverEffect? = syntax.unlabeledArgument(at: 0).flatMap({ SwiftUI.HoverEffect(syntax: $0.expression) }) ?? nil
         self = .listRowHoverEffect(value0)

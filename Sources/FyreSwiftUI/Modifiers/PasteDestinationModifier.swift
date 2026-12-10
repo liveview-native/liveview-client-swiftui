@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling pasted string content.
@@ -13,9 +12,9 @@ public enum PasteDestinationModifier: @unchecked Sendable {
 extension PasteDestinationModifier: RuntimeViewModifier {
     public static var baseName: String { "pasteDestination" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let action = syntax.argument(named: "action")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "paste"
+            .flatMap({ $0.expression.identifierName }) ?? "paste"
         self = .pasteDestination(action: action)
     }
 

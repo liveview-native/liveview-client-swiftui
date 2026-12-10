@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(macOS)
 /// Type-erased wrapper for WindowToolbarStyle that can be parsed from syntax.
@@ -13,11 +12,11 @@ public struct AnyWindowToolbarStyle: SyntaxConvertible, Sendable {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "automatic":
             self.style = .automatic
         case "expanded":

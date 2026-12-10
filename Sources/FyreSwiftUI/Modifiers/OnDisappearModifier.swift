@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling view disappearance.
@@ -10,8 +9,8 @@ public enum OnDisappearModifier: @unchecked Sendable {
 extension OnDisappearModifier: RuntimeViewModifier {
     public static var baseName: String { "onDisappear" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "disappear"
+    public init(syntax: ModifierCall) throws {
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "disappear"
         self = .onDisappear(perform: perform)
     }
 

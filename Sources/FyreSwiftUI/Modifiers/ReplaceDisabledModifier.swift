@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for disabling replace functionality.
 ///
 /// Usage:
@@ -18,7 +16,7 @@ public enum ReplaceDisabledModifier: @unchecked Sendable {
 extension ReplaceDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "replaceDisabled" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let disabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .replaceDisabled(disabled)
     }

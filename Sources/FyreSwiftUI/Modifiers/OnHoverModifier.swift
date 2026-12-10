@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling hover state changes on views.
@@ -11,10 +10,10 @@ public enum OnHoverModifier: @unchecked Sendable {
 extension OnHoverModifier: RuntimeViewModifier {
     public static var baseName: String { "onHover" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
         let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text })
+            .flatMap({ $0.expression.identifierName })
             ?? syntax.argument(named: "perform").flatMap({ String(syntax: $0.expression) })
         self = .onHover(perform: perform)
         #else

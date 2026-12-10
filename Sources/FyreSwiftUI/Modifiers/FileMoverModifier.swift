@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for presenting a system file move interface.
@@ -15,15 +14,14 @@ public enum FileMoverModifier: @unchecked Sendable {
 extension FileMoverModifier: RuntimeViewModifier {
     public static var baseName: String { "fileMover" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
         guard let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "FileMoverModifier", argument: "isPresented")
         }
 
         let file: URL? = syntax.argument(named: "file").flatMap({ URL(syntax: $0.expression) })
-        let onCompletion = syntax.argument(named: "onCompletion")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "fileMoveCompleted"
+        let onCompletion = syntax.argument(named: "onCompletion")?.expression.identifierName ?? "fileMoveCompleted"
 
         self = .fileMover(
             isPresented: isPresented,

@@ -1,12 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 extension LayoutDirectionBehavior: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
-        else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
+            return nil
+        }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "fixed":
             self = .fixed
         case "mirrors":

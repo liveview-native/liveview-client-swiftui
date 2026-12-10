@@ -1,5 +1,4 @@
 import Foundation
-import SwiftSyntax
 import SwiftUI
 import Testing
 @testable import FyreBridge
@@ -14,7 +13,7 @@ private struct CustomTagViewModifierA: RuntimeViewModifier {
     static var baseName: String { "customAccent" }
     let tag: String
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         self.tag = "A"
     }
 
@@ -28,7 +27,7 @@ private struct CustomTagViewModifierB: RuntimeViewModifier {
     static var baseName: String { "customAccent" }
     let tag: String
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         self.tag = "B"
     }
 
@@ -42,7 +41,7 @@ private struct StrictOverrideViewModifier: RuntimeViewModifier {
     static var baseName: String { "strictMod" }
     let matchedStrict: Bool
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         guard !syntax.arguments.isEmpty else {
             throw RegistryTestError()
         }
@@ -59,7 +58,7 @@ private struct FallbackViewModifier: RuntimeViewModifier {
     static var baseName: String { "strictMod" }
     let isFallback: Bool = true
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func body(content: Content) -> some View {
         content
@@ -71,7 +70,7 @@ private struct CustomTextModifierA: RuntimeTextModifier {
     static var baseName: String { "customTextMod" }
     let label: String
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         self.label = "A"
     }
 
@@ -85,7 +84,7 @@ private struct CustomTextModifierB: RuntimeTextModifier {
     static var baseName: String { "customTextMod" }
     let label: String
 
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         self.label = "B"
     }
 
@@ -98,7 +97,7 @@ private struct CustomTextModifierB: RuntimeTextModifier {
 private struct CustomImageModifierA: RuntimeImageModifier {
     static var baseName: String { "customImageMod" }
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func imageBody(content: SwiftUI.Image) -> SwiftUI.Image {
         content.resizable()
@@ -109,7 +108,7 @@ private struct CustomImageModifierA: RuntimeImageModifier {
 private struct CustomShapeModifierA: RuntimeShapeModifier {
     static var baseName: String { "customShapeMod" }
 
-    init(syntax: FunctionCallExprSyntax) throws {}
+    init(syntax: ModifierCall) throws {}
 
     func shapeBody<S: SwiftUI.Shape>(content: S) -> ShapeModifierResult {
         .shape(content)
@@ -119,18 +118,6 @@ private struct CustomShapeModifierA: RuntimeShapeModifier {
 private struct RegistryMockCapability: FyreCapabilityProvider {
     let capabilityID: String
     let version: Int
-}
-
-private func makeCallSyntax(
-    name: String,
-    arguments: [LabeledExprSyntax] = []
-) -> FunctionCallExprSyntax {
-    FunctionCallExprSyntax(
-        calledExpression: DeclReferenceExprSyntax(baseName: .identifier(name)),
-        leftParen: .leftParenToken(),
-        arguments: LabeledExprListSyntax(arguments),
-        rightParen: .rightParenToken()
-    )
 }
 
 @Suite("FyreElementRegistry Tests")
@@ -303,46 +290,36 @@ struct FyreElementRegistryTests {
         let registry = FyreElementRegistry.standard()
         #expect(registry.registeredViewModifierNamesCount > 100)
 
-        #expect(registry.resolveViewModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) != nil)
-        #expect(registry.resolveViewModifier(named: "frame", syntax: makeCallSyntax(name: "frame")) != nil)
-        #expect(registry.resolveViewModifier(named: "bold", syntax: makeCallSyntax(name: "bold")) != nil)
-        let bodyFontArg = LabeledExprSyntax(
-            expression: MemberAccessExprSyntax(
-                period: .periodToken(),
-                declName: DeclReferenceExprSyntax(baseName: .identifier("body"))
-            )
-        )
-        #expect(registry.resolveViewModifier(named: "font", syntax: makeCallSyntax(name: "font", arguments: [bodyFontArg])) != nil)
-        #expect(registry.resolveViewModifier(named: "font", syntax: makeCallSyntax(name: "font")) == nil)
-        #expect(registry.resolveViewModifier(named: "hidden", syntax: makeCallSyntax(name: "hidden")) != nil)
-        #expect(registry.resolveViewModifier(named: "clipped", syntax: makeCallSyntax(name: "clipped")) != nil)
+        #expect(registry.resolveViewModifier(named: "padding", syntax: ModifierCall(name: "padding")) != nil)
+        #expect(registry.resolveViewModifier(named: "frame", syntax: ModifierCall(name: "frame")) != nil)
+        #expect(registry.resolveViewModifier(named: "bold", syntax: ModifierCall(name: "bold")) != nil)
+        let bodyFontArg = ModifierArgument(expression: .member(name: "body"))
+        #expect(registry.resolveViewModifier(named: "font", syntax: ModifierCall(name: "font", arguments: [bodyFontArg])) != nil)
+        #expect(registry.resolveViewModifier(named: "font", syntax: ModifierCall(name: "font")) == nil)
+        #expect(registry.resolveViewModifier(named: "hidden", syntax: ModifierCall(name: "hidden")) != nil)
+        #expect(registry.resolveViewModifier(named: "clipped", syntax: ModifierCall(name: "clipped")) != nil)
 
-        #expect(registry.resolveViewModifier(named: "nonExistentModifier", syntax: makeCallSyntax(name: "nonExistentModifier")) == nil)
-        #expect(registry.resolveViewModifier(named: "Padding", syntax: makeCallSyntax(name: "Padding")) == nil)
+        #expect(registry.resolveViewModifier(named: "nonExistentModifier", syntax: ModifierCall(name: "nonExistentModifier")) == nil)
+        #expect(registry.resolveViewModifier(named: "Padding", syntax: ModifierCall(name: "Padding")) == nil)
     }
 
     @Test("standard() resolves built-in text, image, and shape modifiers accurately")
     func builtInTextImageAndShapeModifierResolution() {
         let registry = FyreElementRegistry.standard()
 
-        #expect(registry.resolveTextModifier(named: "bold", syntax: makeCallSyntax(name: "bold")) != nil)
-        #expect(registry.resolveTextModifier(named: "italic", syntax: makeCallSyntax(name: "italic")) != nil)
-        let bodyFontArg = LabeledExprSyntax(
-            expression: MemberAccessExprSyntax(
-                period: .periodToken(),
-                declName: DeclReferenceExprSyntax(baseName: .identifier("body"))
-            )
-        )
-        #expect(registry.resolveTextModifier(named: "font", syntax: makeCallSyntax(name: "font", arguments: [bodyFontArg])) != nil)
-        #expect(registry.resolveTextModifier(named: "underline", syntax: makeCallSyntax(name: "underline")) != nil)
-        #expect(registry.resolveTextModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) == nil)
+        #expect(registry.resolveTextModifier(named: "bold", syntax: ModifierCall(name: "bold")) != nil)
+        #expect(registry.resolveTextModifier(named: "italic", syntax: ModifierCall(name: "italic")) != nil)
+        let bodyFontArg = ModifierArgument(expression: .member(name: "body"))
+        #expect(registry.resolveTextModifier(named: "font", syntax: ModifierCall(name: "font", arguments: [bodyFontArg])) != nil)
+        #expect(registry.resolveTextModifier(named: "underline", syntax: ModifierCall(name: "underline")) != nil)
+        #expect(registry.resolveTextModifier(named: "padding", syntax: ModifierCall(name: "padding")) == nil)
 
-        #expect(registry.resolveImageModifier(named: "resizable", syntax: makeCallSyntax(name: "resizable")) != nil)
-        #expect(registry.resolveImageModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) == nil)
+        #expect(registry.resolveImageModifier(named: "resizable", syntax: ModifierCall(name: "resizable")) != nil)
+        #expect(registry.resolveImageModifier(named: "padding", syntax: ModifierCall(name: "padding")) == nil)
 
-        #expect(registry.resolveShapeModifier(named: "trim", syntax: makeCallSyntax(name: "trim")) != nil)
-        #expect(registry.resolveShapeModifier(named: "fill", syntax: makeCallSyntax(name: "fill")) != nil)
-        #expect(registry.resolveShapeModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) == nil)
+        #expect(registry.resolveShapeModifier(named: "trim", syntax: ModifierCall(name: "trim")) != nil)
+        #expect(registry.resolveShapeModifier(named: "fill", syntax: ModifierCall(name: "fill")) != nil)
+        #expect(registry.resolveShapeModifier(named: "padding", syntax: ModifierCall(name: "padding")) == nil)
     }
 
     @Test("Custom view modifier registration overrides earlier registration for the same baseName")
@@ -350,7 +327,7 @@ struct FyreElementRegistryTests {
         let registry = FyreElementRegistry()
         registry.registerViewModifier(CustomTagViewModifierA.self)
 
-        let call = makeCallSyntax(name: "customAccent")
+        let call = ModifierCall(name: "customAccent")
         let firstResolved = try #require(registry.resolveViewModifier(named: "customAccent", syntax: call))
         let modA = try #require(firstResolved.modifier as? CustomTagViewModifierA)
         #expect(modA.tag == "A")
@@ -369,13 +346,13 @@ struct FyreElementRegistryTests {
         registry.registerViewModifier(StrictOverrideViewModifier.self)
 
         // With an argument, StrictOverrideViewModifier succeeds and wins.
-        let arg = LabeledExprSyntax(expression: IntegerLiteralExprSyntax(literal: .integerLiteral("1")))
-        let callWithArg = makeCallSyntax(name: "strictMod", arguments: [arg])
+        let arg = ModifierArgument(expression: .integer(1))
+        let callWithArg = ModifierCall(name: "strictMod", arguments: [arg])
         let strictResolved = try #require(registry.resolveViewModifier(named: "strictMod", syntax: callWithArg))
         #expect((strictResolved.modifier as? StrictOverrideViewModifier)?.matchedStrict == true)
 
         // With no arguments, StrictOverrideViewModifier throws and resolution falls back to FallbackViewModifier.
-        let emptyCall = makeCallSyntax(name: "strictMod")
+        let emptyCall = ModifierCall(name: "strictMod")
         let fallbackResolved = try #require(registry.resolveViewModifier(named: "strictMod", syntax: emptyCall))
         #expect((fallbackResolved.modifier as? FallbackViewModifier)?.isFallback == true)
     }
@@ -387,19 +364,19 @@ struct FyreElementRegistryTests {
         registry.registerTextModifier(CustomTextModifierA.self)
         registry.registerTextModifier(CustomTextModifierB.self)
         let resolvedText = try #require(
-            registry.resolveTextModifier(named: "customTextMod", syntax: makeCallSyntax(name: "customTextMod"))
+            registry.resolveTextModifier(named: "customTextMod", syntax: ModifierCall(name: "customTextMod"))
         )
         _ = resolvedText.textBody(content: SwiftUI.Text("Hello"))
 
         registry.registerImageModifier(CustomImageModifierA.self)
         let resolvedImage = try #require(
-            registry.resolveImageModifier(named: "customImageMod", syntax: makeCallSyntax(name: "customImageMod"))
+            registry.resolveImageModifier(named: "customImageMod", syntax: ModifierCall(name: "customImageMod"))
         )
         _ = resolvedImage.imageBody(content: SwiftUI.Image(systemName: "star"))
 
         registry.registerShapeModifier(CustomShapeModifierA.self)
         let resolvedShape = try #require(
-            registry.resolveShapeModifier(named: "customShapeMod", syntax: makeCallSyntax(name: "customShapeMod"))
+            registry.resolveShapeModifier(named: "customShapeMod", syntax: ModifierCall(name: "customShapeMod"))
         )
         if case .shape = resolvedShape.shapeBody(content: SwiftUI.Circle()) {
             // Expected shape-preserving result
@@ -514,10 +491,10 @@ struct FyreElementRegistryTests {
         #expect(registry.hasView(for: "VStack") == false)
         #expect(registry.isContextSpecificModifierView("Text") == false)
         #expect(registry.renderView(for: FyreNode(id: 1, kind: .element, tagName: "VStack")) == nil)
-        #expect(registry.resolveViewModifier(named: "padding", syntax: makeCallSyntax(name: "padding")) == nil)
-        #expect(registry.resolveTextModifier(named: "bold", syntax: makeCallSyntax(name: "bold")) == nil)
-        #expect(registry.resolveImageModifier(named: "resizable", syntax: makeCallSyntax(name: "resizable")) == nil)
-        #expect(registry.resolveShapeModifier(named: "fill", syntax: makeCallSyntax(name: "fill")) == nil)
+        #expect(registry.resolveViewModifier(named: "padding", syntax: ModifierCall(name: "padding")) == nil)
+        #expect(registry.resolveTextModifier(named: "bold", syntax: ModifierCall(name: "bold")) == nil)
+        #expect(registry.resolveImageModifier(named: "resizable", syntax: ModifierCall(name: "resizable")) == nil)
+        #expect(registry.resolveShapeModifier(named: "fill", syntax: ModifierCall(name: "fill")) == nil)
     }
 
     @Test("renderViewResult distinguishes .rendered, .failedFallback, and .unknown")
@@ -576,7 +553,7 @@ struct FyreElementRegistryTests {
         registry.registerViewModifier(CustomTagViewModifierA.self)
         #expect(registry.modifierGeneration == 3)
 
-        let call = makeCallSyntax(name: "customAccent")
+        let call = ModifierCall(name: "customAccent")
         let resolved = try #require(registry.resolveViewModifier(named: "customAccent", syntax: call))
         #expect((resolved.modifier as? CustomTagViewModifierA)?.tag == "A")
 

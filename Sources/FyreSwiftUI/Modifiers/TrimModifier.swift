@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Shape modifier for trimming shapes by a fractional amount.
 public enum TrimModifier: @unchecked Sendable {
     case trim(from: CGFloat, to: CGFloat)
@@ -9,7 +7,7 @@ public enum TrimModifier: @unchecked Sendable {
 extension TrimModifier: RuntimeShapeModifier {
     public static var baseName: String { "trim" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: ["from", "to"], maxUnlabeled: 0, modifier: "TrimModifier")
         let rawFrom: CGFloat = try syntax.parseDefaultArgument(named: "from", default: 0, modifier: "TrimModifier")
         let rawTo: CGFloat = try syntax.parseDefaultArgument(named: "to", default: 1, modifier: "TrimModifier")

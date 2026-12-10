@@ -1,6 +1,5 @@
 #if os(macOS)
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling Objective-C selector commands (macOS only).
@@ -11,13 +10,13 @@ public enum OnCommandModifier: @unchecked Sendable {
 extension OnCommandModifier: RuntimeViewModifier {
     public static var baseName: String { "onCommand" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let selectorArg = syntax.unlabeledArgument(at: 0),
               let selectorName = String(syntax: selectorArg.expression) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnCommandModifier", argument: "selector")
         }
         let selector = ObjectiveC.Selector(selectorName)
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "command"
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "command"
         self = .onCommand(selector: selector, perform: perform)
     }
 

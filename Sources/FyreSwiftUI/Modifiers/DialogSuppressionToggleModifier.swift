@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for dialog suppression toggle (macOS 14+).
@@ -33,7 +32,7 @@ public enum DialogSuppressionToggleModifier: @unchecked Sendable {
 extension DialogSuppressionToggleModifier: RuntimeViewModifier {
     public static var baseName: String { "dialogSuppressionToggle" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try to parse: dialogSuppressionToggle("Title", isSuppressed: $binding)
         if let title = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }),
            let isSuppressed = syntax.argument(named: "isSuppressed").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) {

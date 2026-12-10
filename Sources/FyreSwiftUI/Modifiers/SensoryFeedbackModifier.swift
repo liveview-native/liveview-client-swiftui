@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for playing haptic/audio feedback when a trigger value changes.
@@ -30,7 +29,7 @@ public enum SensoryFeedbackModifier: @unchecked Sendable {
 extension SensoryFeedbackModifier: RuntimeViewModifier {
     public static var baseName: String { "sensoryFeedback" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Parse .sensoryFeedback(.success, trigger: attributeName)
@@ -46,11 +45,10 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
                     throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger")
                 }
 
-                guard let declRef = triggerArg.expression.as(DeclReferenceExprSyntax.self) else {
+                guard let attributeName = triggerArg.expression.identifierName else {
                     throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger must be an identifier")
                 }
 
-                let attributeName = declRef.baseName.text
                 self = .sensoryFeedback(feedback, attributeName: attributeName)
                 return
             } catch {
@@ -69,11 +67,10 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
             }
 
             // The trigger should be an identifier (attribute name)
-            guard let declRef = triggerArg.expression.as(DeclReferenceExprSyntax.self) else {
+            guard let attributeName = triggerArg.expression.identifierName else {
                 throw ModifierParseError.missingRequiredArgument(modifier: "SensoryFeedbackModifier", argument: "trigger must be an identifier")
             }
 
-            let attributeName = declRef.baseName.text
             self = .sensoryFeedback(feedback, attributeName: attributeName)
             return
         } catch {
@@ -86,9 +83,9 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
 
     #if os(visionOS)
     @available(visionOS 26.0, *)
-    private static func parseVisionOSFeedback(_ syntax: some SyntaxProtocol) -> SensoryFeedback? {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            switch memberAccess.declName.baseName.text {
+    private static func parseVisionOSFeedback(_ syntax: ModifierExpr) -> SensoryFeedback? {
+        if case .member(_, let name) = syntax {
+            switch name {
             case "success": return .success
             case "warning": return .warning
             case "error": return .error
@@ -105,12 +102,11 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
             }
         }
 
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.declName.baseName.text == "impact" {
+        if case .call(let functionCall) = syntax,
+           case .member(_, "impact") = functionCall.callee {
             if let flexibilityArg = functionCall.argument(named: "flexibility"),
-               let flexibilityAccess = flexibilityArg.expression.as(MemberAccessExprSyntax.self) {
-                let flexibility: SensoryFeedback.Flexibility? = switch flexibilityAccess.declName.baseName.text {
+               let flexibilityName = flexibilityArg.expression.memberName {
+                let flexibility: SensoryFeedback.Flexibility? = switch flexibilityName {
                 case "rigid": .rigid
                 case "solid": .solid
                 case "soft": .soft
@@ -123,8 +119,8 @@ extension SensoryFeedbackModifier: RuntimeViewModifier {
                 }
             }
             if let weightArg = functionCall.argument(named: "weight"),
-               let weightAccess = weightArg.expression.as(MemberAccessExprSyntax.self) {
-                let weight: SensoryFeedback.Weight? = switch weightAccess.declName.baseName.text {
+               let weightName = weightArg.expression.memberName {
+                let weight: SensoryFeedback.Weight? = switch weightName {
                 case "light": .light
                 case "medium": .medium
                 case "heavy": .heavy

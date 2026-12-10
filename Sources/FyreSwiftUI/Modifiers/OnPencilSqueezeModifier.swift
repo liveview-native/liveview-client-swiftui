@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for Apple Pencil squeeze gesture events.
@@ -11,11 +10,11 @@ public enum OnPencilSqueezeModifier: @unchecked Sendable {
 extension OnPencilSqueezeModifier: RuntimeViewModifier {
     public static var baseName: String { "onPencilSqueeze" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: ["perform"], maxUnlabeled: 0, modifier: "OnPencilSqueezeModifier")
         let perform: String
         if let arg = syntax.argument(named: "perform") {
-            guard let name = arg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text else {
+            guard let name = arg.expression.identifierName else {
                 throw ModifierParseError.invalidArgumentValue(
                     modifier: "OnPencilSqueezeModifier",
                     argument: "perform",

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Inspector presentation modifier using NodeBinding for `$identifier` syntax.
@@ -23,7 +22,7 @@ public enum InspectorModifier: @unchecked Sendable {
 extension InspectorModifier: RuntimeViewModifier {
     public static var baseName: String { "inspector" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS)
         if let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }),
            let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {

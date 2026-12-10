@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for associating destination views with navigation values.
@@ -37,7 +36,7 @@ public enum NavigationDestinationModifier: @unchecked Sendable {
 extension NavigationDestinationModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationDestination" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try parsing .navigationDestination(isPresented: $showDetail, destination: detailView)
@@ -69,14 +68,13 @@ extension NavigationDestinationModifier: RuntimeViewModifier {
                 throw ModifierParseError.missingRequiredArgument(modifier: "NavigationDestinationModifier", argument: "destination")
             }
 
-            if let declRef = forArg.expression.as(DeclReferenceExprSyntax.self) {
-                self = .forValue(identifier: declRef.baseName.text, destination: destination)
+            if let identifier = forArg.expression.identifierName {
+                self = .forValue(identifier: identifier, destination: destination)
                 return
             }
 
-            if let memberAccess = forArg.expression.as(MemberAccessExprSyntax.self),
-               memberAccess.declName.baseName.text == "self",
-               let typeName = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text,
+            if case .member(let base, "self") = forArg.expression,
+               let typeName = base?.identifierName,
                typeName == "String" {
                 self = .forValue(identifier: typeName, destination: destination)
                 return

@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for setting presentation background.
 ///
 /// Usage:
@@ -17,7 +15,7 @@ public enum PresentationBackgroundModifier: @unchecked Sendable {
 extension PresentationBackgroundModifier: RuntimeViewModifier {
     public static var baseName: String { "presentationBackground" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try content-based variant first
         if let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {
             let alignment = syntax.argument(named: "alignment").flatMap({ Alignment(syntax: $0.expression) }) ?? .center

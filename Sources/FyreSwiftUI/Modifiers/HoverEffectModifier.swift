@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for applying hover effects on supported platforms.
 ///
@@ -19,7 +18,7 @@ public enum HoverEffectModifier: @unchecked Sendable {
 extension HoverEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "hoverEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let effect = syntax.arguments.first.flatMap({ HoverEffect(syntax: $0.expression) }) ?? .automatic
         let isEnabled = syntax.argument(named: "isEnabled").flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .hoverEffect(effect, isEnabled: isEnabled)

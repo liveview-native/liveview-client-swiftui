@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Simplified AlertModifier that supports the most common alert patterns.
@@ -19,7 +18,7 @@ public enum AlertModifier: @unchecked Sendable {
 extension AlertModifier: RuntimeViewModifier {
     public static var baseName: String { "alert" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try to parse: alert("Title", isPresented: $binding, actions: ..., message: ...)

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for attaching high-priority gestures to views.
@@ -34,7 +33,7 @@ public enum HighPriorityGestureModifier: @unchecked Sendable {
 extension HighPriorityGestureModifier: RuntimeViewModifier {
     public static var baseName: String { "highPriorityGesture" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let gesture = syntax.arguments.first.flatMap({ ParsedGesture(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "HighPriorityGestureModifier", argument: "gesture")
         }

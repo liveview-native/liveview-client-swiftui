@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for navigationDocument(_:).
 /// Only the URL variant is supported since Transferable types cannot be created at runtime.
 public enum NavigationDocumentModifier: @unchecked Sendable {
@@ -12,7 +10,7 @@ public enum NavigationDocumentModifier: @unchecked Sendable {
 extension NavigationDocumentModifier: RuntimeViewModifier {
     public static var baseName: String { "navigationDocument" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         #if os(iOS) || os(macOS) || os(watchOS) || os(tvOS) || os(visionOS)
         if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {

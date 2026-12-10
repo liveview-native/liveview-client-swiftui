@@ -1,6 +1,5 @@
 #if os(visionOS)
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for responding to changes in the viewpoint of a volume.
@@ -14,16 +13,16 @@ public enum OnVolumeViewpointChangeModifier: @unchecked Sendable {
 extension OnVolumeViewpointChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onVolumeViewpointChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let updateStrategy: VolumeViewpointUpdateStrategy = syntax.argument(named: "updateStrategy").flatMap({ VolumeViewpointUpdateStrategy(syntax: $0.expression) }) ?? .supported
         let initial: Bool = syntax.argument(named: "initial").flatMap({ Bool(syntax: $0.expression) }) ?? true
 
         let action: String
-        if let namedAction = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) {
+        if let namedAction = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) {
             action = namedAction
         } else if let lastArg = syntax.arguments.last,
                   lastArg.label == nil,
-                  let actionName = lastArg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+                  let actionName = lastArg.expression.identifierName {
             action = actionName
         } else {
             action = "volumeViewpointChange"

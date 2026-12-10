@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling scroll phase changes on scroll views.
@@ -13,9 +12,9 @@ public enum OnScrollPhaseChangeModifier: @unchecked Sendable {
 extension OnScrollPhaseChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onScrollPhaseChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text })
-            ?? (syntax.arguments.first?.expression.as(DeclReferenceExprSyntax.self)?.baseName.text)
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName })
+            ?? (syntax.arguments.first?.expression.identifierName)
             ?? "scrollPhaseChange"
         self = .onScrollPhaseChange(action: action)
     }

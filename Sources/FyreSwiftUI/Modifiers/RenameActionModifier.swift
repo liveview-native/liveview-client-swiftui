@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for adding rename action functionality.
@@ -13,8 +12,8 @@ public enum RenameActionModifier: @unchecked Sendable {
 extension RenameActionModifier: RuntimeViewModifier {
     public static var baseName: String { "renameAction" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "rename"
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "rename"
         self = .renameAction(action: action)
     }
 

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -20,7 +19,7 @@ public enum KeyboardTypeModifier: @unchecked Sendable {
 extension KeyboardTypeModifier: RuntimeViewModifier {
     public static var baseName: String { "keyboardType" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ UIKeyboardType(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "KeyboardTypeModifier", argument: "type")
@@ -38,11 +37,10 @@ extension KeyboardTypeModifier: RuntimeViewModifier {
 }
 
 extension UIKeyboardType: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(nil, let name) = syntax else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "default":
             self = .default
         case "asciiCapable":

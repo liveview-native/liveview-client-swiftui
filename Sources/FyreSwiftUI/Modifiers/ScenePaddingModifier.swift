@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for adding scene-aware padding.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum ScenePaddingModifier: @unchecked Sendable {
 extension ScenePaddingModifier: RuntimeViewModifier {
     public static var baseName: String { "scenePadding" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let edges = syntax.arguments.first.flatMap({ Edge.Set(syntax: $0.expression) }) ?? .all
         self = .scenePadding(edges)
     }

@@ -1,8 +1,6 @@
 import Foundation
 import Observation
 import os
-import SwiftParser
-import SwiftSyntax
 import SwiftUI
 
 private let modifierLogger = Logger(subsystem: "dev.fyre.swiftui", category: "modifiers")
@@ -13,13 +11,13 @@ private let modifierLogger = Logger(subsystem: "dev.fyre.swiftui", category: "mo
 @MainActor
 public final class ModifierParser {
     /// Default maximum number of cached modifier strings.
-    public static let maxCacheEntries = 512
+    public nonisolated static let maxCacheEntries = 512
 
     /// Maximum allowed UTF-8 byte length for a single `style="..."` string.
-    public static let maxInputBytes = 32_768
+    public nonisolated static let maxInputBytes = 32_768
 
     /// Maximum number of modifiers extracted from a single `style="..."` string.
-    public static let maxModifiersPerStyle = 128
+    public nonisolated static let maxModifiersPerStyle = 128
 
     private let registry: FyreElementRegistry
 
@@ -104,12 +102,10 @@ public final class ModifierParser {
             return ParsedModifierCollection(modifiers: [], parseIssues: [issue])
         }
 
-        let syntax = Parser.parse(source: input)
-        var collector = FunctionCallCollector()
-        collector.collect(from: syntax, maxModifiers: maxModifiersPerStyle)
+        let parsed = ModifierSyntaxParser.parseChains(from: input, maxModifiers: maxModifiersPerStyle)
 
-        var parseIssues = collector.issues
-        if collector.wasTruncated {
+        var parseIssues = parsed.issues
+        if parsed.wasTruncated {
             let issue = ModifierResolutionIssue(
                 code: "FYRE-MOD-004",
                 name: "style",
@@ -124,112 +120,10 @@ public final class ModifierParser {
             modifierLogger.warning("\(issue.message, privacy: .public)")
         }
 
-        let modifiers = collector.functionCalls.map {
+        let modifiers = parsed.calls.map {
             ParsedModifier($0, registry: registry)
         }
         return ParsedModifierCollection(modifiers: modifiers, parseIssues: parseIssues)
-    }
-
-    /// Iteratively extracts modifier function call chains in order (parent before child)
-    /// without recursion, rejecting arbitrary Swift statements/declarations/closures and
-    /// diagnosing non-call intermediates.
-    struct FunctionCallCollector {
-        var functionCalls: [FunctionCallExprSyntax] = []
-        var issues: [ModifierResolutionIssue] = []
-        var wasTruncated: Bool = false
-
-        mutating func collect(from sourceFile: SourceFileSyntax, maxModifiers: Int) {
-            for item in sourceFile.statements {
-                guard case .expr(let expr) = item.item else {
-                    let snippet = String(item.trimmedDescription.prefix(80))
-                    issues.append(ModifierResolutionIssue(
-                        code: "FYRE-MOD-004",
-                        name: "style",
-                        rawSyntax: snippet,
-                        message: "Unsupported syntax in modifier chain '\(snippet)' — only modifier call expressions are allowed.",
-                        hint: "Use chained modifier calls such as '.padding(16).foregroundStyle(.blue)' without Swift statements or declarations."
-                    ))
-                    continue
-                }
-                collectChain(from: expr, maxModifiers: maxModifiers)
-            }
-        }
-
-        private mutating func collectChain(from rootExpr: ExprSyntax, maxModifiers: Int) {
-            var reversedCalls: [FunctionCallExprSyntax] = []
-            var reversedIssues: [ModifierResolutionIssue] = []
-            var current: ExprSyntax? = rootExpr
-
-            while let expr = current {
-                current = nil
-
-                if let call = expr.as(FunctionCallExprSyntax.self) {
-                    if call.trailingClosure != nil || !call.additionalTrailingClosures.isEmpty {
-                        let snippet = String(call.trimmedDescription.prefix(80))
-                        reversedIssues.append(ModifierResolutionIssue(
-                            code: "FYRE-MOD-004",
-                            name: "style",
-                            rawSyntax: snippet,
-                            message: "Trailing closures are not supported in modifier call '\(snippet)' — skipped.",
-                            hint: "Pass template names as arguments (e.g., content: myTemplate) instead of inline Swift closures."
-                        ))
-                        break
-                    }
-
-                    if let memberAccess = call.calledExpression.as(MemberAccessExprSyntax.self) {
-                        reversedCalls.append(call)
-                        current = memberAccess.base
-                    } else if call.calledExpression.is(DeclReferenceExprSyntax.self) {
-                        reversedCalls.append(call)
-                    } else {
-                        let snippet = String(call.trimmedDescription.prefix(80))
-                        reversedIssues.append(ModifierResolutionIssue(
-                            code: "FYRE-MOD-004",
-                            name: "style",
-                            rawSyntax: snippet,
-                            message: "Unsupported call target in modifier chain '\(snippet)' — skipped.",
-                            hint: "Use named modifier calls such as '.padding(16)' or 'padding(16)'."
-                        ))
-                        break
-                    }
-                } else if let memberAccess = expr.as(MemberAccessExprSyntax.self) {
-                    let memberName = memberAccess.declName.baseName.text
-                    let snippet = ".\(memberName)"
-                    reversedIssues.append(ModifierResolutionIssue(
-                        code: "FYRE-MOD-004",
-                        name: memberName.isEmpty ? "style" : memberName,
-                        rawSyntax: snippet,
-                        message: "Non-call member access '\(snippet)' in modifier chain is invalid — skipped.",
-                        hint: "Add parentheses if '\(memberName)' is a modifier call (e.g., '.\(memberName)()')."
-                    ))
-                    current = memberAccess.base
-                } else if expr.is(MissingExprSyntax.self) {
-                    break
-                } else {
-                    let snippet = String(expr.trimmedDescription.prefix(80))
-                    reversedIssues.append(ModifierResolutionIssue(
-                        code: "FYRE-MOD-004",
-                        name: "style",
-                        rawSyntax: snippet,
-                        message: "Unsupported expression in modifier chain '\(snippet)' — skipped.",
-                        hint: "Use only modifier function call chains in style=\"...\"."
-                    ))
-                    break
-                }
-            }
-
-            for issue in reversedIssues.reversed() {
-                issues.append(issue)
-            }
-
-            for call in reversedCalls.reversed() {
-                if functionCalls.count >= maxModifiers {
-                    wasTruncated = true
-                    break
-                }
-                functionCalls.append(call)
-            }
-        }
     }
 
     /// Doubly-linked O(1) LRU cache for parsed modifier collections.
@@ -445,17 +339,10 @@ public struct ParsedModifier: @unchecked Sendable {
     public let issue: ModifierResolutionIssue?
 
     @MainActor
-    public init(_ node: FunctionCallExprSyntax, registry: FyreElementRegistry) {
-        let modifierName: String
-        if let name = node.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName.text {
-            modifierName = name
-        } else if let name = node.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text {
-            modifierName = name
-        } else {
-            modifierName = ""
-        }
+    public init(_ node: ModifierCall, registry: FyreElementRegistry) {
+        let modifierName = node.name
         self.name = modifierName
-        let callSnippet = "\(modifierName)(\(node.arguments.trimmedDescription))"
+        let callSnippet = "\(modifierName)(\(node.argumentsDescription))"
         self.rawSyntax = callSnippet
 
         let textResult = registry.resolveTextModifierWithDiagnostic(named: modifierName, syntax: node)

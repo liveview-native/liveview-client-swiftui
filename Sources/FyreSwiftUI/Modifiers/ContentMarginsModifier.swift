@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting content margins on scroll views.
 ///
@@ -21,7 +20,7 @@ public enum ContentMarginsModifier: @unchecked Sendable {
 extension ContentMarginsModifier: RuntimeViewModifier {
     public static var baseName: String { "contentMargins" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let placement: ContentMarginPlacement = syntax.argument(named: "for").flatMap({ ContentMarginPlacement(syntax: $0.expression) }) ?? .automatic
 
         // Try parsing as EdgeInsets variant: contentMargins(.all, EdgeInsets(...), for:)

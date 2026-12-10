@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for configuring VoiceOver to spell out characters.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum SpeechSpellsOutCharactersModifier: @unchecked Sendable {
 extension SpeechSpellsOutCharactersModifier: RuntimeViewModifier {
     public static var baseName: String { "speechSpellsOutCharacters" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .speechSpellsOutCharacters(value)
     }

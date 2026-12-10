@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling continuous hover state changes on views with location information.
@@ -15,9 +14,9 @@ public enum OnContinuousHoverModifier: @unchecked Sendable {
 extension OnContinuousHoverModifier: RuntimeViewModifier {
     public static var baseName: String { "onContinuousHover" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text })
+            .flatMap({ $0.expression.identifierName })
             ?? "continuousHover"
         self = .onContinuousHover(perform: perform)
     }

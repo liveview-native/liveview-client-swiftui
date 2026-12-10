@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for setting Touch Bar item presence on macOS.
 ///
 /// Usage:
@@ -17,7 +15,7 @@ public enum TouchBarItemPresenceModifier: @unchecked Sendable {
 extension TouchBarItemPresenceModifier: RuntimeViewModifier {
     public static var baseName: String { "touchBarItemPresence" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ SwiftUI.TouchBarItemPresence(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TouchBarItemPresenceModifier", argument: "presence")

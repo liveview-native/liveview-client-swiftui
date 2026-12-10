@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for handling play/pause commands on tvOS.
@@ -11,8 +10,8 @@ public enum OnPlayPauseCommandModifier: @unchecked Sendable {
 extension OnPlayPauseCommandModifier: RuntimeViewModifier {
     public static var baseName: String { "onPlayPauseCommand" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "playPause"
+    public init(syntax: ModifierCall) throws {
+        let perform = syntax.argument(named: "perform").flatMap({ $0.expression.identifierName }) ?? "playPause"
         self = .onPlayPauseCommand(perform: perform)
     }
 

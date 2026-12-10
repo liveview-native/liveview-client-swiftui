@@ -1,37 +1,33 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Angle: SyntaxConvertible {
-    private static func parseAngleValue(_ expr: ExprSyntax) -> Double? {
+    private static func parseAngleValue(_ expr: ModifierExpr) -> Double? {
         if let value = Double(syntax: expr), value.isFinite {
             return value
         }
         // Support .pi, Double.pi, CGFloat.pi, -.pi, +.pi
-        if let memberAccess = expr.as(MemberAccessExprSyntax.self),
-           memberAccess.declName.baseName.text == "pi" {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            if base == nil || base == "Double" || base == "CGFloat" {
+        if case .member(let base, "pi") = expr {
+            let baseName = base?.identifierName
+            if base == nil || baseName == "Double" || baseName == "CGFloat" {
                 return .pi
             }
         }
-        if let prefixExpr = expr.as(PrefixOperatorExprSyntax.self),
-           (prefixExpr.operator.text == "-" || prefixExpr.operator.text == "+"),
-           let memberAccess = prefixExpr.expression.as(MemberAccessExprSyntax.self),
-           memberAccess.declName.baseName.text == "pi" {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            if base == nil || base == "Double" || base == "CGFloat" {
-                return prefixExpr.operator.text == "-" ? -.pi : .pi
+        if case .prefix(let op, let operand) = expr,
+           (op == "-" || op == "+"),
+           case .member(let base, "pi") = operand {
+            let baseName = base?.identifierName
+            if base == nil || baseName == "Double" || baseName == "CGFloat" {
+                return op == "-" ? -.pi : .pi
             }
         }
         return nil
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle .zero / Angle.zero
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            guard base == nil || base == "Angle" else { return nil }
-            switch memberAccess.declName.baseName.text {
+        if case .member(let base, let name) = syntax {
+            guard base == nil || base?.identifierName == "Angle" else { return nil }
+            switch name {
             case "zero":
                 self = .zero
                 return
@@ -40,16 +36,14 @@ extension Angle: SyntaxConvertible {
             }
         }
 
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+        guard case .call(let functionCall) = syntax else {
             return nil
         }
 
         // Handle .degrees(...), Angle.degrees(...), .radians(...), Angle.radians(...), .init(degrees:/radians:)
-        if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            guard base == nil || base == "Angle" else { return nil }
+        if case .member(let base, let methodName) = functionCall.callee {
+            guard base == nil || base?.identifierName == "Angle" else { return nil }
 
-            let methodName = memberAccess.declName.baseName.text
             switch methodName {
             case "degrees":
                 guard functionCall.arguments.count == 1,
@@ -77,8 +71,7 @@ extension Angle: SyntaxConvertible {
         }
 
         // Handle Angle(degrees: 90) or Angle(radians: .pi)
-        if let declRef = functionCall.calledExpression.as(DeclReferenceExprSyntax.self),
-           declRef.baseName.text == "Angle" {
+        if case .identifier("Angle") = functionCall.callee {
             guard let parsed = Self.parseConstructor(functionCall) else { return nil }
             self = parsed
             return
@@ -87,7 +80,7 @@ extension Angle: SyntaxConvertible {
         return nil
     }
 
-    private static func parseConstructor(_ functionCall: FunctionCallExprSyntax) -> Angle? {
+    private static func parseConstructor(_ functionCall: ModifierCall) -> Angle? {
         guard functionCall.arguments.count == 1 else { return nil }
         if let degreesArg = functionCall.argument(named: "degrees"),
            let value = Self.parseAngleValue(degreesArg.expression) {

@@ -1,6 +1,5 @@
 #if os(iOS) || os(visionOS)
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for `listSectionMargins` (iOS 26.0+, visionOS 26.0+).
 public enum ListSectionMarginsModifier: @unchecked Sendable {
@@ -10,7 +9,7 @@ public enum ListSectionMarginsModifier: @unchecked Sendable {
 extension ListSectionMarginsModifier: RuntimeViewModifier {
     public static var baseName: String { "listSectionMargins" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         try syntax.validateArguments(allowedLabels: [], maxUnlabeled: 2, modifier: "ListSectionMarginsModifier")
         let value0: SwiftUICore.Edge.Set = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "edges", default: .all, modifier: "ListSectionMarginsModifier")
         let value1: CoreFoundation.CGFloat? = try syntax.parseOptionalUnlabeledArgument(at: 1, name: "length", modifier: "ListSectionMarginsModifier")

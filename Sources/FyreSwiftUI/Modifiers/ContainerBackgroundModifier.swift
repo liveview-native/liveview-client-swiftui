@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting container background.
 ///
@@ -19,7 +18,7 @@ public enum ContainerBackgroundModifier: @unchecked Sendable {
 extension ContainerBackgroundModifier: RuntimeViewModifier {
     public static var baseName: String { "containerBackground" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try content-based variant first
         if let placement = syntax.argument(named: "for").flatMap({ ContainerBackgroundPlacement(syntax: $0.expression) }),
            let content = syntax.argument(named: "content").flatMap({ ViewReference(syntax: $0.expression) }) {

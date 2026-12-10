@@ -1,17 +1,16 @@
 import SwiftUI
-import SwiftSyntax
 
 extension CGPoint: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle CGPoint(x: 10, y: 20) style
-        if let call = syntax.as(FunctionCallExprSyntax.self) {
+        if case .call(let call) = syntax {
             var x: CGFloat = 0
             var y: CGFloat = 0
 
             for arg in call.arguments {
-                if arg.label?.text == "x", let val = CGFloat(syntax: arg.expression) {
+                if arg.label == "x", let val = CGFloat(syntax: arg.expression) {
                     x = val
-                } else if arg.label?.text == "y", let val = CGFloat(syntax: arg.expression) {
+                } else if arg.label == "y", let val = CGFloat(syntax: arg.expression) {
                     y = val
                 }
             }

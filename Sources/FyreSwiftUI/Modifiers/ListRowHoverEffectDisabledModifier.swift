@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for disabling the hover effect on a list row.
 ///
@@ -18,7 +17,7 @@ public enum ListRowHoverEffectDisabledModifier: @unchecked Sendable {
 extension ListRowHoverEffectDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "listRowHoverEffectDisabled" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(visionOS)
         let value0: Swift.Bool = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? true
         self = .listRowHoverEffectDisabled(value0)

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(macOS)
 /// Modifier for `allowsWindowActivationEvents` (macOS only).
@@ -11,7 +10,7 @@ public enum AllowsWindowActivationEventsModifier: @unchecked Sendable {
 extension AllowsWindowActivationEventsModifier: RuntimeViewModifier {
     public static var baseName: String { "allowsWindowActivationEvents" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard syntax.arguments.isEmpty else {

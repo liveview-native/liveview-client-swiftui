@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for observing scroll geometry changes in `ScrollView`s.
@@ -12,8 +11,8 @@ public enum OnScrollGeometryChangeModifier: @unchecked Sendable {
 extension OnScrollGeometryChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onScrollGeometryChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "scrollGeometryChange"
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "scrollGeometryChange"
         self = .onScrollGeometryChange(action: action)
     }
 

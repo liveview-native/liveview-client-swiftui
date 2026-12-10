@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import Symbols
 
 // MARK: - SymbolEffectOptions
@@ -13,30 +12,28 @@ extension SymbolEffectOptions: SyntaxConvertible {
         case repeatCount(Int)
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         var transforms: [OptionTransform] = []
-        var current: Syntax = Syntax(syntax)
+        var current: ModifierExpr = syntax
 
         while true {
-            if let memberAccess = current.as(MemberAccessExprSyntax.self),
-               let base = memberAccess.base {
-                let name = memberAccess.declName.baseName.text
+            if case .member(let base, let name) = current,
+               let base {
                 switch name {
                 case "nonRepeating":
                     transforms.append(.nonRepeating)
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "repeating":
                     transforms.append(.repeating)
-                    current = Syntax(base)
+                    current = base
                     continue
                 default:
                     return nil
                 }
-            } else if let functionCall = current.as(FunctionCallExprSyntax.self),
-                      let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-                      let base = memberAccess.base {
-                let name = memberAccess.declName.baseName.text
+            } else if case .call(let functionCall) = current,
+                      case .member(let base, let name) = functionCall.callee,
+                      let base {
                 switch name {
                 case "speed":
                     guard functionCall.arguments.count == 1,
@@ -46,7 +43,7 @@ extension SymbolEffectOptions: SyntaxConvertible {
                         return nil
                     }
                     transforms.append(.speed(speed))
-                    current = Syntax(base)
+                    current = base
                     continue
                 case "repeat":
                     guard functionCall.arguments.count == 1,
@@ -56,7 +53,7 @@ extension SymbolEffectOptions: SyntaxConvertible {
                         return nil
                     }
                     transforms.append(.repeatCount(count))
-                    current = Syntax(base)
+                    current = base
                     continue
                 default:
                     return nil
@@ -85,10 +82,10 @@ extension SymbolEffectOptions: SyntaxConvertible {
         self = options
     }
 
-    private static func parseBaseOption(_ syntax: Syntax) -> SymbolEffectOptions? {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+    private static func parseBaseOption(_ syntax: ModifierExpr) -> SymbolEffectOptions? {
+        if case .member(let base, let name) = syntax,
+           base == nil {
+            switch name {
             case "default": return .default
             case "nonRepeating": return .nonRepeating
             case "repeating": return .repeating
@@ -96,10 +93,10 @@ extension SymbolEffectOptions: SyntaxConvertible {
             }
         }
 
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .call(let functionCall) = syntax,
+           case .member(let base, let name) = functionCall.callee,
+           base == nil {
+            switch name {
             case "speed":
                 guard functionCall.arguments.count == 1,
                       let speedArg = functionCall.unlabeledArgument(at: 0),
@@ -356,12 +353,10 @@ public enum AnySymbolEffect: Sendable, Equatable {
 
 @available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *)
 extension AnySymbolEffect: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle simple member access like .bounce, .pulse, .variableColor (base MUST be nil)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            let name = memberAccess.declName.baseName.text
-
+        if case .member(let base, let name) = syntax,
+           base == nil {
             switch name {
             case "bounce": self = .bounce
             case "pulse": self = .pulse
@@ -376,12 +371,10 @@ extension AnySymbolEffect: SyntaxConvertible {
         }
 
         // Handle chained member access like .bounce.up, .variableColor.iterative
-        if let outerAccess = syntax.as(MemberAccessExprSyntax.self),
-           let innerAccess = outerAccess.base?.as(MemberAccessExprSyntax.self),
-           innerAccess.base == nil {
-            let baseName = innerAccess.declName.baseName.text
-            let modifierName = outerAccess.declName.baseName.text
-
+        if case .member(let outerBase, let modifierName) = syntax,
+           let outerBase,
+           case .member(let innerBase, let baseName) = outerBase,
+           innerBase == nil {
             switch (baseName, modifierName) {
             // Bounce variants
             case ("bounce", "up"): self = .bounceUp
@@ -423,13 +416,11 @@ extension AnySymbolEffect: SyntaxConvertible {
         }
 
         // Handle function calls like .wiggle.custom(angle: .degrees(45))
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           let baseAccess = memberAccess.base?.as(MemberAccessExprSyntax.self),
-           baseAccess.base == nil {
-            let baseName = baseAccess.declName.baseName.text
-            let functionName = memberAccess.declName.baseName.text
-
+        if case .call(let functionCall) = syntax,
+           case .member(let memberBase, let functionName) = functionCall.callee,
+           let memberBase,
+           case .member(let innerBase, let baseName) = memberBase,
+           innerBase == nil {
             if baseName == "wiggle" && functionName == "custom",
                functionCall.arguments.count == 1,
                let angleArg = functionCall.argument(named: "angle"),

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting badge prominence.
 ///
@@ -17,7 +16,7 @@ public enum BadgeProminenceModifier: @unchecked Sendable {
 extension BadgeProminenceModifier: RuntimeViewModifier {
     public static var baseName: String { "badgeProminence" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
         guard let prominence = syntax.arguments.first.flatMap({ BadgeProminence(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "BadgeProminenceModifier", argument: "prominence")

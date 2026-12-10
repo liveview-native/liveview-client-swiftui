@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 import UniformTypeIdentifiers
 
@@ -12,14 +11,14 @@ public enum OnInsertModifier: @unchecked Sendable {
 extension OnInsertModifier: RuntimeViewModifier {
     public static var baseName: String { "onInsert" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let ofArg = syntax.argument(named: "of"),
               let typeIdentifiers = [String](syntax: ofArg.expression) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnInsertModifier", argument: "of")
         }
 
         let perform = syntax.argument(named: "perform")
-            .flatMap { $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text } ?? "insert"
+            .flatMap { $0.expression.identifierName } ?? "insert"
 
         self = .onInsert(of: typeIdentifiers, perform: perform)
     }

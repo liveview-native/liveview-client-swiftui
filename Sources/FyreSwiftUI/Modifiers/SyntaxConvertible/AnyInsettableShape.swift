@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// A type-erased InsettableShape that can be parsed from syntax.
 ///
@@ -23,16 +22,16 @@ public struct AnyInsettableShape: InsettableShape, SyntaxConvertible {
         _inset(amount)
     }
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         guard let shape = Self._parse(syntax: syntax) else { return nil }
         self = shape
     }
 
-    private static func _parse(syntax: some SyntaxProtocol) -> AnyInsettableShape? {
+    private static func _parse(syntax: ModifierExpr) -> AnyInsettableShape? {
         // Handle simple member access (e.g., .circle, .rect)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .member(let base, let name) = syntax,
+           base == nil {
+            switch name {
             case "buttonBorder":
                 return AnyInsettableShape(.buttonBorder)
             case "capsule":
@@ -51,11 +50,9 @@ public struct AnyInsettableShape: InsettableShape, SyntaxConvertible {
         }
 
         // Handle function calls (e.g., .rect(cornerRadius: 10), .capsule(style: .continuous))
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            let functionName = memberAccess.declName.baseName.text
-
+        if case .call(let functionCall) = syntax,
+           case .member(let base, let functionName) = functionCall.callee,
+           base == nil {
             switch functionName {
             case "capsule":
                 // .capsule(style: RoundedCornerStyle)
@@ -74,14 +71,14 @@ public struct AnyInsettableShape: InsettableShape, SyntaxConvertible {
         return nil
     }
 
-    private static func parseRect(from functionCall: FunctionCallExprSyntax) -> AnyInsettableShape? {
+    private static func parseRect(from functionCall: ModifierCall) -> AnyInsettableShape? {
         let args = functionCall.arguments
 
         // Check which arguments are present to determine the overload
-        let hasCornerRadius = args.contains { $0.label?.text == "cornerRadius" }
-        let hasCornerSize = args.contains { $0.label?.text == "cornerSize" }
-        let hasCornerRadii = args.contains { $0.label?.text == "cornerRadii" }
-        let hasTopLeadingRadius = args.contains { $0.label?.text == "topLeadingRadius" }
+        let hasCornerRadius = args.contains { $0.label == "cornerRadius" }
+        let hasCornerSize = args.contains { $0.label == "cornerSize" }
+        let hasCornerRadii = args.contains { $0.label == "cornerRadii" }
+        let hasTopLeadingRadius = args.contains { $0.label == "topLeadingRadius" }
 
         let style: RoundedCornerStyle = functionCall.argument(named: "style", default: .circular)
 

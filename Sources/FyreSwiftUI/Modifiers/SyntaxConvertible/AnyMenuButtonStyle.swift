@@ -1,6 +1,5 @@
 #if os(macOS)
 import SwiftUI
-import SwiftSyntax
 
 /// A type-erased wrapper for MenuButtonStyle that can be parsed from syntax.
 /// Note: MenuButtonStyle is deprecated in macOS 12.3+ but still available for compatibility.
@@ -15,11 +14,11 @@ public struct AnyMenuButtonStyle: Sendable, SyntaxConvertible {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "automatic", "default":
             self.style = .default
         case "borderlessButton":

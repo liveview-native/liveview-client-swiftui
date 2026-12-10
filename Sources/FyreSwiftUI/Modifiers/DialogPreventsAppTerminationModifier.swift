@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(macOS)
 /// Generated modifier enum for DialogPreventsAppTerminationModifier modifiers.
@@ -11,7 +10,7 @@ public enum DialogPreventsAppTerminationModifier: @unchecked Sendable {
 extension DialogPreventsAppTerminationModifier: RuntimeViewModifier {
     public static var baseName: String { "dialogPreventsAppTermination" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value0: Swift.Bool? = syntax.unlabeledArgument(at: 0).flatMap({ Swift.Bool(syntax: $0.expression) }) ?? nil
         self = .dialogPreventsAppTermination(value0)
     }

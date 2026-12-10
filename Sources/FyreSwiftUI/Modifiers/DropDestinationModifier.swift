@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 import UniformTypeIdentifiers
 
@@ -12,11 +11,9 @@ public enum DropDestinationModifier: @unchecked Sendable {
 extension DropDestinationModifier: RuntimeViewModifier {
     public static var baseName: String { "dropDestination" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "drop"
-        let isTargeted = syntax.argument(named: "isTargeted")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text })
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action")?.expression.identifierName ?? "drop"
+        let isTargeted = syntax.argument(named: "isTargeted")?.expression.identifierName
         self = .dropDestination(action: action, isTargeted: isTargeted)
     }
 

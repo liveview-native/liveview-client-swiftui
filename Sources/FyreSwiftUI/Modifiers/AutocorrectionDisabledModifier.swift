@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for disabling autocorrection on text fields.
 ///
@@ -16,7 +15,7 @@ public enum AutocorrectionDisabledModifier: @unchecked Sendable {
 extension AutocorrectionDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "autocorrectionDisabled" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .autocorrectionDisabled(value)

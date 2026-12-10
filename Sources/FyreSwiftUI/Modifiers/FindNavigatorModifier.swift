@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for programmatically presenting the find and replace interface.
@@ -30,7 +29,7 @@ public enum FindNavigatorModifier: @unchecked Sendable {
 extension FindNavigatorModifier: RuntimeViewModifier {
     public static var baseName: String { "findNavigator" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         if let isPresented = syntax.argument(named: "isPresented").flatMap({ NodeBinding<Bool>(syntax: $0.expression) }) {
             self = .findNavigator(isPresented: isPresented)
             return

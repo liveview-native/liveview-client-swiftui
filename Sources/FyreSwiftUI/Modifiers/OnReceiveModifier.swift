@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// NOTE: The SwiftUI `.onReceive(_:perform:)` modifier takes a Combine Publisher
 /// as its first argument. Publishers are runtime objects that emit values over time
 /// and cannot be instantiated from syntax at parse time.
@@ -33,7 +31,7 @@ public enum OnReceiveModifier: @unchecked Sendable {
 extension OnReceiveModifier: RuntimeViewModifier {
     public static var baseName: String { "onReceive" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // The onReceive modifier requires a Combine Publisher instance as its first argument.
         // Publishers are runtime objects (like Timer.publish(), NotificationCenter.default.publisher(),
         // or custom publishers) that emit values over time. They cannot be instantiated from

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
 public struct AnyIndexViewStyle: SyntaxConvertible, Sendable {
@@ -11,11 +10,11 @@ public struct AnyIndexViewStyle: SyntaxConvertible, Sendable {
 
     let style: Style
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "page":
             self.style = .page
         default:
@@ -23,17 +22,17 @@ public struct AnyIndexViewStyle: SyntaxConvertible, Sendable {
         }
     }
 
-    public init?(syntax: some SyntaxProtocol, forceInit: Bool) {
+    public init?(syntax: ModifierExpr, forceInit: Bool) {
         // Handle function calls like `.page(backgroundDisplayMode: .always)`
-        if let funcCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = funcCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .call(let funcCall) = syntax,
+           case .member(let base, let methodName) = funcCall.callee,
+           base == nil {
+            switch methodName {
             case "page":
                 // Check for backgroundDisplayMode argument
                 if let backgroundMode = funcCall.argument(named: "backgroundDisplayMode"),
-                   let modeAccess = backgroundMode.expression.as(MemberAccessExprSyntax.self) {
-                    switch modeAccess.declName.baseName.text {
+                   case .member(_, let modeName) = backgroundMode.expression {
+                    switch modeName {
                     case "always":
                         self.style = .pageAlwaysVisible
                         return

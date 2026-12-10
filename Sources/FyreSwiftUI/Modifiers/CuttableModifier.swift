@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for making views provide cuttable string content.
 /// The payload is a string array that can be cut via the system Cut command.
@@ -28,11 +27,11 @@ public enum CuttableModifier: @unchecked Sendable {
 extension CuttableModifier: RuntimeViewModifier {
     public static var baseName: String { "cuttable" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try to parse as array of strings: cuttable(["a", "b"])
-        if let arrayExpr = syntax.arguments.first?.expression.as(ArrayExprSyntax.self) {
-            let strings = arrayExpr.elements.compactMap { element in
-                String(syntax: element.expression)
+        if case .array(let elements) = syntax.arguments.first?.expression {
+            let strings = elements.compactMap { element in
+                String(syntax: element)
             }
             if !strings.isEmpty {
                 self = .cuttable(payload: strings)

@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for redacting content.
 ///
 /// Usage:
@@ -15,7 +13,7 @@ public enum RedactedModifier: @unchecked Sendable {
 extension RedactedModifier: RuntimeViewModifier {
     public static var baseName: String { "redacted" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let reason = syntax.argument(named: "reason").flatMap({ RedactionReasons(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "RedactedModifier", argument: "reason")
         }

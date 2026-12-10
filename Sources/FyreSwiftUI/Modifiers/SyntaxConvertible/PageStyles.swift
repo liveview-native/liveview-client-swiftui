@@ -1,14 +1,11 @@
 import SwiftUI
-import SwiftSyntax
 
 #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
 extension PageTabViewStyle.IndexDisplayMode: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "automatic": self = .automatic
@@ -20,12 +17,10 @@ extension PageTabViewStyle.IndexDisplayMode: SyntaxConvertible {
 }
 
 extension PageIndexViewStyle.BackgroundDisplayMode: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .member(_, let name) = syntax else {
             return nil
         }
-
-        let name = memberAccess.declName.baseName.text
 
         switch name {
         case "automatic": self = .automatic

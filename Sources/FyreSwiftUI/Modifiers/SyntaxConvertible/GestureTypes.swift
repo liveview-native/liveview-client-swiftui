@@ -1,28 +1,26 @@
 import SwiftUI
-import SwiftSyntax
 
 // MARK: - GestureMask
 
 extension GestureMask: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle member access like .all, .gesture, .subviews, .none
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
-            case "all":
-                self = .all
-            case "gesture":
-                self = .gesture
-            case "subviews":
-                self = .subviews
-            case "none":
-                self = .none
-            default:
-                return nil
-            }
-            return
+        guard case .member(.none, let name) = syntax else {
+            return nil
         }
-        return nil
+
+        switch name {
+        case "all":
+            self = .all
+        case "gesture":
+            self = .gesture
+        case "subviews":
+            self = .subviews
+        case "none":
+            self = .none
+        default:
+            return nil
+        }
     }
 }
 
@@ -49,11 +47,10 @@ public enum ParsedCoordinateSpace: Sendable, Equatable {
 }
 
 extension ParsedCoordinateSpace: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle member access like .local, .global
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if case .member(.none, let name) = syntax {
+            switch name {
             case "local":
                 self = .local
             case "global":
@@ -65,12 +62,10 @@ extension ParsedCoordinateSpace: SyntaxConvertible {
         }
 
         // Handle function call like .named("mySpace")
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil,
-           memberAccess.declName.baseName.text == "named",
-           functionCall.arguments.count == 1,
-           let name = functionCall.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) {
+        if case .call(let call) = syntax,
+           case .member(.none, "named") = call.callee,
+           call.arguments.count == 1,
+           let name = call.unlabeledArgument(at: 0).flatMap({ String(syntax: $0.expression) }) {
             self = .named(name)
             return
         }
@@ -115,49 +110,47 @@ public struct ParsedGesture: Sendable {
 }
 
 extension ParsedGesture: SyntaxConvertible {
-    private static func parseCallbackEventName(_ expr: ExprSyntax) -> String? {
-        if let name = expr.as(DeclReferenceExprSyntax.self)?.baseName.text {
+    private static func parseCallbackEventName(_ expr: ModifierExpr) -> String? {
+        if case .identifier(let name) = expr {
             return name
         }
         return String(syntax: expr)
     }
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let functionCall = syntax.as(FunctionCallExprSyntax.self) else {
+    public init?(syntax: ModifierExpr) {
+        guard case .call(let functionCall) = syntax else {
             return nil
         }
 
         // Walk up the chain iteratively to collect onChanged/onEnded calls
         var onChanged: String? = nil
         var onEnded: String? = nil
-        var currentSyntax: FunctionCallExprSyntax = functionCall
+        var currentCall: ModifierCall = functionCall
 
-        while let memberAccess = currentSyntax.calledExpression.as(MemberAccessExprSyntax.self),
-              let baseFunctionCall = memberAccess.base?.as(FunctionCallExprSyntax.self) {
-            let methodName = memberAccess.declName.baseName.text
-
+        while case .member(let base?, let methodName) = currentCall.callee,
+              case .call(let baseCall) = base {
             if methodName == "onChanged" {
-                guard currentSyntax.arguments.count == 1,
-                      let arg = currentSyntax.unlabeledArgument(at: 0),
+                guard currentCall.arguments.count == 1,
+                      let arg = currentCall.unlabeledArgument(at: 0),
                       let eventName = Self.parseCallbackEventName(arg.expression) else {
                     return nil
                 }
                 onChanged = eventName
-                currentSyntax = baseFunctionCall
+                currentCall = baseCall
             } else if methodName == "onEnded" {
-                guard currentSyntax.arguments.count == 1,
-                      let arg = currentSyntax.unlabeledArgument(at: 0),
+                guard currentCall.arguments.count == 1,
+                      let arg = currentCall.unlabeledArgument(at: 0),
                       let eventName = Self.parseCallbackEventName(arg.expression) else {
                     return nil
                 }
                 onEnded = eventName
-                currentSyntax = baseFunctionCall
+                currentCall = baseCall
             } else {
                 break
             }
         }
 
-        guard let baseGesture = BaseGesture(syntax: currentSyntax) else {
+        guard let baseGesture = BaseGesture(syntax: .call(currentCall)) else {
             return nil
         }
 
@@ -175,19 +168,15 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
     }
 
     private enum ParseStep {
-        case parse(ExprSyntax)
+        case parse(ModifierExpr)
         case compose(CompositionKind)
     }
 
-    public init?(syntax: some SyntaxProtocol) {
-        guard let rootExpr = syntax.as(ExprSyntax.self) else {
-            return nil
-        }
-
+    public init?(syntax: ModifierExpr) {
         // Iteratively parse composed gesture trees using an explicit work stack (zero recursion).
         let maxNodes = 64
         var processedNodes = 0
-        var workStack: [ParseStep] = [.parse(rootExpr)]
+        var workStack: [ParseStep] = [.parse(syntax)]
         var valueStack: [ParsedGesture.BaseGesture] = []
 
         while let step = workStack.popLast() {
@@ -208,28 +197,26 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
             case .parse(let expr):
                 processedNodes += 1
                 guard processedNodes <= maxNodes,
-                      let functionCall = expr.as(FunctionCallExprSyntax.self) else {
+                      case .call(let call) = expr else {
                     return nil
                 }
 
                 // Check if this is a composed gesture (method call on another gesture)
-                if let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-                   let baseExpr = memberAccess.base {
-                    let methodName = memberAccess.declName.baseName.text
+                if case .member(let baseExpr?, let methodName) = call.callee {
                     let kind: CompositionKind
-                    let secondExpr: ExprSyntax
+                    let secondExpr: ModifierExpr
 
                     switch methodName {
                     case "sequenced":
-                        guard let beforeArg = functionCall.argument(named: "before") else { return nil }
+                        guard let beforeArg: ModifierArgument = call.argument(named: "before") else { return nil }
                         kind = .sequenced
                         secondExpr = beforeArg.expression
                     case "simultaneously":
-                        guard let withArg = functionCall.argument(named: "with") else { return nil }
+                        guard let withArg: ModifierArgument = call.argument(named: "with") else { return nil }
                         kind = .simultaneous
                         secondExpr = withArg.expression
                     case "exclusively":
-                        guard let beforeArg = functionCall.argument(named: "before") else { return nil }
+                        guard let beforeArg: ModifierArgument = call.argument(named: "before") else { return nil }
                         kind = .exclusive
                         secondExpr = beforeArg.expression
                     default:
@@ -243,7 +230,7 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
                     continue
                 }
 
-                guard let simple = Self.parseSimpleGesture(functionCall) else {
+                guard let simple = Self.parseSimpleGesture(call) else {
                     return nil
                 }
                 valueStack.append(simple)
@@ -256,42 +243,42 @@ extension ParsedGesture.BaseGesture: SyntaxConvertible {
         self = result
     }
 
-    private static func parseSimpleGesture(_ functionCall: FunctionCallExprSyntax) -> ParsedGesture.BaseGesture? {
-        guard let calledExpr = functionCall.calledExpression.as(DeclReferenceExprSyntax.self) else {
+    private static func parseSimpleGesture(_ call: ModifierCall) -> ParsedGesture.BaseGesture? {
+        guard case .identifier(let gestureName) = call.callee else {
             return nil
         }
 
-        switch calledExpr.baseName.text {
+        switch gestureName {
         case "DragGesture":
-            let rawMinDistance = functionCall.argument(named: "minimumDistance")
+            let rawMinDistance = call.argument(named: "minimumDistance")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
             let minimumDistance = rawMinDistance.isFinite ? max(0, rawMinDistance) : 10
-            let coordinateSpace = functionCall.argument(named: "coordinateSpace")
+            let coordinateSpace = call.argument(named: "coordinateSpace")
                 .flatMap({ ParsedCoordinateSpace(syntax: $0.expression) }) ?? .local
             return .drag(minimumDistance: minimumDistance, coordinateSpace: coordinateSpace)
 
         case "MagnificationGesture", "MagnifyGesture":
-            let rawDelta = functionCall.argument(named: "minimumScaleDelta")
+            let rawDelta = call.argument(named: "minimumScaleDelta")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 0.01
             let delta = rawDelta.isFinite ? max(0, rawDelta) : 0.01
             return .magnification(minimumScaleDelta: delta)
 
         case "RotationGesture", "RotateGesture":
-            let delta = functionCall.argument(named: "minimumAngleDelta")
+            let delta = call.argument(named: "minimumAngleDelta")
                 .flatMap({ Angle(syntax: $0.expression) }) ?? .degrees(1)
             return .rotation(minimumAngleDelta: delta)
 
         case "LongPressGesture":
-            let rawDuration = functionCall.argument(named: "minimumDuration")
+            let rawDuration = call.argument(named: "minimumDuration")
                 .flatMap({ Double(syntax: $0.expression) }) ?? 0.5
             let duration = rawDuration.isFinite ? max(0, rawDuration) : 0.5
-            let rawMaxDistance = functionCall.argument(named: "maximumDistance")
+            let rawMaxDistance = call.argument(named: "maximumDistance")
                 .flatMap({ CGFloat(syntax: $0.expression) }) ?? 10
             let maxDistance = rawMaxDistance.isFinite ? max(0, rawMaxDistance) : 10
             return .longPress(minimumDuration: duration, maximumDistance: maxDistance)
 
         case "TapGesture":
-            let rawCount = functionCall.argument(named: "count")
+            let rawCount = call.argument(named: "count")
                 .flatMap({ Int(syntax: $0.expression) }) ?? 1
             let count = max(1, rawCount)
             return .tap(count: count)

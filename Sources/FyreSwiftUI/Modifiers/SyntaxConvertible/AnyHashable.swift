@@ -1,8 +1,7 @@
 import SwiftUI
-import SwiftSyntax
 
 extension AnyHashable: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Try parsing as String first
         if let string = String(syntax: syntax) {
             self = AnyHashable(string)

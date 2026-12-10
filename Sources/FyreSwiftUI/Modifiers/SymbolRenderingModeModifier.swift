@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for setting symbol rendering mode.
 ///
 /// Usage:
@@ -15,7 +13,7 @@ public enum SymbolRenderingModeModifier: @unchecked Sendable {
 extension SymbolRenderingModeModifier: RuntimeViewModifier {
     public static var baseName: String { "symbolRenderingMode" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let mode = syntax.arguments.first.flatMap({ SymbolRenderingMode(syntax: $0.expression) })
         self = .symbolRenderingMode(mode)
     }

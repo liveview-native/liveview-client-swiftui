@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -20,7 +19,7 @@ public enum TextContentTypeModifier: @unchecked Sendable {
 extension TextContentTypeModifier: RuntimeViewModifier {
     public static var baseName: String { "textContentType" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let value = syntax.unlabeledArgument(at: 0)
             .flatMap({ UITextContentType(syntax: $0.expression) })
         self = .textContentType(value)
@@ -36,11 +35,11 @@ extension TextContentTypeModifier: RuntimeViewModifier {
 }
 
 extension UITextContentType: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-              memberAccess.base == nil else { return nil }
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax,
+              base == nil else { return nil }
 
-        switch memberAccess.declName.baseName.text {
+        switch name {
         case "name":
             self = .name
         case "namePrefix":

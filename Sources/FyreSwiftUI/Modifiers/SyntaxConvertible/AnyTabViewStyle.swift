@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 public struct AnyTabViewStyle: SyntaxConvertible, Sendable {
     enum Style: Sendable {
@@ -15,12 +14,12 @@ public struct AnyTabViewStyle: SyntaxConvertible, Sendable {
     
     let style: Style
     
-    public init?(syntax: some SyntaxProtocol) {
-        guard let memberAccess = syntax.as(MemberAccessExprSyntax.self)
+    public init?(syntax: ModifierExpr) {
+        guard case .member(let base, let name) = syntax
         else { return nil }
         
-        if memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
+        if base == nil {
+            switch name {
             case "automatic":
                 self.style = .automatic
             #if !os(macOS)

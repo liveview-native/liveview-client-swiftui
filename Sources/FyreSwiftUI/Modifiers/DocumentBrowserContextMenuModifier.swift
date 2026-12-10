@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for adding document browser context menus to views.
 /// Supports:
@@ -17,7 +16,7 @@ public enum DocumentBrowserContextMenuModifier: @unchecked Sendable {
 extension DocumentBrowserContextMenuModifier: RuntimeViewModifier {
     public static var baseName: String { "documentBrowserContextMenu" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS)
         // Try .documentBrowserContextMenu(menu: myMenu)
         if let menu = syntax.argument(named: "menu").flatMap({ ViewReference(syntax: $0.expression) }) {

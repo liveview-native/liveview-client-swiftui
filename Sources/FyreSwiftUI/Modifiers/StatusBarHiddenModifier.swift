@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for hiding the status bar (iOS only).
 ///
 /// Usage:
@@ -17,7 +15,7 @@ public enum StatusBarHiddenModifier: @unchecked Sendable {
 extension StatusBarHiddenModifier: RuntimeViewModifier {
     public static var baseName: String { "statusBarHidden" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let hidden = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .statusBarHidden(hidden)
     }

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for setting list item tint.
 ///
@@ -18,7 +17,7 @@ public enum ListItemTintModifier: @unchecked Sendable {
 extension ListItemTintModifier: RuntimeViewModifier {
     public static var baseName: String { "listItemTint" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try ListItemTint first (.monochrome, .fixed(), .preferred())
         if let tint = syntax.arguments.first.flatMap({ ListItemTint(syntax: $0.expression) }) {
             self = .listItemTintStyle(tint)

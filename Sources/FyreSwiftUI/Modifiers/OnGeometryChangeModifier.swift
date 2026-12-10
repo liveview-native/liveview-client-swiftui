@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// The geometry property to observe for `onGeometryChange` modifier.
@@ -17,13 +16,13 @@ public enum OnGeometryChangeModifier: @unchecked Sendable {
 extension OnGeometryChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onGeometryChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        guard let propertyName = syntax.argument(named: "for").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }),
+    public init(syntax: ModifierCall) throws {
+        guard let propertyName = syntax.argument(named: "for").flatMap({ $0.expression.identifierName }),
               let property = GeometryProperty(rawValue: propertyName) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnGeometryChangeModifier", argument: "for")
         }
 
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "geometryChange"
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "geometryChange"
         self = .onGeometryChange(for: property, action: action)
     }
 

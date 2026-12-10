@@ -1,10 +1,9 @@
 import SwiftUI
-import SwiftSyntax
 
 public struct AnyButtonStyle: PrimitiveButtonStyle, @preconcurrency SyntaxConvertible {
     let style: any PrimitiveButtonStyle
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         return nil
     }
 

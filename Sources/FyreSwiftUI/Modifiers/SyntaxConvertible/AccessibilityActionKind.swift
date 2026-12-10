@@ -1,11 +1,10 @@
 import SwiftUI
-import SwiftSyntax
 
 extension SwiftUI.AccessibilityActionKind: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        // Try parsing as a member access (e.g., .label, .content)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        // Try parsing as a member access (e.g., .default, .escape)
+        if case .member(_, let name) = syntax {
+            switch name {
             case "default":
                 self = .default
             case "escape":

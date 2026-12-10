@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for adding accessibility actions to views.
@@ -11,7 +10,7 @@ public enum AccessibilityActionModifier: @unchecked Sendable {
 extension AccessibilityActionModifier: RuntimeViewModifier {
     public static var baseName: String { "accessibilityAction" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         do {
@@ -21,7 +20,7 @@ extension AccessibilityActionModifier: RuntimeViewModifier {
             }
             let perform: String
             if let performArg = syntax.argument(named: "perform") {
-                guard let name = performArg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text else {
+                guard let name = performArg.expression.identifierName else {
                     throw ModifierParseError.invalidArgumentValue(
                         modifier: "AccessibilityActionModifier",
                         argument: "perform",
@@ -43,7 +42,7 @@ extension AccessibilityActionModifier: RuntimeViewModifier {
             let kind: SwiftUI.AccessibilityActionKind = try syntax.parseDefaultUnlabeledArgument(at: 0, name: "actionKind", default: .default, modifier: "AccessibilityActionModifier")
             let perform: String
             if let performArg = syntax.argument(named: "perform") {
-                guard let name = performArg.expression.as(DeclReferenceExprSyntax.self)?.baseName.text else {
+                guard let name = performArg.expression.identifierName else {
                     throw ModifierParseError.invalidArgumentValue(
                         modifier: "AccessibilityActionModifier",
                         argument: "perform",

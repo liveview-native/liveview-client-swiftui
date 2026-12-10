@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for positioning a view at a specific point.
 ///
 /// Usage:
@@ -14,7 +12,7 @@ public enum PositionModifier: @unchecked Sendable {
 extension PositionModifier: RuntimeViewModifier {
     public static var baseName: String { "position" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let x = syntax.argument(named: "x").flatMap({ CGFloat(syntax: $0.expression) }) ?? 0
         let y = syntax.argument(named: "y").flatMap({ CGFloat(syntax: $0.expression) }) ?? 0
         self = .position(x: x, y: y)

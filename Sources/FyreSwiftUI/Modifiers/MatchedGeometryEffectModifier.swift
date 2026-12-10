@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for matched geometry effects.
 ///
@@ -27,7 +26,7 @@ public enum MatchedGeometryEffectModifier: @unchecked Sendable {
 extension MatchedGeometryEffectModifier: RuntimeViewModifier {
     public static var baseName: String { "matchedGeometryEffect" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
         do {
             guard let id = syntax.argument(named: "id").flatMap({ AnyHashable(syntax: $0.expression) }) else {
@@ -36,7 +35,7 @@ extension MatchedGeometryEffectModifier: RuntimeViewModifier {
 
             // Parse namespace as identifier (e.g., heroAnimation) or string literal (e.g., "heroAnimation")
             let namespaceId: String
-            if let identifierName = syntax.argument(named: "in")?.expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
+            if let identifierName = syntax.argument(named: "in")?.expression.identifierName {
                 namespaceId = identifierName
             } else if let stringLiteral = syntax.argument(named: "in").flatMap({ String(syntax: $0.expression) }) {
                 namespaceId = stringLiteral

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Font: SyntaxConvertible {
     private static let chainedModifierNames: Set<String> = [
@@ -8,17 +7,16 @@ extension Font: SyntaxConvertible {
         "pointSize", "scaled",
     ]
 
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Iteratively peel chained font modifier calls (.body.bold().italic())
-        var pendingModifiers: [(name: String, arguments: LabeledExprListSyntax)] = []
-        var current: Syntax = Syntax(syntax)
+        var pendingModifiers: [(name: String, arguments: [ModifierArgument])] = []
+        var current: ModifierExpr = syntax
 
-        while let functionCall = current.as(FunctionCallExprSyntax.self),
-              let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self),
-              let base = memberAccess.base,
-              Self.chainedModifierNames.contains(memberAccess.declName.baseName.text) {
-            pendingModifiers.append((name: memberAccess.declName.baseName.text, arguments: functionCall.arguments))
-            current = Syntax(base)
+        while case .call(let call) = current,
+              case .member(let base?, let methodName) = call.callee,
+              Self.chainedModifierNames.contains(methodName) {
+            pendingModifiers.append((name: methodName, arguments: call.arguments))
+            current = base
         }
 
         guard var font = Self.parseBaseFont(current) else {
@@ -35,21 +33,10 @@ extension Font: SyntaxConvertible {
         self = font
     }
 
-    private static func parseBaseFont(_ syntax: Syntax) -> Font? {
+    private static func parseBaseFont(_ syntax: ModifierExpr) -> Font? {
         // Handle member access expressions (e.g., .body, Font.title)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let fontName = memberAccess.declName.baseName.text
-
-            let isValidFontAccess: Bool
-            if memberAccess.base == nil {
-                isValidFontAccess = true
-            } else if let base = memberAccess.base?.as(DeclReferenceExprSyntax.self) {
-                isValidFontAccess = base.baseName.text == "Font"
-            } else {
-                isValidFontAccess = false
-            }
-
-            guard isValidFontAccess else { return nil }
+        if case .member(let base, let fontName) = syntax {
+            guard base == nil || base?.identifierName == "Font" else { return nil }
 
             switch fontName {
             case "largeTitle": return .largeTitle
@@ -75,20 +62,11 @@ extension Font: SyntaxConvertible {
         }
 
         // Handle factory function calls: Font.system(...), .system(...), Font.custom(...), .custom(...)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self),
-           let memberAccess = functionCall.calledExpression.as(MemberAccessExprSyntax.self) {
-            let isValidBase: Bool
-            if memberAccess.base == nil {
-                isValidBase = true
-            } else if let base = memberAccess.base?.as(DeclReferenceExprSyntax.self) {
-                isValidBase = base.baseName.text == "Font"
-            } else {
-                isValidBase = false
-            }
-            guard isValidBase else { return nil }
+        if case .call(let call) = syntax,
+           case .member(let base, let name) = call.callee {
+            guard base == nil || base?.identifierName == "Font" else { return nil }
 
-            let name = memberAccess.declName.baseName.text
-            let args = functionCall.arguments
+            let args = call.arguments
 
             switch name {
             case "system":
@@ -103,7 +81,7 @@ extension Font: SyntaxConvertible {
                     var weight: Font.Weight?
 
                     for arg in args.dropFirst() {
-                        switch arg.label?.text {
+                        switch arg.label {
                         case "design":
                             guard let parsed = Font.Design(syntax: arg.expression) else { return nil }
                             design = parsed
@@ -124,20 +102,20 @@ extension Font: SyntaxConvertible {
                 var design: Font.Design?
 
                 for arg in args {
-                    switch arg.label?.text {
+                    switch arg.label {
                     case "size":
                         guard let parsed = CGFloat(syntax: arg.expression),
                               parsed.isFinite, parsed > 0 else { return nil }
                         size = parsed
                     case "weight":
-                        if arg.expression.is(NilLiteralExprSyntax.self) {
+                        if arg.expression.isNil {
                             weight = nil
                         } else {
                             guard let parsed = Font.Weight(syntax: arg.expression) else { return nil }
                             weight = parsed
                         }
                     case "design":
-                        if arg.expression.is(NilLiteralExprSyntax.self) {
+                        if arg.expression.isNil {
                             design = nil
                         } else {
                             guard let parsed = Font.Design(syntax: arg.expression) else { return nil }
@@ -158,7 +136,7 @@ extension Font: SyntaxConvertible {
                 var relativeTo: Font.TextStyle?
 
                 for arg in args {
-                    let label = arg.label?.text
+                    let label = arg.label
 
                     if label == nil, fontName == nil {
                         guard let parsed = String(syntax: arg.expression) else { return nil }
@@ -204,7 +182,7 @@ extension Font: SyntaxConvertible {
         return nil
     }
 
-    private static func applyModifier(to font: Font, modifier: String, arguments: LabeledExprListSyntax) -> Font? {
+    private static func applyModifier(to font: Font, modifier: String, arguments: [ModifierArgument]) -> Font? {
         switch modifier {
         case "italic":
             if arguments.isEmpty {
@@ -343,7 +321,7 @@ extension Font: SyntaxConvertible {
         case "scaled":
             guard arguments.count == 1,
                   let arg = arguments.first,
-                  (arg.label == nil || arg.label?.text == "by"),
+                  (arg.label == nil || arg.label == "by"),
                   let factor = CGFloat(syntax: arg.expression),
                   factor.isFinite, factor > 0 else {
                 return nil
@@ -361,10 +339,10 @@ extension Font: SyntaxConvertible {
 
 // Font.TextStyle parser
 extension Font.TextStyle: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.TextStyle" {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.trimmedDescription == "Font.TextStyle" {
+            switch name {
             case "largeTitle": self = .largeTitle
             case "title": self = .title
             case "title2": self = .title2
@@ -386,10 +364,10 @@ extension Font.TextStyle: SyntaxConvertible {
 
 // Font.Weight parser
 extension Font.Weight: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Weight" {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.trimmedDescription == "Font.Weight" {
+            switch name {
             case "ultraLight": self = .ultraLight
             case "thin": self = .thin
             case "light": self = .light
@@ -409,11 +387,11 @@ extension Font.Weight: SyntaxConvertible {
 
 // Font.Width parser
 extension Font.Width: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle member access (.compressed, .condensed, etc.)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Width" {
-            switch memberAccess.declName.baseName.text {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.trimmedDescription == "Font.Width" {
+            switch name {
             case "compressed": self = .compressed
             case "condensed": self = .condensed
             case "standard": self = .standard
@@ -424,11 +402,11 @@ extension Font.Width: SyntaxConvertible {
         }
 
         // Handle Font.Width(_:) / Width(_:) / .init(_:)
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
-            let called = functionCall.calledExpression.trimmedDescription
+        if case .call(let call) = syntax {
+            let called = call.callee.trimmedDescription
             guard called == "Font.Width" || called == "Width" || called == ".init",
-                  functionCall.arguments.count == 1,
-                  let firstArg = functionCall.unlabeledArgument(at: 0),
+                  call.arguments.count == 1,
+                  let firstArg = call.unlabeledArgument(at: 0),
                   let value = CGFloat(syntax: firstArg.expression),
                   value.isFinite else {
                 return nil
@@ -443,10 +421,10 @@ extension Font.Width: SyntaxConvertible {
 
 // Font.Design parser
 extension Font.Design: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Design" {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.trimmedDescription == "Font.Design" {
+            switch name {
             case "default": self = .default
             case "serif": self = .serif
             case "rounded": self = .rounded
@@ -461,10 +439,10 @@ extension Font.Design: SyntaxConvertible {
 
 // Font.Leading parser
 extension Font.Leading: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil || memberAccess.base?.trimmedDescription == "Font.Leading" {
-            switch memberAccess.declName.baseName.text {
+    public init?(syntax: ModifierExpr) {
+        if case .member(let base, let name) = syntax,
+           base == nil || base?.trimmedDescription == "Font.Leading" {
+            switch name {
             case "standard": self = .standard
             case "tight": self = .tight
             case "loose": self = .loose

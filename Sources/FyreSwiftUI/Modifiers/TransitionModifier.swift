@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for applying transitions to views.
 ///
 /// Usage:
@@ -16,7 +14,7 @@ public enum TransitionModifier: @unchecked Sendable {
 extension TransitionModifier: RuntimeViewModifier {
     public static var baseName: String { "transition" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let value = syntax.arguments.first.flatMap({ AnyTransition(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TransitionModifier", argument: "transition")
         }

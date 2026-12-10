@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for setting the default focused view within a scope.
@@ -14,15 +13,14 @@ public enum DefaultFocusModifier: @unchecked Sendable {
 extension DefaultFocusModifier: RuntimeViewModifier {
     public static var baseName: String { "defaultFocus" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let binding = syntax.arguments.first.flatMap({ NodeBinding<String>(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DefaultFocusModifier", argument: "binding")
         }
 
         guard syntax.arguments.count > 1,
-              let value = syntax.arguments[syntax.arguments.index(after: syntax.arguments.startIndex)]
-                  .expression.as(MemberAccessExprSyntax.self)?.declName.baseName.text
-                ?? String(syntax: syntax.arguments[syntax.arguments.index(after: syntax.arguments.startIndex)].expression) else {
+              let value = syntax.arguments[1].expression.memberName
+                ?? String(syntax: syntax.arguments[1].expression) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "DefaultFocusModifier", argument: "value")
         }
 
@@ -89,20 +87,16 @@ private struct DefaultFocusBody<Content: View>: View {
 
 @available(iOS 17.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
 extension DefaultFocusEvaluationPriority: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self),
-           memberAccess.base == nil {
-            switch memberAccess.declName.baseName.text {
-            case "automatic":
-                self = .automatic
-            case "userInitiated":
-                self = .userInitiated
-            default:
-                return nil
-            }
-            return
+    public init?(syntax: ModifierExpr) {
+        guard case .member(nil, let name) = syntax else { return nil }
+        switch name {
+        case "automatic":
+            self = .automatic
+        case "userInitiated":
+            self = .userInitiated
+        default:
+            return nil
         }
-        return nil
     }
 }
 #endif

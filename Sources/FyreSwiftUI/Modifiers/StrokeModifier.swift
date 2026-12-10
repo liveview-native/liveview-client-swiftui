@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Shape-specific modifier for stroke().
 /// This modifier only works on Shape types, not generic Views.
 public enum StrokeModifier: @unchecked Sendable {
@@ -11,7 +9,7 @@ public enum StrokeModifier: @unchecked Sendable {
 extension StrokeModifier: RuntimeShapeModifier {
     public static var baseName: String { "stroke" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try style variant first

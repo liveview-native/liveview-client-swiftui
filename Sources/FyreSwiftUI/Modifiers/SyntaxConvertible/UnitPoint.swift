@@ -1,16 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 extension UnitPoint: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
-        guard let expr = syntax.as(ExprSyntax.self) else { return nil }
-
+    public init?(syntax: ModifierExpr) {
         // Handle member access expressions like .center, UnitPoint.topLeading, etc.
-        if let memberAccess = expr.as(MemberAccessExprSyntax.self) {
-            let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-            guard base == nil || base == "UnitPoint" else { return nil }
+        if case .member(let base, let name) = syntax {
+            guard base == nil || base?.identifierName == "UnitPoint" else { return nil }
 
-            switch memberAccess.declName.baseName.text {
+            switch name {
             case "zero": self = .zero
             case "center": self = .center
             case "leading": self = .leading
@@ -27,21 +23,23 @@ extension UnitPoint: SyntaxConvertible {
         }
 
         // Handle UnitPoint(x: 0.5, y: 0.5) or .init(x: 0.5, y: 0.5)
-        if let funcCall = expr.as(FunctionCallExprSyntax.self) {
+        if case .call(let funcCall) = syntax {
             let isValidCall: Bool
-            if let calledExpr = funcCall.calledExpression.as(DeclReferenceExprSyntax.self) {
-                isValidCall = calledExpr.baseName.text == "UnitPoint"
-            } else if let memberAccess = funcCall.calledExpression.as(MemberAccessExprSyntax.self) {
-                let base = memberAccess.base?.as(DeclReferenceExprSyntax.self)?.baseName.text
-                isValidCall = memberAccess.declName.baseName.text == "init" && (base == nil || base == "UnitPoint")
-            } else {
+            switch funcCall.callee {
+            case .identifier("UnitPoint"):
+                isValidCall = true
+            case .member(let base, "init"):
+                isValidCall = base == nil || base?.identifierName == "UnitPoint"
+            default:
                 isValidCall = false
             }
 
             guard isValidCall,
                   funcCall.arguments.count == 2,
-                  let x = funcCall.argument(named: "x").flatMap({ CGFloat(syntax: $0.expression) }),
-                  let y = funcCall.argument(named: "y").flatMap({ CGFloat(syntax: $0.expression) }),
+                  let xArg = funcCall.argument(named: "x"),
+                  let x = CGFloat(syntax: xArg.expression),
+                  let yArg = funcCall.argument(named: "y"),
+                  let y = CGFloat(syntax: yArg.expression),
                   x.isFinite, y.isFinite else {
                 return nil
             }

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for adding badges to views.
 ///
@@ -16,7 +15,7 @@ public enum BadgeModifier: @unchecked Sendable {
 extension BadgeModifier: RuntimeViewModifier {
     public static var baseName: String { "badge" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         #if os(iOS) || os(macOS) || os(visionOS)
         // Try parsing as Int first
         if let count = syntax.arguments.first.flatMap({ Int(syntax: $0.expression) }) {

@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for making views provide copyable string content.
 /// The payload is a string array that can be copied via the system Copy command.
@@ -26,11 +25,11 @@ public enum CopyableModifier: @unchecked Sendable {
 extension CopyableModifier: RuntimeViewModifier {
     public static var baseName: String { "copyable" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         // Try to parse as array of strings: copyable(["a", "b"])
-        if let arrayExpr = syntax.arguments.first?.expression.as(ArrayExprSyntax.self) {
-            let strings = arrayExpr.elements.compactMap { element in
-                String(syntax: element.expression)
+        if case .array(let elements) = syntax.arguments.first?.expression {
+            let strings = elements.compactMap { element in
+                String(syntax: element)
             }
             if !strings.isEmpty {
                 self = .copyable(payload: strings)

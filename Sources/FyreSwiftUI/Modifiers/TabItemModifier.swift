@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for setting tab item label.
 ///
 /// Usage:
@@ -20,7 +18,7 @@ public enum TabItemModifier: @unchecked Sendable {
 extension TabItemModifier: RuntimeViewModifier {
     public static var baseName: String { "tabItem" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let label = syntax.arguments.first.flatMap({ ViewReference(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TabItemModifier", argument: "label")
         }

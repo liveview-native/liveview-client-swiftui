@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for advertising a user activity type (Handoff, Siri, Spotlight).
@@ -10,14 +9,14 @@ public enum UserActivityModifier: @unchecked Sendable {
 extension UserActivityModifier: RuntimeViewModifier {
     public static var baseName: String { "userActivity" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let activityType = (syntax.arguments.first).flatMap({ String(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "UserActivityModifier", argument: "activityType")
         }
 
         let isActive = syntax.argument(named: "isActive").flatMap({ Bool(syntax: $0.expression) }) ?? true
         let update = syntax.argument(named: "update")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "userActivity"
+            .flatMap({ $0.expression.identifierName }) ?? "userActivity"
 
         self = .userActivity(activityType: activityType, isActive: isActive, update: update)
     }

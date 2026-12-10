@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for observing scroll target visibility changes in `ScrollView`s.
@@ -12,10 +11,10 @@ public enum OnScrollTargetVisibilityChangeModifier: @unchecked Sendable {
 extension OnScrollTargetVisibilityChangeModifier: RuntimeViewModifier {
     public static var baseName: String { "onScrollTargetVisibilityChange" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let rawThreshold = syntax.argument(named: "threshold").flatMap({ Double(syntax: $0.expression) }) ?? 0.5
         let threshold = rawThreshold.isFinite ? min(1, max(0, rawThreshold)) : 0.5
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "scrollTargetVisibilityChange"
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "scrollTargetVisibilityChange"
         self = .onScrollTargetVisibilityChange(threshold: threshold, action: action)
     }
 

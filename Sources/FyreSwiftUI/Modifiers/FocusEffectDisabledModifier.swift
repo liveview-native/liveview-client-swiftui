@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 
 /// Modifier for disabling the focus effect.
 ///
@@ -19,7 +18,7 @@ public enum FocusEffectDisabledModifier: @unchecked Sendable {
 extension FocusEffectDisabledModifier: RuntimeViewModifier {
     public static var baseName: String { "focusEffectDisabled" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         let disabled = syntax.arguments.first.flatMap({ Bool(syntax: $0.expression) }) ?? true
         self = .focusEffectDisabled(disabled)
     }

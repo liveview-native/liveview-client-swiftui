@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 import UniformTypeIdentifiers
 
@@ -12,14 +11,14 @@ public enum OnDropModifier: @unchecked Sendable {
 extension OnDropModifier: RuntimeViewModifier {
     public static var baseName: String { "onDrop" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let supportedTypes = syntax.argument(named: "of").flatMap({ [UTType](syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "OnDropModifier", argument: "of")
         }
         let isTargeted = syntax.argument(named: "isTargeted")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text })
+            .flatMap({ $0.expression.identifierName })
         let perform = syntax.argument(named: "perform")
-            .flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "drop"
+            .flatMap({ $0.expression.identifierName }) ?? "drop"
         self = .onDrop(of: supportedTypes, isTargeted: isTargeted, perform: perform)
     }
 

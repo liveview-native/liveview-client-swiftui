@@ -1,23 +1,12 @@
 import SwiftUI
-import SwiftSyntax
 
 extension Color: SyntaxConvertible {
-    public init?(syntax: some SyntaxProtocol) {
+    public init?(syntax: ModifierExpr) {
         // Handle member access expressions (e.g., Color.red, .blue)
-        if let memberAccess = syntax.as(MemberAccessExprSyntax.self) {
-            let isValidBase: Bool
-            if memberAccess.base == nil {
-                isValidBase = true
-            } else if let base = memberAccess.base?.as(DeclReferenceExprSyntax.self),
-                      base.baseName.text == "Color" {
-                isValidBase = true
-            } else {
-                isValidBase = false
-            }
+        if case .member(let base, let name) = syntax {
+            guard base == nil || base?.identifierName == "Color" else { return nil }
 
-            guard isValidBase else { return nil }
-
-            switch memberAccess.declName.baseName.text {
+            switch name {
             case "red": self = .red
             case "orange": self = .orange
             case "yellow": self = .yellow
@@ -43,10 +32,8 @@ extension Color: SyntaxConvertible {
         }
 
         // Handle function call expressions (e.g., Color(red:green:blue:))
-        if let functionCall = syntax.as(FunctionCallExprSyntax.self) {
-            guard let calledExpr = functionCall.calledExpression.as(DeclReferenceExprSyntax.self),
-                  calledExpr.baseName.text == "Color"
-            else { return nil }
+        if case .call(let functionCall) = syntax {
+            guard case .identifier("Color") = functionCall.callee else { return nil }
 
             let args = functionCall.arguments
 
@@ -72,13 +59,13 @@ extension Color: SyntaxConvertible {
             var white: Double?
 
             for (index, arg) in args.enumerated() {
-                let label = arg.label?.text
+                let label = arg.label
 
                 // Allow unlabeled color space as first arg: Color(.sRGB, red: ..., green: ..., blue: ...)
                 if label == nil, index == 0,
-                   let memberAccess = arg.expression.as(MemberAccessExprSyntax.self),
-                   memberAccess.base == nil {
-                    switch memberAccess.declName.baseName.text {
+                   case .member(let base, let name) = arg.expression,
+                   base == nil {
+                    switch name {
                     case "sRGB": colorSpace = .sRGB
                     case "sRGBLinear": colorSpace = .sRGBLinear
                     case "displayP3": colorSpace = .displayP3
@@ -113,11 +100,11 @@ extension Color: SyntaxConvertible {
                     guard let v = Double(syntax: arg.expression), v.isFinite else { return nil }
                     white = v
                 case "colorSpace":
-                    guard let memberAccess = arg.expression.as(MemberAccessExprSyntax.self),
-                          memberAccess.base == nil else {
+                    guard case .member(let base, let name) = arg.expression,
+                          base == nil else {
                         return nil
                     }
-                    switch memberAccess.declName.baseName.text {
+                    switch name {
                     case "sRGB": colorSpace = .sRGB
                     case "sRGBLinear": colorSpace = .sRGBLinear
                     case "displayP3": colorSpace = .displayP3

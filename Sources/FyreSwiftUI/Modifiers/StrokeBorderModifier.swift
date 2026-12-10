@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Shape-specific modifier for strokeBorder().
 /// Uses true `.strokeBorder(...)` when applied to an `InsettableShape`, falling back to `.stroke(...)` otherwise.
 public enum StrokeBorderModifier: @unchecked Sendable {
@@ -11,7 +9,7 @@ public enum StrokeBorderModifier: @unchecked Sendable {
 extension StrokeBorderModifier: RuntimeShapeModifier {
     public static var baseName: String { "strokeBorder" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         var errors: [Error] = []
 
         // Try style variant first

@@ -1,6 +1,4 @@
 import SwiftUI
-import SwiftSyntax
-
 /// Modifier for controlling persistent system overlay visibility.
 ///
 /// Usage:
@@ -19,7 +17,7 @@ public enum PersistentSystemOverlaysModifier: @unchecked Sendable {
 extension PersistentSystemOverlaysModifier: RuntimeViewModifier {
     public static var baseName: String { "persistentSystemOverlays" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
+    public init(syntax: ModifierCall) throws {
         guard let visibility = syntax.arguments.first.flatMap({ Visibility(syntax: $0.expression) }) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "PersistentSystemOverlaysModifier", argument: "visibility")
         }

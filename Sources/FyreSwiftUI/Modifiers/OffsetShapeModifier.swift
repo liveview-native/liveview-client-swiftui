@@ -4,7 +4,6 @@
 //
 
 import SwiftUI
-import SwiftSyntax
 
 /// Shape-specific offset modifier.
 /// - `offset(_ offset: CGPoint) -> OffsetShape<Self>`
@@ -16,18 +15,18 @@ enum OffsetShapeModifier: RuntimeShapeModifier {
     
     static let baseName: String = "offset"
     
-    init(syntax: FunctionCallExprSyntax) throws {
+    init(syntax: ModifierCall) throws {
         let args = syntax.arguments
         
         // Check which variant based on argument labels
-        let hasX = args.contains { $0.label?.text == "x" }
-        let hasY = args.contains { $0.label?.text == "y" }
+        let hasX = args.contains { $0.label == "x" }
+        let hasY = args.contains { $0.label == "y" }
         
         if hasX || hasY {
             // offset(x:y:)
-            let x: CGFloat = args.first { $0.label?.text == "x" }
+            let x: CGFloat = args.first { $0.label == "x" }
                 .flatMap { CGFloat(syntax: $0.expression) } ?? 0
-            let y: CGFloat = args.first { $0.label?.text == "y" }
+            let y: CGFloat = args.first { $0.label == "y" }
                 .flatMap { CGFloat(syntax: $0.expression) } ?? 0
             self = .xy(x: x, y: y)
         } else if let first = args.first, first.label == nil {

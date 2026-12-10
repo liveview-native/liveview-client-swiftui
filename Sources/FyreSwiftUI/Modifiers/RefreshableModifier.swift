@@ -1,5 +1,4 @@
 import SwiftUI
-import SwiftSyntax
 import FyreBridge
 
 /// Modifier for adding pull-to-refresh functionality to scrollable views.
@@ -10,8 +9,8 @@ public enum RefreshableModifier: @unchecked Sendable {
 extension RefreshableModifier: RuntimeViewModifier {
     public static var baseName: String { "refreshable" }
 
-    public init(syntax: FunctionCallExprSyntax) throws {
-        let action = syntax.argument(named: "action").flatMap({ $0.expression.as(DeclReferenceExprSyntax.self)?.baseName.text }) ?? "refresh"
+    public init(syntax: ModifierCall) throws {
+        let action = syntax.argument(named: "action").flatMap({ $0.expression.identifierName }) ?? "refresh"
         self = .refreshable(action: action)
     }
 
