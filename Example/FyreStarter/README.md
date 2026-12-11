@@ -4,9 +4,11 @@ Minimal SwiftPM / SwiftUI starter template showing how to embed **FyreSwiftUI** 
 
 ## What It Demonstrates
 
-- **Booting `FyreEngine` & mounting `FyreView`** in ~30 lines ([FyreStarterApp.swift](Sources/FyreStarterApp.swift)).
-- **Static VML route + declarative `<FontFace>`** for remote `.ttf`/`.otf` web fonts with automatic CoreText registration and swap ([StarterRoutes.swift](Sources/StarterRoutes.swift)).
-- **RFC 9110 `Accept`-negotiated dynamic route** (`/profile`) reading the live `FyreClientProfile` (`target`, `os`, `color-scheme`, `orientation`, `dynamic-type`, `locale`) synchronized automatically by `FyreView`.
+- **Booting `FyreEngine` & mounting `FyreView`** in under 40 lines ([FyreStarterApp.swift](Sources/FyreStarterApp.swift)), passing app-bundled lifecycle templates and a `FyreReachabilityMonitor`.
+- **VML §3.1/§3.3 `<vml><head><body>` envelope & lifecycle templates** ([StarterRoutes.swift](Sources/StarterRoutes.swift)):
+  - App-bundled `launch`, `connecting`, `disconnected`, and `error` fallbacks (`StarterRoutes.bundledLifecycleVML`) passed to `FyreEngine(host:bundledLifecycleTemplates:)`.
+  - Server-delivered `<head>` templates on `/` (`disconnected` with `presentation="overlay"` and `error` with `presentation="replace"` + `<Text context="errorMessage">`) that override and cache per-origin once connected, alongside declarative `<FontFace>` in `<head>`.
+- **PWA-aware reachability & offline-cached routes**: `FyreReachabilityMonitor` wired into `FyreView(url:engine:reachability:)` alongside offline-cached `/` and RFC 9110 `Accept`-negotiated `/profile` routes (`registerOfflineCachedRoute` / `registerDynamicOfflineCachedRoute`).
 - **Interactive button & text input handling** via `LocalVMLMockHost.onInput` emitting atomic `RenderOp.setText` diffs without re-parsing the view tree.
 
 ## Build & Run
@@ -24,8 +26,8 @@ swift run --package-path Example/FyreStarter
 | File | Purpose |
 | --- | --- |
 | `Package.swift` | Minimal SwiftPM manifest depending on `FyreBridge` and `FyreSwiftUI` (`../..`). |
-| `Sources/FyreStarterApp.swift` | `@main` SwiftUI `App` wiring `LocalVMLMockHost` -> `FyreEngine` -> `FyreView`. |
-| `Sources/StarterRoutes.swift` | Static `/` route, `<FontFace>`, negotiated `/profile` route, and `onInput` diff handler. |
+| `Sources/FyreStarterApp.swift` | `@main` SwiftUI `App` wiring `LocalVMLMockHost`, bundled lifecycle templates, `FyreReachabilityMonitor`, `FyreEngine`, and `FyreView`. |
+| `Sources/StarterRoutes.swift` | Bundled `<vml><head>` lifecycle templates, spec-compliant `<!doctype swiftui+vml>` `/` and `/profile` offline-cached routes, `<FontFace>`, and `onInput` diff handler. |
 
 ## Next Steps
 

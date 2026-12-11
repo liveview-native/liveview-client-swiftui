@@ -35,6 +35,9 @@ public final class FyreEngine {
     /// Coordinates `<input type="file">` requests with SwiftUI `.fileImporter` inside `FyreView`.
     public let filePickerCoordinator: FyreFilePickerCoordinator
 
+    /// Per-origin live, disk-cached, and bundled VML §3.3 `<head>` lifecycle template store.
+    public let lifecycleTemplates: FyreLifecycleTemplateStore
+
     /// Whether ``start()`` has successfully started the engine host.
     public private(set) var isStarted: Bool = false
 
@@ -44,6 +47,9 @@ public final class FyreEngine {
 
     @ObservationIgnored
     private var hasSyncedClientProfile: Bool = false
+
+    @ObservationIgnored
+    private var lastSentReachability: FyreReachabilityState?
 
     #if DEBUG
     /// Optional DevTools / MCP server configuration started automatically on ``start()``
@@ -107,7 +113,9 @@ public final class FyreEngine {
         registry: FyreElementRegistry = .standard(),
         imageLoader: FyreImageLoader? = nil,
         fontRegistry: FyreFontRegistry? = nil,
-        filePickerCoordinator: FyreFilePickerCoordinator = FyreFilePickerCoordinator()
+        filePickerCoordinator: FyreFilePickerCoordinator = FyreFilePickerCoordinator(),
+        bundledLifecycleTemplates: FyreLifecycleTemplateSet? = nil,
+        lifecycleTemplateStore: FyreLifecycleTemplateStore? = nil
     ) {
         self.host = host
         self.registry = registry
@@ -119,6 +127,9 @@ public final class FyreEngine {
             fetcher: host.fontResourceFetcher ?? FyreDefaultFontFetcher()
         )
         self.filePickerCoordinator = filePickerCoordinator
+        self.lifecycleTemplates = lifecycleTemplateStore ?? FyreLifecycleTemplateStore(
+            bundledTemplates: bundledLifecycleTemplates ?? FyreLifecycleTemplateSet()
+        )
         FyreClientProfile.warmTargetPlatformCache()
 
         let bridge = FyreHostDelegateBridge(engine: self)
@@ -319,6 +330,7 @@ public final class FyreEngine {
         }
 
         let session = FyreTabSession(id: tabID, engine: self, geometry: geometry)
+        session.setInitialOrigin(for: url)
         sessions[tabID] = WeakSessionBox(value: session)
 
         if let bufferedEvents = pendingEventsByTab.removeValue(forKey: tabID) {
@@ -363,6 +375,7 @@ public final class FyreEngine {
 
         isStarted = false
         shutdownEpoch &+= 1
+        lastSentReachability = nil
         memoryPressureMonitor.stop()
 
         let inFlightStart = startTask
@@ -534,6 +547,31 @@ public final class FyreEngine {
         }
     }
 
+    /// Reports a live ``FyreReachabilitySnapshot`` to the host so Crane can update
+    /// `navigator.onLine` and dispatch `window` `online`/`offline` events for PWAs.
+    public func setNetworkReachability(_ snapshot: FyreReachabilitySnapshot) {
+        let state = FyreReachabilityState(
+            isConnected: snapshot.isConnected,
+            isExpensive: snapshot.isExpensive,
+            isConstrained: snapshot.isConstrained,
+            interfaceKind: snapshot.interfaceKind.rawValue
+        )
+        setNetworkReachability(state)
+    }
+
+    /// Reports a ``FyreReachabilityState`` to the host in strict FIFO order,
+    /// coalescing consecutive duplicate values.
+    public func setNetworkReachability(_ state: FyreReachabilityState) {
+        if lastSentReachability == state {
+            return
+        }
+        lastSentReachability = state
+        let host = self.host
+        enqueueHostMaintenance {
+            await host.setNetworkReachability(state)
+        }
+    }
+
     /// Flushes persistent storage and cookies to disk in strict FIFO order (e.g. on backgrounding).
     public func flushStorage() {
         let host = self.host
@@ -629,7 +667,10 @@ public final class FyreEngine {
         case .dialog(let request):
             routeTabEvent(event, tabID: request.tabID)
 
-        case .navigationFailure(let tabID, _, _):
+        case .navigationFailureRich(let tabID, _):
+            routeTabEvent(event, tabID: tabID)
+
+        case .connectionState(let tabID, _):
             routeTabEvent(event, tabID: tabID)
 
         case .console(let level, let message):
@@ -732,8 +773,10 @@ public final class FyreEngine {
             session.receiveNavigation(navEvent)
         case .dialog(let request):
             session.receiveDialog(request)
-        case .navigationFailure(_, let url, let errorDescription):
-            session.receiveNavigationFailure(url: url, errorDescription: errorDescription)
+        case .navigationFailureRich(_, let failure):
+            session.receiveNavigationFailure(failure)
+        case .connectionState(_, let state):
+            session.receiveConnectionState(state)
         case .console, .fontFace:
             break
         }
@@ -781,7 +824,8 @@ private enum FyreHostQueuedEvent: Sendable {
     case navigation(FyreNavigationEvent)
     case dialog(FyreDialogRequest)
     case console(level: FyreConsoleLevel, message: String)
-    case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+    case navigationFailureRich(tabID: FyreTabID, failure: FyreNavigationFailure)
+    case connectionState(tabID: FyreTabID, state: FyreConnectionState)
     case fontFace(FyreFontFacePayload)
 }
 
@@ -820,7 +864,16 @@ private final class FyreHostDelegateBridge: FyreHostDelegate, Sendable {
     }
 
     func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String) {
-        enqueue(.navigationFailure(tabID: tabID, url: url, errorDescription: errorDescription))
+        let failure = FyreNavigationFailure(url: url, message: errorDescription)
+        enqueue(.navigationFailureRich(tabID: tabID, failure: failure))
+    }
+
+    func hostDidFailNavigation(tabID: FyreTabID, failure: FyreNavigationFailure) {
+        enqueue(.navigationFailureRich(tabID: tabID, failure: failure))
+    }
+
+    func hostDidChangeConnectionState(tabID: FyreTabID, state: FyreConnectionState) {
+        enqueue(.connectionState(tabID: tabID, state: state))
     }
 
     func hostDidDeclareFontFace(_ payload: FyreFontFacePayload) {

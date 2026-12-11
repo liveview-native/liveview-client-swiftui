@@ -220,11 +220,19 @@ public protocol FyreHostDelegate: AnyObject, Sendable {
     func hostDidRequestDialog(_ request: FyreDialogRequest)
     func hostDidEmitConsole(level: FyreConsoleLevel, message: String)
     func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String)
+    func hostDidFailNavigation(tabID: FyreTabID, failure: FyreNavigationFailure)
+    func hostDidChangeConnectionState(tabID: FyreTabID, state: FyreConnectionState)
     func hostDidDeclareFontFace(_ payload: FyreFontFacePayload)
 }
 
 public extension FyreHostDelegate {
     func hostDidDeclareFontFace(_ payload: FyreFontFacePayload) {}
+
+    func hostDidChangeConnectionState(tabID: FyreTabID, state: FyreConnectionState) {}
+
+    func hostDidFailNavigation(tabID: FyreTabID, failure: FyreNavigationFailure) {
+        hostDidFailNavigation(tabID: tabID, url: failure.url, errorDescription: failure.message)
+    }
 }
 
 /// Primary engine host abstraction bridging native UI sessions to either a real engine or mock host.
@@ -267,6 +275,9 @@ public protocol FyreEngineHost: AnyObject, Sendable {
     /// Updates the client's live platform/environment profile serialized into the
     /// HTTP `Accept: text/swiftui+vml; ...` header for subsequent requests and runtime sync.
     func setClientProfile(_ profile: FyreClientProfile) async
+    /// Reports device network reachability updates to the engine
+    /// (forwarded by Crane to `navigator.onLine` and `window` `online`/`offline` events).
+    func setNetworkReachability(_ reachability: FyreReachabilityState) async
     func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async
     func flushStorage() async
 
@@ -283,6 +294,8 @@ public extension FyreEngineHost {
     func stopDevTools() async {}
 
     func setClientProfile(_ profile: FyreClientProfile) async {}
+
+    func setNetworkReachability(_ reachability: FyreReachabilityState) async {}
 
     /// Traverses session history by `delta` steps (negative for back, positive for forward).
     ///

@@ -578,3 +578,89 @@ public struct FyreFontFacePayload: Sendable, Equatable {
         self.fileExtension = fileExtension
     }
 }
+
+// MARK: - VML §3.3 Head Lifecycle Templates & PWA Connection State
+
+/// Lifecycle template relation (`<head><template rel="...">`) defined by VML §3.3.
+public enum FyreLifecycleTemplateKind: String, Sendable, Equatable, Hashable, CaseIterable, Codable {
+    case launch
+    case connecting
+    case disconnected
+    case error
+}
+
+/// Presentation behavior for `<head>` lifecycle templates when rendered over a tab session.
+public enum FyreLifecyclePresentation: String, Sendable, Equatable, Hashable, CaseIterable, Codable {
+    /// Cold start full-screen; when `body` already exists, floats as a non-blocking overlay.
+    case automatic
+    /// Explicitly floats over an already-rendered `body`; full-screen on cold start.
+    case overlay
+    /// Full-screen takeover even when `body` exists, keeping `FyreNodeStore` alive underneath.
+    case replace
+}
+
+/// Structured navigation failure metadata reported by a ``FyreEngineHost``.
+public struct FyreNavigationFailure: Sendable, Equatable, Hashable {
+    public let url: URL
+    public let message: String
+    public let statusCode: Int?
+    public let isOffline: Bool
+
+    public init(
+        url: URL,
+        message: String,
+        statusCode: Int? = nil,
+        isOffline: Bool = false
+    ) {
+        self.url = url
+        self.message = message
+        self.statusCode = statusCode
+        self.isOffline = isOffline
+    }
+}
+
+/// Live connection and loading lifecycle state for a tab session.
+public enum FyreConnectionState: Sendable, Equatable, Hashable {
+    case launch
+    case connecting
+    case connected
+    case disconnected(reason: String? = nil)
+    case error(FyreNavigationFailure)
+
+    /// Corresponding VML §3.3 `<head>` lifecycle template relation, or `nil` when connected.
+    public var lifecycleTemplateKind: FyreLifecycleTemplateKind? {
+        switch self {
+        case .launch:
+            return .launch
+        case .connecting:
+            return .connecting
+        case .connected:
+            return nil
+        case .disconnected:
+            return .disconnected
+        case .error:
+            return .error
+        }
+    }
+}
+
+/// Live device network reachability snapshot forwarded to a ``FyreEngineHost``
+/// (used by Crane to drive `navigator.onLine` and `window` `online`/`offline` events).
+public struct FyreReachabilityState: Sendable, Equatable, Hashable {
+    public let isConnected: Bool
+    public let isExpensive: Bool
+    public let isConstrained: Bool
+    public let interfaceKind: String
+
+    public init(
+        isConnected: Bool,
+        isExpensive: Bool = false,
+        isConstrained: Bool = false,
+        interfaceKind: String = "other"
+    ) {
+        self.isConnected = isConnected
+        self.isExpensive = isExpensive
+        self.isConstrained = isConstrained
+        self.interfaceKind = interfaceKind
+    }
+}

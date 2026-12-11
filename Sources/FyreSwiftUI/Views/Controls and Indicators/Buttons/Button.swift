@@ -16,6 +16,7 @@ struct Button: View {
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
+    @Environment(\.fyreLifecycleActionHandler) private var lifecycleActionHandler
 
     private var isDisabled: Bool {
         FyreControlHelpers.isDisabled(node)
@@ -28,6 +29,13 @@ struct Button: View {
     var body: some View {
         SwiftUI.Button(role: role) {
             guard !isDisabled else { return }
+            if let lifecycleActionHandler,
+               let rawAction = node.attributeValue(for: "action")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               let localAction = FyreLifecycleLocalAction(rawValue: rawAction)
+            {
+                lifecycleActionHandler(localAction)
+                return
+            }
             FyreControlHelpers.activate(
                 node,
                 session: session,

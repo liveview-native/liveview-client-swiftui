@@ -63,9 +63,22 @@ public enum LocalVMLParser {
         if vml.allSatisfy({ $0.isWhitespace || $0.isNewline }) {
             throw LocalVMLParseError.emptyInput
         }
-        let data = Data(vml.utf8)
-        if let dtdError = detectDisallowedDTD(in: data) {
+        var data = Data(vml.utf8)
+        switch inspectPrologAndDetectDisallowedDTD(in: data) {
+        case let .failure(dtdError):
             throw dtdError
+        case let .success(safeDoctypeRange):
+            if let safeDoctypeRange {
+                data.withUnsafeMutableBytes { rawBuffer in
+                    guard rawBuffer.baseAddress != nil else { return }
+                    let bytes = rawBuffer.bindMemory(to: UInt8.self)
+                    for idx in safeDoctypeRange {
+                        if bytes[idx] != 0x0A && bytes[idx] != 0x0D {
+                            bytes[idx] = 0x20
+                        }
+                    }
+                }
+            }
         }
 
         var localNextID = nextID
@@ -111,19 +124,53 @@ public enum LocalVMLParser {
         )
     }
 
-    /// Rejects all XML markup declarations (`<!DOCTYPE`, `<!ENTITY`, `<!ATTLIST`, `<!ELEMENT`,
-    /// `<!NOTATION`, etc.) outside comments, CDATA sections, and processing instructions before
+    /// Validates the XML prolog and rejects all DTD/markup declarations (`<!DOCTYPE`, `<!ENTITY`,
+    /// `<!ATTLIST`, `<!ELEMENT`, `<!NOTATION`, etc.) outside comments, CDATA sections, and processing
+    /// instructions — EXCEPT for a single leading safe VML §3.1 doctype preamble of the exact form
+    /// `<!doctype swiftui+vml>` or `<!doctype vml>` (case-insensitive, optional ASCII whitespace,
+    /// no internal subset, no `SYSTEM`/`PUBLIC`, no quotes, no extra tokens).
+    ///
+    /// Returns the byte range of the single safe leading doctype (if present) so the caller can
+    /// blank it out with spaces (preserving newlines for accurate parse-error line numbers) before
     /// invoking Foundation's `XMLParser`.
-    private static func detectDisallowedDTD(in data: Data) -> LocalVMLParseError? {
-        data.withUnsafeBytes { rawBuffer -> LocalVMLParseError? in
+    private static func inspectPrologAndDetectDisallowedDTD(in data: Data) -> Result<Range<Int>?, LocalVMLParseError> {
+        data.withUnsafeBytes { rawBuffer -> Result<Range<Int>?, LocalVMLParseError> in
             guard rawBuffer.baseAddress != nil else {
-                return nil
+                return .success(nil)
             }
             let bytes = rawBuffer.bindMemory(to: UInt8.self)
             let count = bytes.count
             var i = 0
             var line = 1
             var col = 1
+            var inProlog = true
+            var sawSafeDoctype = false
+            var safeDoctypeRange: Range<Int>?
+
+            // Skip optional leading UTF-8 BOM (EF BB BF).
+            if count >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+                i = 3
+            }
+
+            func isASCIIWhitespace(_ byte: UInt8) -> Bool {
+                byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
+            }
+
+            func asciiLowercase(_ byte: UInt8) -> UInt8 {
+                (byte >= 0x41 && byte <= 0x5A) ? (byte + 0x20) : byte
+            }
+
+            func isASCIILetter(_ byte: UInt8) -> Bool {
+                (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+            }
+
+            func isASCIINameChar(_ byte: UInt8) -> Bool {
+                isASCIILetter(byte)
+                    || (byte >= 0x30 && byte <= 0x39)
+                    || byte == 0x2B // '+'
+                    || byte == 0x5F // '_'
+                    || byte == 0x2D // '-'
+            }
 
             func matchesASCII(_ prefix: StaticString, at index: Int) -> Bool {
                 let length = prefix.utf8CodeUnitCount
@@ -136,6 +183,60 @@ public enum LocalVMLParser {
                     }
                     return true
                 }
+            }
+
+            func matchesASCIICaseInsensitive(_ token: StaticString, in range: Range<Int>) -> Bool {
+                let length = token.utf8CodeUnitCount
+                guard range.count == length, range.upperBound <= count else { return false }
+                return token.withUTF8Buffer { tokenBytes in
+                    for k in 0..<length {
+                        if asciiLowercase(bytes[range.lowerBound + k]) != tokenBytes[k] {
+                            return false
+                        }
+                    }
+                    return true
+                }
+            }
+
+            func matchSafeLeadingDoctype(at startIndex: Int) -> Range<Int>? {
+                // Must start with `<!doctype` (case-insensitive) followed by ASCII whitespace.
+                guard startIndex + 9 < count,
+                      matchesASCIICaseInsensitive("<!doctype", in: startIndex..<(startIndex + 9))
+                else {
+                    return nil
+                }
+                var j = startIndex + 9
+                guard j < count, isASCIIWhitespace(bytes[j]) else {
+                    return nil
+                }
+                while j < count && isASCIIWhitespace(bytes[j]) {
+                    j += 1
+                }
+
+                // Simple root name strictly matching `[A-Za-z][A-Za-z0-9+_-]*` and ONLY `swiftui+vml` or `vml`.
+                let nameStart = j
+                guard j < count, isASCIILetter(bytes[j]) else {
+                    return nil
+                }
+                j += 1
+                while j < count && isASCIINameChar(bytes[j]) {
+                    j += 1
+                }
+                let nameRange = nameStart..<j
+                guard matchesASCIICaseInsensitive("swiftui+vml", in: nameRange)
+                    || matchesASCIICaseInsensitive("vml", in: nameRange)
+                else {
+                    return nil
+                }
+
+                // Optional ASCII whitespace followed immediately by `>` (no `[`, SYSTEM, PUBLIC, quotes, or extra tokens).
+                while j < count && isASCIIWhitespace(bytes[j]) {
+                    j += 1
+                }
+                guard j < count, bytes[j] == 0x3E else {
+                    return nil
+                }
+                return startIndex..<(j + 1)
             }
 
             while i < count {
@@ -164,11 +265,11 @@ public enum LocalVMLParser {
                             i += 1
                         }
                         guard closed else {
-                            return .xmlParseError(
+                            return .failure(.xmlParseError(
                                 message: "Unterminated XML processing instruction.",
                                 line: startLine,
                                 column: startCol
-                            )
+                            ))
                         }
                         continue
                     }
@@ -195,16 +296,17 @@ public enum LocalVMLParser {
                             i += 1
                         }
                         guard closed else {
-                            return .xmlParseError(
+                            return .failure(.xmlParseError(
                                 message: "Unterminated XML comment.",
                                 line: startLine,
                                 column: startCol
-                            )
+                            ))
                         }
                         continue
                     }
 
                     if matchesASCII("<![CDATA[", at: i) {
+                        inProlog = false
                         let startLine = line
                         let startCol = col
                         i += 9
@@ -226,23 +328,43 @@ public enum LocalVMLParser {
                             i += 1
                         }
                         guard closed else {
-                            return .xmlParseError(
+                            return .failure(.xmlParseError(
                                 message: "Unterminated CDATA section.",
                                 line: startLine,
                                 column: startCol
-                            )
+                            ))
                         }
                         continue
                     }
 
                     // Any remaining `<!` outside comments, CDATA, and PIs is a DTD/markup declaration.
+                    // Only a single leading safe `<!doctype swiftui+vml>` / `<!doctype vml>` is permitted.
                     if i + 1 < count && bytes[i + 1] == 0x21 {
-                        return .xmlParseError(
+                        if inProlog, !sawSafeDoctype, let range = matchSafeLeadingDoctype(at: i) {
+                            for idx in range {
+                                if bytes[idx] == 0x0A {
+                                    line += 1
+                                    col = 1
+                                } else {
+                                    col += 1
+                                }
+                            }
+                            i = range.upperBound
+                            safeDoctypeRange = range
+                            sawSafeDoctype = true
+                            continue
+                        }
+                        return .failure(.xmlParseError(
                             message: "DTD and markup declarations are not permitted in VML.",
                             line: line,
                             column: col
-                        )
+                        ))
                     }
+
+                    // Encountered an opening/closing element tag: prolog has ended.
+                    inProlog = false
+                } else if !isASCIIWhitespace(bytes[i]) {
+                    inProlog = false
                 }
 
                 if bytes[i] == 0x0A {
@@ -253,7 +375,7 @@ public enum LocalVMLParser {
                 }
                 i += 1
             }
-            return nil
+            return .success(safeDoctypeRange)
         }
     }
 
@@ -681,6 +803,158 @@ public enum LocalVMLParser {
     }
 }
 
+/// Strictly iterative, deterministic XML/VML serializer for ``FyreSubtreeNode`` trees.
+public enum LocalVMLSerializer {
+    private enum Frame {
+        case visit(FyreSubtreeNode)
+        case closeTag(String)
+    }
+
+    /// Serializes `node` into canonical VML/XML markup.
+    ///
+    /// Uses an explicit iterative stack (zero recursion) so trees of depth 2,000+ serialize
+    /// safely without call-stack overflow. Escapes XML entities (`&`, `<`, `>`, `"`, `'`) in text
+    /// and attribute values, sorts attribute keys lexicographically for deterministic disk-cache
+    /// diffs, skips `.comment` and `.documentType` nodes, and unwraps `.document` / `.documentFragment`.
+    public static func serialize(_ node: FyreSubtreeNode) -> String {
+        var output = ""
+        var stack: [Frame] = [.visit(node)]
+
+        while let frame = stack.popLast() {
+            switch frame {
+            case let .closeTag(tagName):
+                output.append("</")
+                output.append(tagName)
+                output.append(">")
+
+            case let .visit(current):
+                switch current.kind {
+                case .document, .documentFragment:
+                    for child in current.children.reversed() {
+                        stack.append(.visit(child))
+                    }
+
+                case .comment, .documentType:
+                    continue
+
+                case .text:
+                    appendEscapedText(current.textValue, to: &output)
+
+                case .element, .template:
+                    let tagName: String
+                    if !current.tagName.isEmpty {
+                        tagName = current.tagName
+                    } else if current.kind == .template {
+                        tagName = "template"
+                    } else {
+                        continue
+                    }
+
+                    output.append("<")
+                    output.append(tagName)
+
+                    if !current.attributes.isEmpty {
+                        let sortedKeys = current.attributes.keys.sorted()
+                        for key in sortedKeys {
+                            guard let value = current.attributes[key] else { continue }
+                            output.append(" ")
+                            output.append(key)
+                            output.append("=\"")
+                            appendEscapedAttribute(value, to: &output)
+                            output.append("\"")
+                        }
+                    }
+
+                    let children = current.children
+                    let hasSerializableChild = children.contains {
+                        $0.kind != .comment && $0.kind != .documentType
+                    }
+                    if !hasSerializableChild {
+                        output.append("/>")
+                    } else {
+                        output.append(">")
+                        stack.append(.closeTag(tagName))
+                        for child in children.reversed() {
+                            stack.append(.visit(child))
+                        }
+                    }
+                }
+            }
+        }
+
+        return output
+    }
+
+    private static func appendEscapedText(_ text: String, to output: inout String) {
+        let isPureNewlineWhitespace = !text.isEmpty
+            && text.allSatisfy({ $0.isWhitespace || $0.isNewline })
+            && text.utf8.contains(where: { $0 == 0x0A || $0 == 0x0D })
+
+        let needsEscaping = isPureNewlineWhitespace || text.utf8.contains { byte in
+            byte == 0x26 || byte == 0x3C || byte == 0x3E || byte == 0x22 || byte == 0x27
+        }
+        guard needsEscaping else {
+            output.append(text)
+            return
+        }
+
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&":
+                output.append("&amp;")
+            case "<":
+                output.append("&lt;")
+            case ">":
+                output.append("&gt;")
+            case "\"":
+                output.append("&quot;")
+            case "'":
+                output.append("&apos;")
+            case "\n" where isPureNewlineWhitespace:
+                output.append("&#10;")
+            case "\r" where isPureNewlineWhitespace:
+                output.append("&#13;")
+            default:
+                output.unicodeScalars.append(scalar)
+            }
+        }
+    }
+
+    private static func appendEscapedAttribute(_ value: String, to output: inout String) {
+        let needsEscaping = value.utf8.contains { byte in
+            byte == 0x26 || byte == 0x3C || byte == 0x3E || byte == 0x22 || byte == 0x27
+                || byte == 0x0A || byte == 0x0D || byte == 0x09
+        }
+        guard needsEscaping else {
+            output.append(value)
+            return
+        }
+
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "&":
+                output.append("&amp;")
+            case "<":
+                output.append("&lt;")
+            case ">":
+                output.append("&gt;")
+            case "\"":
+                output.append("&quot;")
+            case "'":
+                output.append("&apos;")
+            case "\n":
+                output.append("&#10;")
+            case "\r":
+                output.append("&#13;")
+            case "\t":
+                output.append("&#9;")
+            default:
+                output.unicodeScalars.append(scalar)
+            }
+        }
+    }
+}
+
 /// Tier 2 local VML mock host implementing ``FyreEngineHost`` with strict XML parsing,
 /// route dispatch, per-tab session history, live mutation commits, and input reflection.
 public final class LocalVMLMockHost: FyreEngineHost, Sendable {
@@ -695,7 +969,8 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         case navigation(FyreNavigationEvent)
         case dialog(FyreDialogRequest)
         case console(level: FyreConsoleLevel, message: String)
-        case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+        case navigationFailure(tabID: FyreTabID, failure: FyreNavigationFailure)
+        case connectionState(tabID: FyreTabID, state: FyreConnectionState)
         case fontFace(FyreFontFacePayload)
 
         var tabID: FyreTabID? {
@@ -708,7 +983,9 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 return request.tabID
             case .console, .fontFace:
                 return nil
-            case let .navigationFailure(tabID, _, _):
+            case let .navigationFailure(tabID, _):
+                return tabID
+            case let .connectionState(tabID, _):
                 return tabID
             }
         }
@@ -1527,6 +1804,18 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    private struct RouteFailureSpec: Sendable {
+        let statusCode: Int?
+        let message: String
+        let isOffline: Bool
+    }
+
+    private enum RouteResolution {
+        case vml(String)
+        case failure(FyreNavigationFailure)
+        case notFound
+    }
+
     private struct State: Sendable {
         weak var delegate: (any FyreHostDelegate)?
         var customFontResourceFetcher: (any FyreFontResourceFetcher)?
@@ -1536,6 +1825,11 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var tabs: [FyreTabID: TabState] = [:]
         var staticRoutes: [String: String] = [:]
         var dynamicRoutes: [String: NegotiatedRouteHandler] = [:]
+        var staticOfflineCachedRoutes: [String: String] = [:]
+        var dynamicOfflineCachedRoutes: [String: NegotiatedRouteHandler] = [:]
+        var failingRoutes: [String: RouteFailureSpec] = [:]
+        var isSimulatedOffline: Bool = false
+        var recordedReachabilityStates: [FyreReachabilityState] = []
         var inputHandlers: [InputHandler] = []
         var dialogResponseHandlers: [DialogResponseHandler] = []
         var clientProfileHandlers: [ClientProfileHandler] = []
@@ -1552,6 +1846,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     private static let fallbackURL: URL = URL(string: "about:blank") ?? URL(fileURLWithPath: "/")
+    private static let offlineErrorMessage = "The Internet connection appears to be offline."
 
     private let state: Mutex<State>
 
@@ -1566,6 +1861,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
             guard !state.isShutdown else { return nil }
             state.staticRoutes[path] = vml
+            state.failingRoutes.removeValue(forKey: path)
             return state.dynamicRoutes.removeValue(forKey: path)
         }
         withExtendedLifetime(evictedHandler) {}
@@ -1586,9 +1882,111 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
             guard !state.isShutdown else { return nil }
             state.staticRoutes.removeValue(forKey: path)
+            state.failingRoutes.removeValue(forKey: path)
             return state.dynamicRoutes.updateValue(handler, forKey: path)
         }
         withExtendedLifetime(evictedHandler) {}
+    }
+
+    /// Registers static VML content for `pathOrURL` that succeeds even while ``isSimulatedOffline``
+    /// is `true`, simulating a Crane Service Worker / Cache API offline hit.
+    public func registerOfflineCachedRoute(_ pathOrURL: String, vml: String) {
+        let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
+            state.staticOfflineCachedRoutes[pathOrURL] = vml
+            return state.dynamicOfflineCachedRoutes.removeValue(forKey: pathOrURL)
+        }
+        withExtendedLifetime(evictedHandler) {}
+    }
+
+    /// Registers a dynamic VML route served even while ``isSimulatedOffline`` is `true`
+    /// (simulating a Crane Service Worker / Cache API offline hit).
+    public func registerDynamicOfflineCachedRoute(
+        _ pathOrURL: String,
+        handler: @escaping @Sendable (URL) -> String
+    ) {
+        registerDynamicOfflineCachedRoute(pathOrURL) { url, _, _ in
+            handler(url)
+        }
+    }
+
+    /// Registers an RFC 9110 `Accept`-negotiated dynamic VML route served even while
+    /// ``isSimulatedOffline`` is `true` (simulating a Crane Service Worker / Cache API offline hit).
+    public func registerDynamicOfflineCachedRoute(
+        _ pathOrURL: String,
+        handler: @escaping NegotiatedRouteHandler
+    ) {
+        let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
+            state.staticOfflineCachedRoutes.removeValue(forKey: pathOrURL)
+            return state.dynamicOfflineCachedRoutes.updateValue(handler, forKey: pathOrURL)
+        }
+        withExtendedLifetime(evictedHandler) {}
+    }
+
+    /// Registers a deterministic failing route for `pathOrURL` so tests can trigger HTTP errors
+    /// (e.g. `statusCode: 500`) or explicit offline failures.
+    public func registerFailingRoute(
+        _ pathOrURL: String,
+        statusCode: Int? = nil,
+        message: String,
+        isOffline: Bool = false
+    ) {
+        let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
+            state.staticRoutes.removeValue(forKey: pathOrURL)
+            state.failingRoutes[pathOrURL] = RouteFailureSpec(
+                statusCode: statusCode,
+                message: message,
+                isOffline: isOffline
+            )
+            return state.dynamicRoutes.removeValue(forKey: pathOrURL)
+        }
+        withExtendedLifetime(evictedHandler) {}
+    }
+
+    /// Toggles simulated network offline mode on this mock host.
+    ///
+    /// While offline, only routes registered via ``registerOfflineCachedRoute(_:vml:)`` or
+    /// ``registerDynamicOfflineCachedRoute(_:handler:)`` succeed; all other navigations emit
+    /// a ``FyreNavigationFailure`` with `isOffline: true`.
+    public func setSimulatedOffline(_ offline: Bool) {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.isSimulatedOffline = offline
+        }
+    }
+
+    /// Whether simulated network offline mode is currently active.
+    public var isSimulatedOffline: Bool {
+        state.withLock { $0.isSimulatedOffline }
+    }
+
+    /// History of ``FyreReachabilityState`` snapshots delivered to ``setNetworkReachability(_:)``.
+    public var recordedReachabilityStates: [FyreReachabilityState] {
+        state.withLock { $0.recordedReachabilityStates }
+    }
+
+    /// Delivers a ``FyreConnectionState`` transition for `tabID` through the host's FIFO queue.
+    public func simulateConnectionState(tabID: FyreTabID, state connectionState: FyreConnectionState) {
+        let shouldDrain = state.withLock { state -> Bool in
+            guard !state.isShutdown, state.tabs[tabID] != nil else { return false }
+            return Self.enqueueDelivery(.connectionState(tabID: tabID, state: connectionState), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
+    }
+
+    /// Delivers a structured ``FyreNavigationFailure`` for `tabID` through the host's FIFO queue.
+    public func emitNavigationFailure(tabID: FyreTabID, failure: FyreNavigationFailure) {
+        let shouldDrain = state.withLock { state -> Bool in
+            guard !state.isShutdown, state.tabs[tabID] != nil else { return false }
+            return Self.enqueueDelivery(.navigationFailure(tabID: tabID, failure: failure), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
     }
 
     /// Registers a handler notified outside the host lock whenever ``setClientProfile(_:)`` updates
@@ -1650,6 +2048,44 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         presentationHint: FyrePresentationHint? = nil
     ) -> RenderCommit? {
         let targetURL = url ?? Self.fallbackURL
+        let offlineStatus: (isOpen: Bool, isOffline: Bool) = state.withLock { state in
+            guard !state.isShutdown, state.tabs[tabID] != nil else {
+                return (false, false)
+            }
+            return (true, state.isSimulatedOffline)
+        }
+        guard offlineStatus.isOpen else {
+            return nil
+        }
+
+        if offlineStatus.isOffline {
+            if let cachedVML = resolveOfflineCachedRoute(for: targetURL, tabID: tabID) {
+                return commitVML(
+                    cachedVML,
+                    into: tabID,
+                    url: targetURL,
+                    presentationHint: presentationHint,
+                    historyMode: .pushOrHint
+                )
+            }
+            let failure = FyreNavigationFailure(
+                url: targetURL,
+                message: Self.offlineErrorMessage,
+                statusCode: nil,
+                isOffline: true
+            )
+            let shouldDrain = state.withLock { state -> Bool in
+                guard !state.isShutdown, state.tabs[tabID] != nil else {
+                    return false
+                }
+                return Self.enqueueDelivery(.navigationFailure(tabID: tabID, failure: failure), in: &state)
+            }
+            if shouldDrain {
+                drainDeliveriesLoop()
+            }
+            return nil
+        }
+
         return commitVML(
             vml,
             into: tabID,
@@ -1817,8 +2253,16 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return
         }
 
-        let vml = resolveRoute(for: url, tabID: tabID)
-        guard let vml else {
+        switch resolveRoute(for: url, tabID: tabID) {
+        case let .vml(vml):
+            commitVML(
+                vml,
+                into: tabID,
+                url: url,
+                presentationHint: nil,
+                historyMode: .push(expectedGeneration: expectedGeneration)
+            )
+        case let .failure(failure):
             let shouldDrain = state.withLock { state -> Bool in
                 guard !state.isShutdown,
                       let tab = state.tabs[tabID],
@@ -1826,26 +2270,35 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     return false
                 }
                 return Self.enqueueDelivery(
-                    .navigationFailure(
-                        tabID: tabID,
-                        url: url,
-                        errorDescription: "No VML route registered for \(url.absoluteString)"
-                    ),
+                    .navigationFailure(tabID: tabID, failure: failure),
                     in: &state
                 )
             }
             if shouldDrain {
                 drainDeliveriesLoop()
             }
-            return
+        case .notFound:
+            let failure = FyreNavigationFailure(
+                url: url,
+                message: "No VML route registered for \(url.absoluteString)",
+                statusCode: nil,
+                isOffline: false
+            )
+            let shouldDrain = state.withLock { state -> Bool in
+                guard !state.isShutdown,
+                      let tab = state.tabs[tabID],
+                      tab.historyGeneration == expectedGeneration else {
+                    return false
+                }
+                return Self.enqueueDelivery(
+                    .navigationFailure(tabID: tabID, failure: failure),
+                    in: &state
+                )
+            }
+            if shouldDrain {
+                drainDeliveriesLoop()
+            }
         }
-        commitVML(
-            vml,
-            into: tabID,
-            url: url,
-            presentationHint: nil,
-            historyMode: .push(expectedGeneration: expectedGeneration)
-        )
     }
 
     public func reload(tabID: FyreTabID) async {
@@ -1863,18 +2316,40 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return
         }
 
-        let routeVML = resolveRoute(for: target.entry.url, tabID: tabID)
-        let vmlToLoad = routeVML ?? target.entry.vml
-        commitVML(
-            vmlToLoad,
-            into: tabID,
-            url: target.entry.url,
-            presentationHint: Self.preservedModalHint(from: target.entry.presentationHint),
-            historyMode: .reloadCurrent(
-                expectedGeneration: target.expectedGeneration,
-                expectedEntryKey: target.entry.key
-            )
+        let reloadMode = HistoryMode.reloadCurrent(
+            expectedGeneration: target.expectedGeneration,
+            expectedEntryKey: target.entry.key
         )
+        switch resolveRoute(for: target.entry.url, tabID: tabID) {
+        case let .vml(routeVML):
+            commitVML(
+                routeVML,
+                into: tabID,
+                url: target.entry.url,
+                presentationHint: Self.preservedModalHint(from: target.entry.presentationHint),
+                historyMode: reloadMode
+            )
+        case let .failure(failure):
+            let shouldDrain = state.withLock { state -> Bool in
+                guard !state.isShutdown,
+                      let tab = state.tabs[tabID],
+                      tab.canCommit(historyMode: reloadMode) else {
+                    return false
+                }
+                return Self.enqueueDelivery(.navigationFailure(tabID: tabID, failure: failure), in: &state)
+            }
+            if shouldDrain {
+                drainDeliveriesLoop()
+            }
+        case .notFound:
+            commitVML(
+                target.entry.vml,
+                into: tabID,
+                url: target.entry.url,
+                presentationHint: Self.preservedModalHint(from: target.entry.presentationHint),
+                historyMode: reloadMode
+            )
+        }
     }
 
     public func goBack(tabID: FyreTabID) async {
@@ -2041,6 +2516,13 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    public func setNetworkReachability(_ reachability: FyreReachabilityState) async {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.recordedReachabilityStates.append(reachability)
+        }
+    }
+
     public func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async {
         state.withLock { state in
             guard !state.isShutdown else { return }
@@ -2132,39 +2614,48 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
-    private func resolveRoute(for url: URL, tabID: FyreTabID? = nil) -> String? {
+    private static func candidateRouteKeys(for url: URL) -> [String] {
+        let fullKey = url.absoluteString
+        let rawPath = url.path.isEmpty ? "/" : url.path
+        if rawPath.count > 1 && rawPath.hasSuffix("/") {
+            return [fullKey, rawPath, String(rawPath.dropLast())]
+        }
+        return [fullKey, rawPath]
+    }
+
+    private func invokeNegotiatedHandler(
+        _ handler: NegotiatedRouteHandler,
+        url: URL,
+        profile: FyreClientProfile,
+        acceptHeader: String
+    ) -> String {
+        let parsed = FyreAcceptHeader.parse(acceptHeader, fallbackProfile: profile)
+            ?? FyreAcceptHeader(
+                rawHeader: acceptHeader,
+                mediaType: FyreMediaType.swiftUIVML,
+                quality: 1.0,
+                parameters: Dictionary(uniqueKeysWithValues: profile.orderedParameters),
+                profile: profile
+            )
+        return handler(url, acceptHeader, parsed)
+    }
+
+    private func resolveOfflineCachedRoute(for url: URL, tabID: FyreTabID? = nil) -> String? {
+        let candidateKeys = Self.candidateRouteKeys(for: url)
         let (dynamicHandler, staticVML, profile) = state.withLock {
             state -> (NegotiatedRouteHandler?, String?, FyreClientProfile) in
             let currentProfile = state.clientProfile
             guard !state.isShutdown else {
                 return (nil, nil, currentProfile)
             }
-            let fullKey = url.absoluteString
-            if let handler = state.dynamicRoutes[fullKey] {
-                return (handler, nil, currentProfile)
-            }
-            if let vml = state.staticRoutes[fullKey] {
-                return (nil, vml, currentProfile)
-            }
-
-            let rawPath = url.path.isEmpty ? "/" : url.path
-            if let handler = state.dynamicRoutes[rawPath] {
-                return (handler, nil, currentProfile)
-            }
-            if let vml = state.staticRoutes[rawPath] {
-                return (nil, vml, currentProfile)
-            }
-
-            if rawPath.count > 1 && rawPath.hasSuffix("/") {
-                let trimmed = String(rawPath.dropLast())
-                if let handler = state.dynamicRoutes[trimmed] {
+            for key in candidateKeys {
+                if let handler = state.dynamicOfflineCachedRoutes[key] {
                     return (handler, nil, currentProfile)
                 }
-                if let vml = state.staticRoutes[trimmed] {
+                if let vml = state.staticOfflineCachedRoutes[key] {
                     return (nil, vml, currentProfile)
                 }
             }
-
             return (nil, nil, currentProfile)
         }
 
@@ -2177,17 +2668,92 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
 
         if let dynamicHandler {
-            let parsed = FyreAcceptHeader.parse(acceptHeader, fallbackProfile: profile)
-                ?? FyreAcceptHeader(
-                    rawHeader: acceptHeader,
-                    mediaType: FyreMediaType.swiftUIVML,
-                    quality: 1.0,
-                    parameters: Dictionary(uniqueKeysWithValues: profile.orderedParameters),
-                    profile: profile
-                )
-            return dynamicHandler(url, acceptHeader, parsed)
+            return invokeNegotiatedHandler(dynamicHandler, url: url, profile: profile, acceptHeader: acceptHeader)
         }
         return staticVML
+    }
+
+    private func resolveRoute(for url: URL, tabID: FyreTabID? = nil) -> RouteResolution {
+        let candidateKeys = Self.candidateRouteKeys(for: url)
+        let (dynamicHandler, staticVML, failureSpec, isOffline, profile) = state.withLock {
+            state -> (NegotiatedRouteHandler?, String?, RouteFailureSpec?, Bool, FyreClientProfile) in
+            let currentProfile = state.clientProfile
+            guard !state.isShutdown else {
+                return (nil, nil, nil, false, currentProfile)
+            }
+            if state.isSimulatedOffline {
+                for key in candidateKeys {
+                    if let handler = state.dynamicOfflineCachedRoutes[key] {
+                        return (handler, nil, nil, true, currentProfile)
+                    }
+                    if let vml = state.staticOfflineCachedRoutes[key] {
+                        return (nil, vml, nil, true, currentProfile)
+                    }
+                }
+                return (nil, nil, nil, true, currentProfile)
+            }
+
+            for key in candidateKeys {
+                if let spec = state.failingRoutes[key] {
+                    return (nil, nil, spec, false, currentProfile)
+                }
+                if let handler = state.dynamicRoutes[key] {
+                    return (handler, nil, nil, false, currentProfile)
+                }
+                if let vml = state.staticRoutes[key] {
+                    return (nil, vml, nil, false, currentProfile)
+                }
+            }
+
+            // Fallback to offline-cached routes while online if no dedicated online route exists.
+            for key in candidateKeys {
+                if let handler = state.dynamicOfflineCachedRoutes[key] {
+                    return (handler, nil, nil, false, currentProfile)
+                }
+                if let vml = state.staticOfflineCachedRoutes[key] {
+                    return (nil, vml, nil, false, currentProfile)
+                }
+            }
+
+            return (nil, nil, nil, false, currentProfile)
+        }
+
+        let acceptHeader = profile.acceptHeaderValue
+        if let tabID {
+            state.withLock { state in
+                guard !state.isShutdown else { return }
+                state.tabs[tabID]?.lastRequestAcceptHeader = acceptHeader
+            }
+        }
+
+        if let failureSpec {
+            return .failure(
+                FyreNavigationFailure(
+                    url: url,
+                    message: failureSpec.message,
+                    statusCode: failureSpec.statusCode,
+                    isOffline: failureSpec.isOffline
+                )
+            )
+        }
+
+        if let dynamicHandler {
+            return .vml(invokeNegotiatedHandler(dynamicHandler, url: url, profile: profile, acceptHeader: acceptHeader))
+        }
+        if let staticVML {
+            return .vml(staticVML)
+        }
+        if isOffline {
+            return .failure(
+                FyreNavigationFailure(
+                    url: url,
+                    message: Self.offlineErrorMessage,
+                    statusCode: nil,
+                    isOffline: true
+                )
+            )
+        }
+        return .notFound
     }
 
     private func traverseHistory(tabID: FyreTabID, delta: Int) {
@@ -2266,7 +2832,15 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 }
                 let d1 = Self.enqueueDelivery(.console(level: .error, message: description), in: &state)
                 let d2 = Self.enqueueDelivery(
-                    .navigationFailure(tabID: tabID, url: url, errorDescription: description),
+                    .navigationFailure(
+                        tabID: tabID,
+                        failure: FyreNavigationFailure(
+                            url: url,
+                            message: description,
+                            statusCode: nil,
+                            isOffline: false
+                        )
+                    ),
                     in: &state
                 )
                 return d1 || d2
@@ -2521,8 +3095,10 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 currentDelegate.hostDidRequestDialog(request)
             case let .console(level, message):
                 currentDelegate.hostDidEmitConsole(level: level, message: message)
-            case let .navigationFailure(tabID, url, errorDescription):
-                currentDelegate.hostDidFailNavigation(tabID: tabID, url: url, errorDescription: errorDescription)
+            case let .navigationFailure(tabID, failure):
+                currentDelegate.hostDidFailNavigation(tabID: tabID, failure: failure)
+            case let .connectionState(tabID, connectionState):
+                currentDelegate.hostDidChangeConnectionState(tabID: tabID, state: connectionState)
             case let .fontFace(payload):
                 currentDelegate.hostDidDeclareFontFace(payload)
             }

@@ -42,6 +42,11 @@ public struct NodeView: View {
         "Section", "Group", "GridRow",
         "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu",
         "TableRow", "TableColumn", "NamespaceContext", "FontFace",
+        "vml", "body", "head", "Style",
+    ]
+
+    private static let nonVisualDocumentTags: Set<String> = [
+        "head", "Style", "script", "style",
     ]
 
     public let node: FyreNode
@@ -99,8 +104,28 @@ public struct NodeView: View {
     @ViewBuilder
     private var elementBody: some View {
         switch node.tagName {
-        case "head", "script", "style":
+        case "head", "Style", "script", "style":
             EmptyView()
+        case "vml":
+            if let bodyNode = node.children.first(where: { $0.kind == .element && $0.tagName == "body" }) {
+                NodeView(node: bodyNode)
+            } else {
+                let renderable = node.renderableNonTemplateChildren().filter { child in
+                    !(child.kind == .element && Self.nonVisualDocumentTags.contains(child.tagName))
+                }
+                ForEach(FyreNode.disambiguatedChildren(renderable)) { item in
+                    NodeView(node: item.node)
+                }
+            }
+        case "body":
+            if let explicitID = node.explicitID, !explicitID.isEmpty {
+                node.childrenViews()
+                    .environment(\.fyreStackAxis, nil)
+                    .id(explicitID)
+            } else {
+                node.childrenViews()
+                    .environment(\.fyreStackAxis, nil)
+            }
         case "NavigationStack":
             // Never wrap <NavigationStack> in `.id(explicitID)` — toggling or changing
             // its `id` attribute would tear down SwiftUI's NavigationStack state.

@@ -115,6 +115,22 @@ public final class FyreTabSession: Identifiable {
     /// URL of the most recent failed navigation, used by Retry actions and cleared on success.
     public private(set) var lastFailedNavigationURL: URL?
 
+    /// Live connection and loading lifecycle state for this tab session.
+    public private(set) var connectionState: FyreConnectionState = .launch
+
+    /// Structured metadata for the most recent navigation failure, cleared on successful navigation.
+    public private(set) var lastNavigationFailure: FyreNavigationFailure?
+
+    /// Canonical origin key (e.g. `https://example.com`) associated with this tab session,
+    /// used to scope persisted VML §3.3 `<head>` lifecycle templates.
+    public private(set) var activeOrigin: String?
+
+    /// Whether the current document root contains a committed renderable `<body>` (or bare VML view tree).
+    public private(set) var hasRenderedBody: Bool = false
+
+    /// External `<Style url="...">` (VSS) stylesheet URLs parsed from `<head>`, in document order.
+    public private(set) var headStyleURLs: [String] = []
+
     /// Whether at least one `NavigationStack` destination view is currently mounted for this session.
     public private(set) var hasMountedDestination: Bool = false
 
@@ -161,6 +177,18 @@ public final class FyreTabSession: Identifiable {
     private var pendingGeometryUpdates: [FyreNodeID: PendingGeometryUpdate] = [:]
     @ObservationIgnored
     private var triggeredFontFaceDescriptors: [FyreNodeID: FyreFontFaceDescriptor] = [:]
+
+    @ObservationIgnored
+    private var triggeredHeadFontFaceDescriptors: Set<FyreFontFaceDescriptor> = []
+
+    @ObservationIgnored
+    private var headFontLoadTasks: [UUID: Task<Void, Never>] = [:]
+
+    @ObservationIgnored
+    private var pendingHeadTemplatesWithoutOrigin: FyreLifecycleTemplateSet?
+
+    @ObservationIgnored
+    private var loggedHeadStyleURLs: Set<String> = []
 
     @ObservationIgnored
     private var geometryFlushPending: Bool = false
@@ -292,6 +320,22 @@ public final class FyreTabSession: Identifiable {
         geometryFlushPending = false
         pendingGeometryUpdates.removeAll(keepingCapacity: false)
         triggeredFontFaceDescriptors.removeAll(keepingCapacity: false)
+        triggeredHeadFontFaceDescriptors.removeAll(keepingCapacity: false)
+        if !headFontLoadTasks.isEmpty {
+            let tasks = Array(headFontLoadTasks.values)
+            headFontLoadTasks.removeAll(keepingCapacity: false)
+            for task in tasks {
+                task.cancel()
+            }
+        }
+        pendingHeadTemplatesWithoutOrigin = nil
+        loggedHeadStyleURLs.removeAll(keepingCapacity: false)
+        if lastNavigationFailure != nil {
+            lastNavigationFailure = nil
+        }
+        if !headStyleURLs.isEmpty {
+            headStyleURLs = []
+        }
         if trackedGeometryCount != 0 {
             trackedGeometryCount = 0
         }
@@ -364,6 +408,42 @@ public final class FyreTabSession: Identifiable {
 
     // MARK: - Engine-Inbound Handlers
 
+    /// Associates this tab session with its initial navigation origin and preloads any
+    /// persisted VML §3.3 `<head>` lifecycle templates for that origin.
+    func setInitialOrigin(for url: URL?) {
+        guard !isInvalidated else { return }
+        if let origin = FyreLifecycleTemplateStore.originKey(for: url) {
+            if activeOrigin != origin {
+                activeOrigin = origin
+            }
+            engine.lifecycleTemplates.preloadOrigin(origin)
+            if let pending = pendingHeadTemplatesWithoutOrigin {
+                pendingHeadTemplatesWithoutOrigin = nil
+                engine.lifecycleTemplates.updateRemoteTemplates(pending, forOrigin: origin)
+            }
+        }
+        if url != nil && !hasRenderedBody && connectionState != .connecting {
+            connectionState = .connecting
+        }
+    }
+
+    /// Applies an explicit host-reported connection/loading lifecycle state transition.
+    func receiveConnectionState(_ state: FyreConnectionState) {
+        guard !isInvalidated else { return }
+        if connectionState != state {
+            connectionState = state
+        }
+        if case let .error(failure) = state {
+            lastNavigationFailure = failure
+            lastNavigationError = failure.message
+            lastFailedNavigationURL = failure.url
+            if activeOrigin == nil, let origin = FyreLifecycleTemplateStore.originKey(for: failure.url) {
+                activeOrigin = origin
+                engine.lifecycleTemplates.preloadOrigin(origin)
+            }
+        }
+    }
+
     func receiveCommit(_ commit: RenderCommit) {
         guard !isInvalidated else { return }
 
@@ -396,6 +476,7 @@ public final class FyreTabSession: Identifiable {
             if isFreshReset {
                 pendingGeometryUpdates.removeAll(keepingCapacity: true)
                 triggeredFontFaceDescriptors.removeAll(keepingCapacity: true)
+                triggeredHeadFontFaceDescriptors.removeAll(keepingCapacity: true)
                 lastHoverStateByNode.removeAll(keepingCapacity: true)
                 if latestScrollCommand != nil {
                     latestScrollCommand = nil
@@ -447,6 +528,60 @@ public final class FyreTabSession: Identifiable {
             }
             processFontFaceDeclarations(from: commit)
 
+            let previouslyHadRenderedBody = hasRenderedBody
+            let bodyRendered = Self.containsRenderableBody(in: store.root)
+            if hasRenderedBody != bodyRendered {
+                hasRenderedBody = bodyRendered
+            }
+
+            if let root = store.root {
+                let currentBaseURL = navigation.activeSheet?.url
+                    ?? navigation.activeFullScreenCover?.url
+                    ?? navigation.path.last?.url
+                    ?? navigation.rootEntry?.url
+                let headResult = FyreLifecycleTemplateSet.extractHead(from: root, baseURL: currentBaseURL)
+                if !headResult.templates.isEmpty {
+                    if let origin = activeOrigin {
+                        pendingHeadTemplatesWithoutOrigin = nil
+                        engine.lifecycleTemplates.updateRemoteTemplates(headResult.templates, forOrigin: origin)
+                    } else {
+                        pendingHeadTemplatesWithoutOrigin = headResult.templates
+                    }
+                }
+
+                for descriptor in headResult.fontFaces {
+                    triggerHeadFontFaceIfNeeded(descriptor)
+                }
+
+                if headStyleURLs != headResult.styleURLs {
+                    headStyleURLs = headResult.styleURLs
+                    if !headResult.styleURLs.isEmpty {
+                        let unseen = headResult.styleURLs.filter { loggedHeadStyleURLs.insert($0).inserted }
+                        if !unseen.isEmpty {
+                            FyreLoggers.dom.info(
+                                "Parsed external <Style> (VSS) reference(s) from <head>: \(unseen.joined(separator: ", "), privacy: .public)"
+                            )
+                        }
+                    }
+                }
+            } else if !headStyleURLs.isEmpty {
+                headStyleURLs = []
+            }
+
+            if bodyRendered {
+                // Clear stale launch/connecting state (or recover on a fresh/first body commit)
+                // even when NWPathMonitor reports offline — e.g. a PWA Service Worker cache hit.
+                if isFreshReset
+                    || !previouslyHadRenderedBody
+                    || connectionState == .launch
+                    || connectionState == .connecting
+                {
+                    if connectionState != .connected {
+                        connectionState = .connected
+                    }
+                }
+            }
+
         case .sequenceGap(let expected, let received):
             pendingOutgoingSnapshot = nil
             awaitingResyncReset = true
@@ -466,14 +601,66 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
+    /// Iteratively determines whether `root` contains a committed renderable `<body>`
+    /// (including an explicit empty `<body></body>`) or a bare VML view/text tree.
+    static func containsRenderableBody(in root: FyreNode?) -> Bool {
+        guard let root else { return false }
+        var stack: [FyreNode] = [root]
+        while let node = stack.popLast() {
+            switch node.kind {
+            case .document, .documentFragment:
+                for child in node.children.reversed() {
+                    stack.append(child)
+                }
+            case .element:
+                switch node.tagName {
+                case "vml":
+                    for child in node.children.reversed() {
+                        stack.append(child)
+                    }
+                case "body":
+                    return true
+                case "head", "Style", "script", "style":
+                    continue
+                default:
+                    return true
+                }
+            case .text:
+                if !node.textValue.allSatisfy({ $0.isWhitespace || $0.isNewline }) {
+                    return true
+                }
+            case .comment, .documentType, .template:
+                continue
+            }
+        }
+        return false
+    }
+
     func receiveNavigation(_ event: FyreNavigationEvent) {
         guard !isInvalidated else { return }
 
+        if let origin = FyreLifecycleTemplateStore.originKey(for: event.url) {
+            if activeOrigin != origin {
+                activeOrigin = origin
+            }
+            engine.lifecycleTemplates.preloadOrigin(origin)
+            if let pending = pendingHeadTemplatesWithoutOrigin {
+                pendingHeadTemplatesWithoutOrigin = nil
+                engine.lifecycleTemplates.updateRemoteTemplates(pending, forOrigin: origin)
+            }
+        }
+
+        if lastNavigationFailure != nil {
+            lastNavigationFailure = nil
+        }
         if lastNavigationError != nil {
             lastNavigationError = nil
         }
         if lastFailedNavigationURL != nil {
             lastFailedNavigationURL = nil
+        }
+        if hasRenderedBody && connectionState != .connected {
+            connectionState = .connected
         }
 
         let previousPathEntries = navigation.path
@@ -552,6 +739,32 @@ public final class FyreTabSession: Identifiable {
         )
     }
 
+    private func triggerHeadFontFaceIfNeeded(_ descriptor: FyreFontFaceDescriptor) {
+        guard !triggeredFontFaceDescriptors.values.contains(descriptor),
+              triggeredHeadFontFaceDescriptors.insert(descriptor).inserted
+        else {
+            return
+        }
+        let taskID = UUID()
+        let registry = engine.fontRegistry
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.headFontLoadTasks.removeValue(forKey: taskID)
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                _ = try await registry.loadFont(descriptor)
+            } catch is CancellationError {
+                return
+            } catch {
+                FyreLoggers.media.warning(
+                    "Head <FontFace> '\(descriptor.family, privacy: .public)' failed: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        headFontLoadTasks[taskID] = task
+    }
+
     func receiveDialog(_ request: FyreDialogRequest) {
         guard !isInvalidated else {
             let host = engine.host
@@ -573,22 +786,51 @@ public final class FyreTabSession: Identifiable {
         }
     }
 
-    func receiveNavigationFailure(url: URL, errorDescription: String) {
+    func receiveNavigationFailure(_ failure: FyreNavigationFailure) {
         guard !isInvalidated else { return }
 
         pendingOutgoingSnapshot = nil
         awaitingResyncReset = false
         navigation.cancelPendingUserPop()
 
-        lastFailedNavigationURL = url
-        lastNavigationError = errorDescription
+        lastNavigationFailure = failure
+        lastFailedNavigationURL = failure.url
+        lastNavigationError = failure.message
+
+        if activeOrigin == nil, let origin = FyreLifecycleTemplateStore.originKey(for: failure.url) {
+            activeOrigin = origin
+            engine.lifecycleTemplates.preloadOrigin(origin)
+            if let pending = pendingHeadTemplatesWithoutOrigin {
+                pendingHeadTemplatesWithoutOrigin = nil
+                engine.lifecycleTemplates.updateRemoteTemplates(pending, forOrigin: origin)
+            }
+        }
+
+        let nextState: FyreConnectionState = failure.isOffline
+            ? .disconnected(reason: failure.message)
+            : .error(failure)
+        if connectionState != nextState {
+            connectionState = nextState
+        }
+
         FyreDiagnostics.emit(
             severity: .error,
             category: .navigation,
             code: "FYRE-NAV-003",
-            message: "Navigation failed for '\(url.absoluteString)': \(errorDescription)",
+            message: "Navigation failed for '\(failure.url.absoluteString)': \(failure.message)",
             hint: "Verify the route is registered/reachable and returns well-formed VML markup.",
             session: self
+        )
+    }
+
+    func receiveNavigationFailure(url: URL, errorDescription: String) {
+        receiveNavigationFailure(
+            FyreNavigationFailure(
+                url: url,
+                message: errorDescription,
+                statusCode: nil,
+                isOffline: false
+            )
         )
     }
 
@@ -890,6 +1132,17 @@ public final class FyreTabSession: Identifiable {
 
     /// Navigates this tab to `url`.
     public func navigate(to url: URL) {
+        if !isInvalidated, !hasRenderedBody {
+            if let origin = FyreLifecycleTemplateStore.originKey(for: url) {
+                if activeOrigin != origin {
+                    activeOrigin = origin
+                }
+                engine.lifecycleTemplates.preloadOrigin(origin)
+            }
+            if connectionState != .connecting {
+                connectionState = .connecting
+            }
+        }
         let host = engine.host
         let tabID = id
         enqueueOutbound {
@@ -929,6 +1182,9 @@ public final class FyreTabSession: Identifiable {
 
     /// Reloads the current page in this tab.
     public func reload() {
+        if !isInvalidated, !hasRenderedBody, connectionState != .connecting {
+            connectionState = .connecting
+        }
         let host = engine.host
         let tabID = id
         enqueueOutbound {
@@ -1300,11 +1556,19 @@ public final class FyreTabSession: Identifiable {
         debugDiagnostics.removeAll()
     }
 
-    /// Clears ``lastNavigationError`` and ``lastFailedNavigationURL`` (for example,
-    /// when the user dismisses an inline error banner).
+    /// Clears ``lastNavigationError``, ``lastNavigationFailure``, and ``lastFailedNavigationURL``
+    /// (for example, when the user dismisses an inline error banner).
     public func clearNavigationError() {
         lastNavigationError = nil
         lastFailedNavigationURL = nil
+        lastNavigationFailure = nil
+        if hasRenderedBody {
+            if connectionState != .connected {
+                connectionState = .connected
+            }
+        } else if case .error = connectionState {
+            connectionState = .launch
+        }
     }
 
     /// Schedules ``recordDiagnostic(_:category:severity:code:hint:logToOSLog:)`` asynchronously

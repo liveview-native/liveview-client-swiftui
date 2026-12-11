@@ -60,7 +60,8 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         case navigation(FyreNavigationEvent)
         case dialog(FyreDialogRequest)
         case console(level: FyreConsoleLevel, message: String)
-        case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+        case navigationFailure(tabID: FyreTabID, failure: FyreNavigationFailure)
+        case connectionState(tabID: FyreTabID, state: FyreConnectionState)
         case fontFace(FyreFontFacePayload)
 
         var tabID: FyreTabID? {
@@ -73,7 +74,9 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
                 return request.tabID
             case .console, .fontFace:
                 return nil
-            case let .navigationFailure(tabID, _, _):
+            case let .navigationFailure(tabID, _):
+                return tabID
+            case let .connectionState(tabID, _):
                 return tabID
             }
         }
@@ -210,6 +213,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         var layoutUpdateCount: Int = 0
         var preferencesHistory: [FyreUserPreferences] = []
         var clientProfileHistory: [FyreClientProfile] = []
+        var recordedReachabilityStates: [FyreReachabilityState] = []
         var memoryPressureEvents: [FyreMemoryPressureLevel] = []
         var flushStorageCount: Int = 0
         var registeredCapabilities: [String: any FyreCapabilityProvider] = [:]
@@ -471,6 +475,13 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    public func setNetworkReachability(_ reachability: FyreReachabilityState) async {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.recordedReachabilityStates.append(reachability)
+        }
+    }
+
     public func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async {
         state.withLock { state in
             guard !state.isShutdown else { return }
@@ -550,6 +561,10 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
 
     public var clientProfileHistory: [FyreClientProfile] {
         state.withLock { $0.clientProfileHistory }
+    }
+
+    public var recordedReachabilityStates: [FyreReachabilityState] {
+        state.withLock { $0.recordedReachabilityStates }
     }
 
     public var memoryPressureEvents: [FyreMemoryPressureLevel] {
@@ -661,12 +676,39 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
     }
 
     public func emitNavigationFailure(tabID: FyreTabID, url: URL, errorDescription: String) {
+        emitNavigationFailure(
+            tabID: tabID,
+            failure: FyreNavigationFailure(
+                url: url,
+                message: errorDescription,
+                statusCode: nil,
+                isOffline: false
+            )
+        )
+    }
+
+    public func emitNavigationFailure(tabID: FyreTabID, failure: FyreNavigationFailure) {
         let shouldDrain = state.withLock { state -> Bool in
             guard !state.isShutdown, state.openTabSet.contains(tabID) else {
                 return false
             }
             return Self.enqueueDelivery(
-                .navigationFailure(tabID: tabID, url: url, errorDescription: errorDescription),
+                .navigationFailure(tabID: tabID, failure: failure),
+                in: &state
+            )
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
+    }
+
+    public func emitConnectionState(tabID: FyreTabID, state connectionState: FyreConnectionState) {
+        let shouldDrain = state.withLock { state -> Bool in
+            guard !state.isShutdown, state.openTabSet.contains(tabID) else {
+                return false
+            }
+            return Self.enqueueDelivery(
+                .connectionState(tabID: tabID, state: connectionState),
                 in: &state
             )
         }
@@ -691,6 +733,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.layoutUpdateCount = 0
             state.preferencesHistory.removeAll()
             state.clientProfileHistory.removeAll()
+            state.recordedReachabilityStates.removeAll()
             state.memoryPressureEvents.removeAll()
             state.flushStorageCount = 0
         }
@@ -761,8 +804,10 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
                 currentDelegate.hostDidRequestDialog(request)
             case let .console(level, message):
                 currentDelegate.hostDidEmitConsole(level: level, message: message)
-            case let .navigationFailure(tabID, url, errorDescription):
-                currentDelegate.hostDidFailNavigation(tabID: tabID, url: url, errorDescription: errorDescription)
+            case let .navigationFailure(tabID, failure):
+                currentDelegate.hostDidFailNavigation(tabID: tabID, failure: failure)
+            case let .connectionState(tabID, connectionState):
+                currentDelegate.hostDidChangeConnectionState(tabID: tabID, state: connectionState)
             case let .fontFace(payload):
                 currentDelegate.hostDidDeclareFontFace(payload)
             }

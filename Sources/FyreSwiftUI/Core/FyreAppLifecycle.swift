@@ -1127,9 +1127,9 @@ public enum FyreReconnectPolicy {
 
     /// Handles an offline -> online transition for `session`.
     ///
-    /// Automatically retries ``FyreTabSession/lastFailedNavigationURL`` or reloads whenever
-    /// `session.lastNavigationError != nil` (or `session.lastFailedNavigationURL != nil`),
-    /// or whenever `autoReloadOnReconnect` is `true`.
+    /// Automatically retries ``FyreTabSession/lastFailedNavigationURL``, reloads errored or
+    /// disconnected sessions, or reloads healthy connected sessions ONLY when
+    /// `autoReloadOnReconnect` is explicitly `true` (preserving offline-first PWA state).
     @discardableResult
     public static func handleReconnect(
         session: FyreTabSession,
@@ -1142,7 +1142,24 @@ public enum FyreReconnectPolicy {
             session.navigate(to: failedURL)
             return true
         }
-        if session.lastNavigationError != nil || autoReloadOnReconnect {
+        if session.lastNavigationError != nil || session.lastNavigationFailure != nil {
+            FyreLoggers.network.info(
+                "Connection restored; auto-reloading session \(session.id) after navigation error"
+            )
+            session.reload()
+            return true
+        }
+        switch session.connectionState {
+        case .disconnected, .error:
+            FyreLoggers.network.info(
+                "Connection restored; auto-reloading disconnected/errored session \(session.id)"
+            )
+            session.reload()
+            return true
+        case .launch, .connecting, .connected:
+            break
+        }
+        if autoReloadOnReconnect {
             FyreLoggers.network.info(
                 "Connection restored; auto-reloading session \(session.id)"
             )
@@ -1154,24 +1171,31 @@ public enum FyreReconnectPolicy {
 }
 
 /// Non-blocking top banner rendered cleanly while ``FyreReachabilityMonitor/isConnected`` is
-/// `false`, displaying `"Offline — waiting for connection"` with a manual **Retry** button
-/// and automatically retrying failed navigations (or reloading) on offline -> online transitions.
+/// `false` and the session is not already serving a connected offline-first PWA body or custom
+/// VML §3.3 `<template rel="disconnected">` overlay.
+///
+/// Always keeps a zero-sized observer mounted to start `reachability`, forward snapshots to
+/// `session.engine.setNetworkReachability(_:)`, and auto-retry failed or disconnected sessions
+/// on offline -> online transitions.
 @MainActor
 public struct FyreOfflineBannerView: View {
     public let session: FyreTabSession
     public let reachability: FyreReachabilityMonitor
     public let autoReloadOnReconnect: Bool
+    public let showWhenConnected: Bool
     public let onRetry: (@MainActor () -> Void)?
 
     public init(
         session: FyreTabSession,
         reachability: FyreReachabilityMonitor,
-        autoReloadOnReconnect: Bool = true,
+        autoReloadOnReconnect: Bool = false,
+        showWhenConnected: Bool = false,
         onRetry: (@MainActor () -> Void)? = nil
     ) {
         self.session = session
         self.reachability = reachability
         self.autoReloadOnReconnect = autoReloadOnReconnect
+        self.showWhenConnected = showWhenConnected
         self.onRetry = onRetry
     }
 
@@ -1185,10 +1209,26 @@ public struct FyreOfflineBannerView: View {
         }
     }
 
+    private var shouldShowBanner: Bool {
+        let _ = session.engine.lifecycleTemplates.revision
+        guard !reachability.isConnected else { return false }
+        let shouldSurfaceOffline = showWhenConnected
+            || session.connectionState != .connected
+            || !session.hasRenderedBody
+        guard shouldSurfaceOffline else { return false }
+        let hasCustomDisconnectedTemplate = session.engine.lifecycleTemplates.template(
+            for: .disconnected,
+            origin: session.activeOrigin
+        ) != nil
+        return !hasCustomDisconnectedTemplate
+    }
+
     public var body: some View {
-        // Keep a zero-sized concrete observer node mounted at all times so `onAppear` and
-        // `onChange(of: reconnectRevision)` fire reliably even while initially online and
-        // at the exact moment `isConnected` flips from `false` to `true`.
+        let currentReachability = reachability.currentSnapshot
+
+        // Keep a zero-sized concrete observer node mounted at all times so `onAppear`,
+        // `onChange(of: currentReachability)`, and `onChange(of: reconnectRevision)` fire
+        // reliably even while initially online and at the exact moment `isConnected` flips.
         SwiftUI.ZStack(alignment: .top) {
             SwiftUI.Color.clear
                 .frame(width: 0, height: 0)
@@ -1196,6 +1236,10 @@ public struct FyreOfflineBannerView: View {
                 .accessibilityHidden(true)
                 .onAppear {
                     reachability.startIfNeeded()
+                    session.engine.setNetworkReachability(reachability.currentSnapshot)
+                }
+                .onChange(of: currentReachability) { _, newSnapshot in
+                    session.engine.setNetworkReachability(newSnapshot)
                 }
                 .onChange(of: reachability.reconnectRevision) { _, _ in
                     _ = FyreReconnectPolicy.handleReconnect(
@@ -1204,7 +1248,7 @@ public struct FyreOfflineBannerView: View {
                     )
                 }
 
-            if !reachability.isConnected {
+            if shouldShowBanner {
                 SwiftUI.HStack(spacing: 10) {
                     SwiftUI.Image(systemName: "wifi.slash")
                         .foregroundStyle(.orange)
@@ -1240,12 +1284,32 @@ public struct FyreOfflineBannerView: View {
 /// opened a ``FyreTabSession`` (for example, when initial tab creation failed while offline).
 @MainActor
 struct FyreStartupOfflineBannerView: View {
+    let engine: FyreEngine
     let reachability: FyreReachabilityMonitor
     let hasStartupError: Bool
     let autoReloadOnReconnect: Bool
+    let suppressBanner: Bool
     let onRetry: @MainActor () -> Void
 
+    init(
+        engine: FyreEngine,
+        reachability: FyreReachabilityMonitor,
+        hasStartupError: Bool,
+        autoReloadOnReconnect: Bool,
+        suppressBanner: Bool = false,
+        onRetry: @escaping @MainActor () -> Void
+    ) {
+        self.engine = engine
+        self.reachability = reachability
+        self.hasStartupError = hasStartupError
+        self.autoReloadOnReconnect = autoReloadOnReconnect
+        self.suppressBanner = suppressBanner
+        self.onRetry = onRetry
+    }
+
     var body: some View {
+        let currentReachability = reachability.currentSnapshot
+
         SwiftUI.ZStack(alignment: .top) {
             SwiftUI.Color.clear
                 .frame(width: 0, height: 0)
@@ -1253,6 +1317,10 @@ struct FyreStartupOfflineBannerView: View {
                 .accessibilityHidden(true)
                 .onAppear {
                     reachability.startIfNeeded()
+                    engine.setNetworkReachability(reachability.currentSnapshot)
+                }
+                .onChange(of: currentReachability) { _, newSnapshot in
+                    engine.setNetworkReachability(newSnapshot)
                 }
                 .onChange(of: reachability.reconnectRevision) { _, _ in
                     if hasStartupError || autoReloadOnReconnect {
@@ -1260,7 +1328,7 @@ struct FyreStartupOfflineBannerView: View {
                     }
                 }
 
-            if !reachability.isConnected {
+            if !reachability.isConnected && !suppressBanner {
                 SwiftUI.HStack(spacing: 10) {
                     SwiftUI.Image(systemName: "wifi.slash")
                         .foregroundStyle(.orange)
@@ -1298,13 +1366,15 @@ extension View {
     public func fyreOfflineSupport(
         session: FyreTabSession,
         reachability: FyreReachabilityMonitor,
-        autoReloadOnReconnect: Bool = true
+        autoReloadOnReconnect: Bool = false,
+        showWhenConnected: Bool = false
     ) -> some View {
         overlay(alignment: .top) {
             FyreOfflineBannerView(
                 session: session,
                 reachability: reachability,
-                autoReloadOnReconnect: autoReloadOnReconnect
+                autoReloadOnReconnect: autoReloadOnReconnect,
+                showWhenConnected: showWhenConnected
             )
         }
     }

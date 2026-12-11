@@ -115,7 +115,7 @@ public struct FyreView: View {
         loadingIndicatorDelay: Duration = .milliseconds(150),
         reachability: FyreReachabilityMonitor? = nil,
         deepLinkConfiguration: FyreDeepLinkConfiguration? = nil,
-        autoReloadOnReconnect: Bool = true
+        autoReloadOnReconnect: Bool = false
     ) {
         self.engine = engine
         self.initialURL = url
@@ -131,7 +131,7 @@ public struct FyreView: View {
         session: FyreTabSession,
         reachability: FyreReachabilityMonitor? = nil,
         deepLinkConfiguration: FyreDeepLinkConfiguration? = nil,
-        autoReloadOnReconnect: Bool = true
+        autoReloadOnReconnect: Bool = false
     ) {
         self.engine = session.engine
         self.initialURL = nil
@@ -156,18 +156,18 @@ public struct FyreView: View {
                 sessionContent(for: session)
                     .id(session.id)
             } else {
-                startupFallbackView
-                    .overlay(alignment: .top) {
-                        if let reachability = activeReachability {
-                            FyreStartupOfflineBannerView(
-                                reachability: reachability,
-                                hasStartupError: startupError != nil,
-                                autoReloadOnReconnect: autoReloadOnReconnect
-                            ) {
-                                retryNonce &+= 1
-                            }
-                        }
+                FyreStartupLifecycleContentView(
+                    engine: engine,
+                    initialURL: initialURL,
+                    startupError: startupError,
+                    showLoadingIndicator: showLoadingIndicator,
+                    isOpening: activeOpenGeneration != nil,
+                    reachability: activeReachability,
+                    autoReloadOnReconnect: autoReloadOnReconnect,
+                    onRetry: {
+                        retryNonce &+= 1
                     }
+                )
             }
         }
         .modifier(
@@ -181,6 +181,9 @@ public struct FyreView: View {
         )
         .task(id: OpenTaskID(url: initialURL, retryNonce: retryNonce)) {
             guard externalSession == nil else { return }
+            if let startupOrigin = FyreLifecycleTemplateStore.originKey(for: initialURL) {
+                engine.lifecycleTemplates.preloadOrigin(startupOrigin)
+            }
             if let existing = ownedSessionBox.session {
                 if !hasAppliedInitialURL || initialURL != lastAppliedInitialURL {
                     hasAppliedInitialURL = true
@@ -192,35 +195,6 @@ public struct FyreView: View {
                 return
             }
             await openOwnedTab(for: initialURL)
-        }
-    }
-
-    @ViewBuilder
-    private var startupFallbackView: some View {
-        if let startupError {
-            SwiftUI.ContentUnavailableView {
-                SwiftUI.Label("Unable to Load Page", systemImage: "exclamationmark.triangle")
-            } description: {
-                SwiftUI.Text(startupError)
-            } actions: {
-                SwiftUI.Button("Retry") {
-                    retryNonce &+= 1
-                }
-                .accessibilityIdentifier("fyre.startup.retry")
-                .disabled(activeOpenGeneration != nil)
-                .background {
-                    SwiftUI.GeometryReader { proxy in
-                        SwiftUI.Color.clear.preference(
-                            key: FyreStartupRetryFramePreferenceKey.self,
-                            value: proxy.frame(in: .global)
-                        )
-                    }
-                }
-            }
-        } else if showLoadingIndicator {
-            SwiftUI.ProgressView()
-        } else {
-            SwiftUI.Color.clear
         }
     }
 
@@ -325,6 +299,9 @@ public struct FyreView: View {
     }
 
     private func openOwnedTab(for url: URL?) async {
+        if let startupOrigin = FyreLifecycleTemplateStore.originKey(for: url) {
+            engine.lifecycleTemplates.preloadOrigin(startupOrigin)
+        }
         openGeneration &+= 1
         let generation = openGeneration
         activeOpenGeneration = generation
@@ -617,18 +594,192 @@ private struct FyreOptionalDeepLinkModifier: ViewModifier {
     }
 }
 
-/// Renders the live document root (or empty-root navigation error view) without
-/// forcing `FyreView.body` to re-evaluate when the DOM root or navigation errors update.
+/// Isolates cold-start lifecycle template observation (`engine.lifecycleTemplates.revision`)
+/// and startup fallback UI while `FyreView` has not yet opened a ``FyreTabSession``.
+@MainActor
+private struct FyreStartupLifecycleContentView: View {
+    let engine: FyreEngine
+    let initialURL: URL?
+    let startupError: String?
+    let showLoadingIndicator: Bool
+    let isOpening: Bool
+    let reachability: FyreReachabilityMonitor?
+    let autoReloadOnReconnect: Bool
+    let onRetry: @MainActor () -> Void
+
+    private var startupOrigin: String? {
+        FyreLifecycleTemplateStore.originKey(for: initialURL)
+    }
+
+    private func resolveStartupTemplate() -> FyreLifecycleTemplate? {
+        let _ = engine.lifecycleTemplates.revision
+        let origin = startupOrigin
+        if startupError != nil {
+            let kind: FyreLifecycleTemplateKind = (reachability?.isConnected == false)
+                ? .disconnected
+                : .error
+            return engine.lifecycleTemplates.template(for: kind, origin: origin)
+        }
+        if isOpening {
+            return engine.lifecycleTemplates.template(for: .connecting, origin: origin)
+                ?? engine.lifecycleTemplates.template(for: .launch, origin: origin)
+        }
+        return engine.lifecycleTemplates.template(for: .launch, origin: origin)
+    }
+
+    @ViewBuilder
+    private var startupFallbackView: some View {
+        if let startupError {
+            SwiftUI.ContentUnavailableView {
+                SwiftUI.Label("Unable to Load Page", systemImage: "exclamationmark.triangle")
+            } description: {
+                SwiftUI.Text(startupError)
+            } actions: {
+                SwiftUI.Button("Retry") {
+                    onRetry()
+                }
+                .accessibilityIdentifier("fyre.startup.retry")
+                .disabled(isOpening)
+                .background {
+                    SwiftUI.GeometryReader { proxy in
+                        SwiftUI.Color.clear.preference(
+                            key: FyreStartupRetryFramePreferenceKey.self,
+                            value: proxy.frame(in: .global)
+                        )
+                    }
+                }
+            }
+        } else if showLoadingIndicator {
+            SwiftUI.ProgressView()
+        } else {
+            SwiftUI.Color.clear
+        }
+    }
+
+    var body: some View {
+        let startupTemplate = resolveStartupTemplate()
+        let suppressOfflinePill = startupTemplate?.kind == .disconnected
+
+        SwiftUI.Group {
+            if let startupTemplate {
+                FyreLifecycleTemplateView(
+                    template: startupTemplate,
+                    engine: engine,
+                    session: nil,
+                    hasRenderedBody: false,
+                    context: FyreLifecycleRenderContext(
+                        errorMessage: startupError,
+                        statusCode: nil,
+                        url: initialURL
+                    ),
+                    onAction: { action in
+                        switch action {
+                        case .retry, .reload:
+                            onRetry()
+                        case .back:
+                            break
+                        }
+                    }
+                )
+            } else {
+                startupFallbackView
+            }
+        }
+        .overlay(alignment: .top) {
+            if let reachability {
+                FyreStartupOfflineBannerView(
+                    engine: engine,
+                    reachability: reachability,
+                    hasStartupError: startupError != nil,
+                    autoReloadOnReconnect: autoReloadOnReconnect,
+                    suppressBanner: suppressOfflinePill,
+                    onRetry: onRetry
+                )
+            }
+        }
+    }
+}
+
+/// Renders the live document root (or empty-root lifecycle / navigation error view) without
+/// forcing `FyreView.body` to re-evaluate when the DOM root, lifecycle templates, or
+/// connection/navigation errors update.
 @MainActor
 private struct FyreRootDocumentView: View {
     let session: FyreTabSession
     let reachability: FyreReachabilityMonitor?
     let autoReloadOnReconnect: Bool
 
+    private var lifecycleContext: FyreLifecycleRenderContext {
+        let errorMessage: String?
+        if let failureMessage = session.lastNavigationFailure?.message {
+            errorMessage = failureMessage
+        } else if let navError = session.lastNavigationError {
+            errorMessage = navError
+        } else if case let .disconnected(reason) = session.connectionState {
+            errorMessage = reason
+        } else {
+            errorMessage = nil
+        }
+        return FyreLifecycleRenderContext(
+            errorMessage: errorMessage,
+            statusCode: session.lastNavigationFailure?.statusCode,
+            url: session.lastNavigationFailure?.url ?? session.lastFailedNavigationURL
+        )
+    }
+
+    private func handleLifecycleAction(_ action: FyreLifecycleLocalAction) {
+        switch action {
+        case .retry:
+            FyreReconnectPolicy.retry(session)
+        case .reload:
+            session.reload()
+        case .back:
+            session.goBack()
+        }
+    }
+
+    private func resolveActiveBodyLifecycleTemplate() -> FyreLifecycleTemplate? {
+        let _ = session.engine.lifecycleTemplates.revision
+        guard let lifecycleKind = session.connectionState.lifecycleTemplateKind else {
+            return nil
+        }
+        return session.engine.lifecycleTemplates.template(
+            for: lifecycleKind,
+            origin: session.activeOrigin
+        )
+    }
+
+    private func resolveColdStartLifecycleTemplate() -> FyreLifecycleTemplate? {
+        let _ = session.engine.lifecycleTemplates.revision
+        let kind = session.connectionState.lifecycleTemplateKind ?? .connecting
+        if kind == .connecting {
+            return session.engine.lifecycleTemplates.template(
+                for: .connecting,
+                origin: session.activeOrigin
+            ) ?? session.engine.lifecycleTemplates.template(
+                for: .launch,
+                origin: session.activeOrigin
+            )
+        }
+        return session.engine.lifecycleTemplates.template(
+            for: kind,
+            origin: session.activeOrigin
+        )
+    }
+
     @ViewBuilder
     private var documentBody: some View {
-        if let root = session.store.root {
+        if session.hasRenderedBody, let root = session.store.root {
             NodeView(node: root)
+        } else if let template = resolveColdStartLifecycleTemplate() {
+            FyreLifecycleTemplateView(
+                template: template,
+                engine: session.engine,
+                session: session,
+                hasRenderedBody: false,
+                context: lifecycleContext,
+                onAction: handleLifecycleAction
+            )
         } else if let error = session.lastNavigationError {
             SwiftUI.ContentUnavailableView {
                 SwiftUI.Label("Unable to Load Page", systemImage: "wifi.exclamationmark")
@@ -644,13 +795,32 @@ private struct FyreRootDocumentView: View {
                     }
                 }
             }
+        } else if session.connectionState == .connecting {
+            SwiftUI.ProgressView()
         } else {
             SwiftUI.Color.clear
         }
     }
 
     var body: some View {
+        let activeBodyTemplate = session.hasRenderedBody ? resolveActiveBodyLifecycleTemplate() : nil
+
         documentBody
+            .overlay {
+                if let template = activeBodyTemplate, template.presentation == .replace {
+                    FyreLifecycleTemplateView(
+                        template: template,
+                        engine: session.engine,
+                        session: session,
+                        hasRenderedBody: true,
+                        context: lifecycleContext,
+                        onAction: handleLifecycleAction
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.background)
+                    .contentShape(SwiftUI.Rectangle())
+                }
+            }
             .overlay(alignment: .top) {
                 SwiftUI.VStack(spacing: 0) {
                     if let reachability {
@@ -660,8 +830,19 @@ private struct FyreRootDocumentView: View {
                             autoReloadOnReconnect: autoReloadOnReconnect
                         )
                     }
-                    if session.store.root != nil {
-                        FyreNavigationErrorOverlay(session: session)
+                    if session.hasRenderedBody {
+                        if let template = activeBodyTemplate, template.presentation != .replace {
+                            FyreLifecycleTemplateView(
+                                template: template,
+                                engine: session.engine,
+                                session: session,
+                                hasRenderedBody: true,
+                                context: lifecycleContext,
+                                onAction: handleLifecycleAction
+                            )
+                        } else if activeBodyTemplate == nil {
+                            FyreNavigationErrorOverlay(session: session)
+                        }
                     }
                 }
             }
