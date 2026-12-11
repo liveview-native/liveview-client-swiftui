@@ -101,7 +101,7 @@ extension ShowcaseFixtures {
                     </Text>
                 </VStack>
 
-                <HStack spacing="10">
+                <HStack spacing="8">
                     <Button id="btn-font-load-editorial" style="buttonStyle(.borderedProminent).controlSize(.small)">
                         <Text>Fetch Editorial</Text>
                     </Button>
@@ -117,9 +117,20 @@ extension ShowcaseFixtures {
                 <Divider />
 
                 <VStack alignment="leading" spacing="8" style="frame(maxWidth: .infinity, alignment: .leading)">
-                    <Text style="font(.caption).foregroundStyle(.secondary)">Fetch any HTTPS .ttf or .otf URL live (alias: FyreRemoteCustom)</Text>
+                    <Text style="font(.caption).foregroundStyle(.secondary)">Live HTTPS Web Fonts (Google Fonts .ttf -> alias: FyreRemoteCustom)</Text>
                     <HStack spacing="8">
-                        <TextField id="font-custom-url" placeholder="https://.../Font-Regular.ttf" value="" style="textFieldStyle(.roundedBorder)" />
+                        <Button id="btn-font-load-playfair" style="buttonStyle(.bordered).controlSize(.small)">
+                            <Text>Playfair</Text>
+                        </Button>
+                        <Button id="btn-font-load-jetbrains" style="buttonStyle(.bordered).controlSize(.small)">
+                            <Text>JetBrains Mono</Text>
+                        </Button>
+                        <Button id="btn-font-load-pacifico" style="buttonStyle(.bordered).controlSize(.small)">
+                            <Text>Pacifico</Text>
+                        </Button>
+                    </HStack>
+                    <HStack spacing="8">
+                        <TextField id="font-custom-url" prompt="https://.../Font-Regular.ttf" value="" style="textFieldStyle(.roundedBorder)" />
                         <Button id="btn-font-load-url" style="buttonStyle(.borderedProminent).controlSize(.small)">
                             <Text>Fetch URL</Text>
                         </Button>
@@ -127,7 +138,7 @@ extension ShowcaseFixtures {
                     <Text id="font-custom-url-sample" style="font(.custom(&quot;FyreRemoteCustom&quot;, size: 22))">Custom remote font preview — 0123456789</Text>
                 </VStack>
 
-                <Text id="font-remote-status" style="font(.caption).monospaced().foregroundStyle(.secondary)">Ready — tap Fetch Editorial or Fetch Typewriter to test live CoreText registration &amp; swap.</Text>
+                <Text id="font-remote-status" style="font(.caption).monospaced().foregroundStyle(.secondary)">Ready — tap a preset or fetch any HTTPS .ttf/.otf URL to watch CoreText register &amp; swap live.</Text>
             </VStack>
 
             <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">

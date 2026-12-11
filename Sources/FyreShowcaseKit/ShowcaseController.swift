@@ -972,6 +972,54 @@ public final class ShowcaseController {
                 session: session
             )
 
+        case "btn-font-load-playfair":
+            await loadShowcaseRemoteFonts(
+                descriptors: [
+                    FyreFontFaceDescriptor(
+                        family: "FyreRemoteCustom",
+                        sourceURL: URL(string: "https://raw.githubusercontent.com/google/fonts/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"),
+                        weight: .regular,
+                        style: .normal,
+                        display: .swap
+                    ),
+                ],
+                label: "Playfair Display (HTTPS)",
+                tabID: tabID,
+                session: session
+            )
+
+        case "btn-font-load-jetbrains":
+            await loadShowcaseRemoteFonts(
+                descriptors: [
+                    FyreFontFaceDescriptor(
+                        family: "FyreRemoteCustom",
+                        sourceURL: URL(string: "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf"),
+                        weight: .regular,
+                        style: .normal,
+                        display: .swap
+                    ),
+                ],
+                label: "JetBrains Mono (HTTPS)",
+                tabID: tabID,
+                session: session
+            )
+
+        case "btn-font-load-pacifico":
+            await loadShowcaseRemoteFonts(
+                descriptors: [
+                    FyreFontFaceDescriptor(
+                        family: "FyreRemoteCustom",
+                        sourceURL: URL(string: "https://raw.githubusercontent.com/google/fonts/main/ofl/pacifico/Pacifico-Regular.ttf"),
+                        weight: .regular,
+                        style: .normal,
+                        display: .swap
+                    ),
+                ],
+                label: "Pacifico (HTTPS)",
+                tabID: tabID,
+                session: session
+            )
+
         case "btn-font-load-url":
             let raw = customFontURLText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = URL(string: raw),

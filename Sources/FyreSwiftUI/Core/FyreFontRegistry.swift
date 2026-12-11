@@ -471,6 +471,7 @@ public final class FyreFontRegistry: Sendable {
         var byRemoteURL: [URL: FyreRegisteredFont] = [:]
         var byDigest: [String: FyreRegisteredFont] = [:]
         var ownedTempURLs: Set<URL> = []
+        var coreTextRegisteredURLs: Set<URL> = []
         var registeredFamilyNames: Set<String> = []
         var registeredPostScriptNames: Set<String> = []
         var aliasesByNormalizedFamily: [String: [AliasEntry]] = [:]
@@ -587,10 +588,15 @@ public final class FyreFontRegistry: Sendable {
             throw FyreFontRegistrationError.invalidFontData
         }
 
-        try registerFileURLWithCoreText(canonicalURL)
-
         let metadata = Self.extractMetadata(from: descriptors, fileURL: canonicalURL)
-        recordRegistration(metadata, digest: nil, remoteURL: nil, isOwnedTempFile: false)
+        let registeredWithCoreText = try registerFileURLWithCoreText(canonicalURL, metadata: metadata)
+        recordRegistration(
+            metadata,
+            digest: nil,
+            remoteURL: nil,
+            isOwnedTempFile: false,
+            registeredWithCoreText: registeredWithCoreText
+        )
         notifyFamiliesChanged(Self.normalizedFamilies(from: metadata))
         return metadata
     }
@@ -637,15 +643,22 @@ public final class FyreFontRegistry: Sendable {
             throw FyreFontRegistrationError.registrationFailed(error.localizedDescription)
         }
 
+        let metadata = Self.extractMetadata(from: descriptors, fileURL: fileURL)
+        let registeredWithCoreText: Bool
         do {
-            try registerFileURLWithCoreText(fileURL)
+            registeredWithCoreText = try registerFileURLWithCoreText(fileURL, metadata: metadata)
         } catch {
             try? FileManager.default.removeItem(at: fileURL)
             throw error
         }
 
-        let metadata = Self.extractMetadata(from: descriptors, fileURL: fileURL)
-        recordRegistration(metadata, digest: digest, remoteURL: nil, isOwnedTempFile: true)
+        recordRegistration(
+            metadata,
+            digest: digest,
+            remoteURL: nil,
+            isOwnedTempFile: true,
+            registeredWithCoreText: registeredWithCoreText
+        )
         notifyFamiliesChanged(Self.normalizedFamilies(from: metadata))
         return metadata
     }
@@ -884,7 +897,7 @@ public final class FyreFontRegistry: Sendable {
             [Task<FyreRegisteredFont, any Error>],
             [Task<Void, Never>]
         ) = state.withLock { state in
-            let urls = Array(state.byURL.keys)
+            let urls = Array(state.coreTextRegisteredURLs)
             let tempFiles = state.ownedTempURLs
             let downloads = state.inFlightByURL.values.map(\.task)
             let timers = state.activeBlockLoads.values.compactMap(\.timeoutTask)
@@ -892,6 +905,7 @@ public final class FyreFontRegistry: Sendable {
             state.byRemoteURL.removeAll(keepingCapacity: false)
             state.byDigest.removeAll(keepingCapacity: false)
             state.ownedTempURLs.removeAll(keepingCapacity: false)
+            state.coreTextRegisteredURLs.removeAll(keepingCapacity: false)
             state.registeredFamilyNames.removeAll(keepingCapacity: false)
             state.registeredPostScriptNames.removeAll(keepingCapacity: false)
             state.aliasesByNormalizedFamily.removeAll(keepingCapacity: false)
@@ -1033,8 +1047,10 @@ public final class FyreFontRegistry: Sendable {
             throw FyreFontRegistrationError.registrationFailed(error.localizedDescription)
         }
 
+        let metadata = Self.extractMetadata(from: descriptors, fileURL: fileURL)
+        let registeredWithCoreText: Bool
         do {
-            try registerFileURLWithCoreText(fileURL)
+            registeredWithCoreText = try registerFileURLWithCoreText(fileURL, metadata: metadata)
         } catch {
             try? FileManager.default.removeItem(at: fileURL)
             throw error
@@ -1044,12 +1060,12 @@ public final class FyreFontRegistry: Sendable {
             trimDiskCacheIfNeeded(preserving: fileURL)
         }
 
-        let metadata = Self.extractMetadata(from: descriptors, fileURL: fileURL)
         recordRegistration(
             metadata,
             digest: digest,
             remoteURL: remoteURL,
-            isOwnedTempFile: !useDiskCache
+            isOwnedTempFile: !useDiskCache,
+            registeredWithCoreText: registeredWithCoreText
         )
         notifyFamiliesChanged(Self.normalizedFamilies(from: metadata))
         return metadata
@@ -1067,12 +1083,18 @@ public final class FyreFontRegistry: Sendable {
             throw FyreFontRegistrationError.invalidFontData
         }
 
-        try registerFileURLWithCoreText(canonicalURL)
+        let metadata = Self.extractMetadata(from: descriptors, fileURL: canonicalURL)
+        let registeredWithCoreText = try registerFileURLWithCoreText(canonicalURL, metadata: metadata)
         // Touch modification date so LRU keeps frequently used cached fonts warm.
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: canonicalURL.path)
 
-        let metadata = Self.extractMetadata(from: descriptors, fileURL: canonicalURL)
-        recordRegistration(metadata, digest: nil, remoteURL: remoteURL, isOwnedTempFile: false)
+        recordRegistration(
+            metadata,
+            digest: nil,
+            remoteURL: remoteURL,
+            isOwnedTempFile: false,
+            registeredWithCoreText: registeredWithCoreText
+        )
         notifyFamiliesChanged(Self.normalizedFamilies(from: metadata))
         return metadata
     }
@@ -1251,20 +1273,39 @@ public final class FyreFontRegistry: Sendable {
         return try? handle.read(upToCount: 4)
     }
 
-    private func registerFileURLWithCoreText(_ fileURL: URL) throws {
+    /// Registers `fileURL` with CoreText for the current process.
+    ///
+    /// Returns `true` when CoreText registered `fileURL` directly, or `false` when every face
+    /// in `metadata` was already registered in the system/process catalog (for example on iOS/tvOS/
+    /// watchOS/visionOS where `libGSFont.dylib` rejects duplicate copies of installed system fonts).
+    private func registerFileURLWithCoreText(
+        _ fileURL: URL,
+        metadata: FyreRegisteredFont
+    ) throws -> Bool {
         var cfError: Unmanaged<CFError>?
         let succeeded = CTFontManagerRegisterFontsForURL(fileURL as CFURL, .process, &cfError)
         if succeeded {
             FyreLoggers.media.debug("Registered custom font at \(fileURL.lastPathComponent, privacy: .public)")
-            return
+            return true
         }
 
         if let error = cfError?.takeRetainedValue() {
             let domain = CFErrorGetDomain(error) as String?
             let code = CFErrorGetCode(error)
             if domain == (kCTFontManagerErrorDomain as String),
-               code == CTFontManagerError.alreadyRegistered.rawValue {
-                return
+               code == CTFontManagerError.alreadyRegistered.rawValue
+                || code == CTFontManagerError.duplicatedName.rawValue {
+                return false
+            }
+            // On iOS/tvOS/watchOS/visionOS, libGSFont.dylib reports generic registrationFailed
+            // ("Font registration was unsuccessful.") when the font's PostScript names already
+            // exist in the system or process catalog. Verify all extracted faces resolve before
+            // treating the duplicate as an idempotent success.
+            if Self.allPostScriptNamesResolvableInCoreText(metadata.postScriptNames) {
+                FyreLoggers.media.debug(
+                    "Font '\(fileURL.lastPathComponent, privacy: .public)' already available in CoreText (\(metadata.postScriptNames.joined(separator: ", "), privacy: .public))."
+                )
+                return false
             }
             let description = (CFErrorCopyDescription(error) as String?) ?? "CoreText error \(code)"
             reportFailure(
@@ -1275,6 +1316,10 @@ public final class FyreFontRegistry: Sendable {
             throw FyreFontRegistrationError.registrationFailed(description)
         }
 
+        if Self.allPostScriptNamesResolvableInCoreText(metadata.postScriptNames) {
+            return false
+        }
+
         reportFailure(
             code: "FYRE-FONT-001",
             message: "CoreText failed to register '\(fileURL.lastPathComponent)'.",
@@ -1283,11 +1328,23 @@ public final class FyreFontRegistry: Sendable {
         throw FyreFontRegistrationError.registrationFailed("Unknown CoreText registration error")
     }
 
+    private static func allPostScriptNamesResolvableInCoreText(_ postScriptNames: [String]) -> Bool {
+        guard !postScriptNames.isEmpty else { return false }
+        for name in postScriptNames {
+            let descriptor = CTFontDescriptorCreateWithNameAndSize(name as CFString, 0)
+            guard CTFontDescriptorCreateMatchingFontDescriptor(descriptor, nil) != nil else {
+                return false
+            }
+        }
+        return true
+    }
+
     private func recordRegistration(
         _ font: FyreRegisteredFont,
         digest: String?,
         remoteURL: URL?,
-        isOwnedTempFile: Bool
+        isOwnedTempFile: Bool,
+        registeredWithCoreText: Bool
     ) {
         state.withLock { state in
             state.byURL[font.fileURL] = font
@@ -1299,6 +1356,9 @@ public final class FyreFontRegistry: Sendable {
             }
             if isOwnedTempFile {
                 state.ownedTempURLs.insert(font.fileURL)
+            }
+            if registeredWithCoreText {
+                state.coreTextRegisteredURLs.insert(font.fileURL)
             }
             state.registeredFamilyNames.formUnion(font.familyNames)
             state.registeredPostScriptNames.formUnion(font.postScriptNames)

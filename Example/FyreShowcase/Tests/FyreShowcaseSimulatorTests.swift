@@ -870,4 +870,44 @@ struct FyreShowcaseSimulatorTests {
             await controller.shutdown()
         }
     }
+
+    @Test("Remote @font-face registration succeeds on target CoreText/libGSFont without duplicate-name failure")
+    func remoteFontRegistrationSucceedsOnTargetPlatform() async throws {
+        try await SimulatorTestSupport.withWarningDiagnostics {
+            let controller = ShowcaseController()
+            try await controller.engine.start()
+            controller.engine.fontRegistry.unregisterAll()
+            controller.engine.fontRegistry.clearDiskCache()
+
+            let editorial = try await controller.engine.fontRegistry.loadFont(
+                FyreFontFaceDescriptor(
+                    family: "FyreEditorial",
+                    sourceURL: URL(string: "https://fonts.fyre.local/editorial.ttf"),
+                    weight: .regular,
+                    style: .normal,
+                    display: .swap
+                )
+            )
+            let typewriter = try await controller.engine.fontRegistry.loadFont(
+                FyreFontFaceDescriptor(
+                    family: "FyreTypewriter",
+                    sourceURL: URL(string: "https://fonts.fyre.local/typewriter.ttf"),
+                    weight: .regular,
+                    style: .normal,
+                    display: .swap
+                )
+            )
+
+            #expect(!editorial.postScriptNames.isEmpty)
+            #expect(!typewriter.postScriptNames.isEmpty)
+            #expect(controller.engine.fontRegistry.isRegistered(familyName: "FyreEditorial"))
+            #expect(controller.engine.fontRegistry.isRegistered(familyName: "FyreTypewriter"))
+            #expect(controller.engine.fontRegistry.resolveCustomFont(family: "FyreEditorial").matchedAlias == true)
+            #expect(controller.engine.fontRegistry.resolveCustomFont(family: "FyreTypewriter").matchedAlias == true)
+
+            controller.engine.fontRegistry.unregisterAll()
+            controller.engine.fontRegistry.clearDiskCache()
+            await controller.shutdown()
+        }
+    }
 }
