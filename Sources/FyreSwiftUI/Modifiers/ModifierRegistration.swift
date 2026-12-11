@@ -277,6 +277,8 @@ extension FyreElementRegistry {
 
         if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
             registerViewModifier(ContentMarginsModifier.self)
+            registerViewModifier(KeyframeAnimatorModifier.self)
+            registerViewModifier(PhaseAnimatorModifier.self)
             registerViewModifier(SafeAreaPaddingModifier.self)
             registerViewModifier(ScrollClipDisabledModifier.self)
             registerViewModifier(ScrollPositionModifier.self)

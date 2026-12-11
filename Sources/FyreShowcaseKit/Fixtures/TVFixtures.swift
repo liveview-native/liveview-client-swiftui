@@ -14,6 +14,7 @@ extension ShowcaseFixtures {
             ("tvLayoutAndGrids", tvLayoutAndGridsVML),
             ("tvCollections", tvCollectionsVML),
             ("tvGraphicsAndEffects", tvGraphicsAndEffectsVML),
+            ("tvAnimations", tvAnimationsVML),
             ("tvImagesAndSymbols", tvImagesAndSymbolsVML),
             ("tvNavigationRoot", tvNavigationRootVML),
             ("tvDetail1", tvDetail1VML),

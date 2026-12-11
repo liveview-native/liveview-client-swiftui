@@ -27,6 +27,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
     case layoutAndGrids = "/layout"
     case collections = "/collections"
     case graphicsAndEffects = "/graphics"
+    case animations = "/animations"
     case imagesAndSymbols = "/media"
     case navigation = "/navigation"
     case resiliencyLab = "/resiliency"
@@ -42,7 +43,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return .controlsAndInput
         case .layoutAndGrids, .collections:
             return .layoutAndCollections
-        case .graphicsAndEffects, .imagesAndSymbols:
+        case .graphicsAndEffects, .animations, .imagesAndSymbols:
             return .drawingAndMedia
         case .navigation, .resiliencyLab, .benchmark:
             return .navigationAndRuntime
@@ -69,6 +70,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "Lists, Disclosures & Table"
         case .graphicsAndEffects:
             return "Shapes, Colors & Effects"
+        case .animations:
+            return "Animations & Motion"
         case .imagesAndSymbols:
             return "Images & SF Symbols"
         case .navigation:
@@ -100,6 +103,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "List, DisclosureGroup, GroupBox, Table & live filtering"
         case .graphicsAndEffects:
             return "Shapes, trim/stroke, materials, transforms & filters"
+        case .animations:
+            return "Matched geometry, spring curves, KeyframeAnimator & PhaseAnimator"
         case .imagesAndSymbols:
             return "SF Symbol modes, live variableValue & AsyncImage"
         case .navigation:
@@ -141,6 +146,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "list.bullet.indent"
         case .graphicsAndEffects:
             return "sparkles.rectangle.stack"
+        case .animations:
+            return "wand.and.stars"
         case .imagesAndSymbols:
             return "photo.on.rectangle.angled"
         case .navigation:
@@ -163,6 +170,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .layoutAndGrids: return .mint
         case .collections: return .brown
         case .graphicsAndEffects: return .pink
+        case .animations: return .indigo
         case .imagesAndSymbols: return .orange
         case .navigation: return .teal
         case .resiliencyLab: return .red
@@ -182,6 +190,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .layoutAndGrids: return "Layout"
         case .collections: return "Collections"
         case .graphicsAndEffects: return "Shapes & FX"
+        case .animations: return "Motion"
         case .imagesAndSymbols: return "SF Symbols"
         case .navigation: return "Navigation"
         case .resiliencyLab: return "Resiliency"

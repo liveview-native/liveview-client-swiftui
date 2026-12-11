@@ -203,6 +203,20 @@ public final class ShowcaseController {
     @ObservationIgnored private var gfxOpacityPercent: Double = 100
     @ObservationIgnored private var gfxBlurRadius: Double = 0
 
+    // Animations & Motion state
+    @ObservationIgnored private var animActiveTab: String = "springs"
+    @ObservationIgnored private var animHeroExpanded: Bool = false
+    @ObservationIgnored private var animRaceFinished: Bool = false
+    @ObservationIgnored private var animRaceTick: Int = 0
+    @ObservationIgnored private var animWaveLifted: Bool = false
+    @ObservationIgnored private var animWaveTick: Int = 0
+    @ObservationIgnored private var animKeyframeTicks: [String: Int] = [:]
+    @ObservationIgnored private var animOdometerValue: Int = 1_024
+    @ObservationIgnored private var animOdometerTick: Int = 0
+    @ObservationIgnored private var animCardFlipped: Bool = false
+    @ObservationIgnored private var animSymbolTick: Int = 0
+    @ObservationIgnored private var nextAnimDynamicNodeID: FyreNodeID = 10_000_000
+
     // Images & Media state
     @ObservationIgnored private var mediaVarPercent: Double = 65
     @ObservationIgnored private var asyncImageLoaded: Bool = false
@@ -550,6 +564,18 @@ public final class ShowcaseController {
             gfxRotationDegrees = 0
             gfxOpacityPercent = 100
             gfxBlurRadius = 0
+        case .animations:
+            animActiveTab = "springs"
+            animHeroExpanded = false
+            animRaceFinished = false
+            animRaceTick = 0
+            animWaveLifted = false
+            animWaveTick = 0
+            animKeyframeTicks.removeAll()
+            animOdometerValue = 1_024
+            animOdometerTick = 0
+            animCardFlipped = false
+            animSymbolTick = 0
         case .imagesAndSymbols:
             mediaVarPercent = 65
             asyncImageLoaded = false
@@ -1131,6 +1157,57 @@ public final class ShowcaseController {
         case "btn-benchmark-reset":
             await resetBenchmark(tabID: tabID, session: session)
 
+        // MARK: Screen — Animations & Motion
+        case let id where id.hasPrefix("btn-anim-tab-"):
+            let tabKey = String(id.dropFirst("btn-anim-tab-".count))
+            await switchAnimationTab(to: tabKey, tabID: tabID, session: session)
+
+        case "btn-anim-hero-toggle":
+            await toggleAnimationHeroCard(tabID: tabID, session: session)
+
+        case "btn-anim-race":
+            await runAnimationSpringRace(tabID: tabID, session: session)
+
+        case "btn-anim-wave":
+            await rippleAnimationWave(tabID: tabID, session: session)
+
+        case "btn-anim-kf-jelly":
+            await triggerAnimationKeyframes(["anim-kf-jelly"], tabID: tabID, session: session)
+
+        case "btn-anim-kf-shake":
+            await triggerAnimationKeyframes(["anim-kf-shake"], tabID: tabID, session: session)
+
+        case "btn-anim-kf-flip":
+            await triggerAnimationKeyframes(["anim-kf-flip"], tabID: tabID, session: session)
+
+        case "btn-anim-kf-pop":
+            await triggerAnimationKeyframes(["anim-kf-pop"], tabID: tabID, session: session)
+
+        case "btn-anim-kf-rocket":
+            await triggerAnimationKeyframes(["anim-kf-rocket"], tabID: tabID, session: session)
+
+        case "btn-anim-kf-all":
+            await triggerAnimationKeyframes(
+                ["anim-kf-jelly", "anim-kf-shake", "anim-kf-flip", "anim-kf-pop", "anim-kf-rocket"],
+                tabID: tabID,
+                session: session
+            )
+
+        case "btn-anim-odo-sub":
+            await updateAnimationOdometer(delta: -42, jumpRandom: false, tabID: tabID, session: session)
+
+        case "btn-anim-odo-add":
+            await updateAnimationOdometer(delta: 137, jumpRandom: false, tabID: tabID, session: session)
+
+        case "btn-anim-odo-rand":
+            await updateAnimationOdometer(delta: 0, jumpRandom: true, tabID: tabID, session: session)
+
+        case "btn-anim-flip-card":
+            await flipAnimationCard(tabID: tabID, session: session)
+
+        case "btn-anim-sym-pulse":
+            await triggerAnimationSymbols(tabID: tabID, session: session)
+
         // MARK: Screen — Device Native (Accept-negotiated)
         case "btn-dn-vision-palette":
             deviceNativeStateBox.mutate { $0.visionPaletteIndex = ($0.visionPaletteIndex + 1) % 4 }
@@ -1501,6 +1578,190 @@ public final class ShowcaseController {
         }
         if let hostOp = attributeUpdateOp(elementID: "dn-watch-crown-host", name: "crownValue", value: "\(intVal)", tabID: tabID, session: session) {
             ops.append(hostOp)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    // MARK: - Animations & Motion Atomic RenderOp Helpers
+
+    private func allocateAnimNodeID() -> FyreNodeID {
+        let id = nextAnimDynamicNodeID
+        nextAnimDynamicNodeID &+= 1
+        return id
+    }
+
+    private func switchAnimationTab(to tabKey: String, tabID: FyreTabID, session: FyreTabSession) async {
+        guard tabKey != animActiveTab,
+              let spec = ShowcaseFixtures.animationTabSpecs.first(where: { $0.id == tabKey }),
+              let targetSlot = elementNode(withElementID: "anim-tab-slot-\(tabKey)", tabID: tabID, session: session) else {
+            return
+        }
+
+        animActiveTab = tabKey
+        var ops: [RenderOp] = []
+
+        if let existingPill = elementNode(withElementID: "anim-tab-pill", tabID: tabID, session: session) {
+            ops.append(.removeNode(nodeID: existingPill.id))
+        }
+
+        let newPill = ShowcaseFixtures.makeMatchedTabPillSubtree(
+            nodeID: allocateAnimNodeID(),
+            color: spec.color
+        )
+        ops.append(.insertSubtree(parentID: targetSlot.id, previousSiblingID: nil, node: newPill))
+
+        if let tabBarOp = attributeUpdateOp(elementID: "anim-tab-bar", name: "activeTab", value: tabKey, tabID: tabID, session: session) {
+            ops.append(tabBarOp)
+        }
+        let plainDetail = spec.detail.replacingOccurrences(of: "&amp;", with: "&")
+        if let detailOp = textUpdateOp(elementID: "anim-tab-detail", text: plainDetail, tabID: tabID, session: session) {
+            ops.append(detailOp)
+        }
+
+        elementIndexByTab.removeValue(forKey: tabID)
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func toggleAnimationHeroCard(tabID: FyreTabID, session: FyreTabSession) async {
+        guard let stage = elementNode(withElementID: "anim-hero-stage", tabID: tabID, session: session) else {
+            return
+        }
+
+        animHeroExpanded.toggle()
+        var ops: [RenderOp] = []
+
+        if let existingCard = elementNode(withElementID: "anim-hero-card", tabID: tabID, session: session) {
+            ops.append(.removeNode(nodeID: existingCard.id))
+        }
+
+        let nextCard = ShowcaseFixtures.makeHeroCardSubtree(expanded: animHeroExpanded) {
+            self.allocateAnimNodeID()
+        }
+        ops.append(.insertSubtree(parentID: stage.id, previousSiblingID: nil, node: nextCard))
+        ops.append(.setAttribute(nodeID: stage.id, name: "heroExpanded", value: animHeroExpanded ? "true" : "false"))
+
+        elementIndexByTab.removeValue(forKey: tabID)
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func runAnimationSpringRace(tabID: FyreTabID, session: FyreTabSession) async {
+        animRaceFinished.toggle()
+        animRaceTick += 1
+        let tickStr = "\(animRaceTick)"
+
+        var ops: [RenderOp] = []
+        for curve in ShowcaseFixtures.animationRaceCurves {
+            let elemID = "anim-race-orb-\(curve.id)"
+            let style = "fill(.\(curve.color)).\(ShowcaseFixtures.animationRaceOrbStyle(curveExpr: curve.animExpr, finished: animRaceFinished))"
+            if let styleOp = attributeUpdateOp(elementID: elemID, name: "style", value: style, tabID: tabID, session: session) {
+                ops.append(styleOp)
+            }
+            if let tickOp = attributeUpdateOp(elementID: elemID, name: "raceTick", value: tickStr, tabID: tabID, session: session) {
+                ops.append(tickOp)
+            }
+        }
+        if let btnOp = textUpdateOp(
+            elementID: "btn-anim-race-label",
+            text: animRaceFinished ? "Reset Race" : "Run Race",
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(btnOp)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func rippleAnimationWave(tabID: FyreTabID, session: FyreTabSession) async {
+        animWaveLifted.toggle()
+        animWaveTick += 1
+        let tickStr = "\(animWaveTick)"
+        let colors = ["blue", "cyan", "mint", "purple", "pink"]
+
+        var ops: [RenderOp] = []
+        for (idx, color) in colors.enumerated() {
+            let elemID = "anim-wave-dot-\(idx)"
+            let style = "fill(.\(color)).\(ShowcaseFixtures.animationWaveDotStyle(index: idx, lifted: animWaveLifted))"
+            if let styleOp = attributeUpdateOp(elementID: elemID, name: "style", value: style, tabID: tabID, session: session) {
+                ops.append(styleOp)
+            }
+            if let tickOp = attributeUpdateOp(elementID: elemID, name: "waveTick", value: tickStr, tabID: tabID, session: session) {
+                ops.append(tickOp)
+            }
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func triggerAnimationKeyframes(_ elementIDs: [String], tabID: FyreTabID, session: FyreTabSession) async {
+        var ops: [RenderOp] = []
+        for elemID in elementIDs {
+            let nextTick = (animKeyframeTicks[elemID] ?? 0) + 1
+            animKeyframeTicks[elemID] = nextTick
+            if let op = attributeUpdateOp(elementID: elemID, name: "tick", value: "\(nextTick)", tabID: tabID, session: session) {
+                ops.append(op)
+            }
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func updateAnimationOdometer(delta: Int, jumpRandom: Bool, tabID: FyreTabID, session: FyreTabSession) async {
+        if jumpRandom {
+            let presets = [256, 4_096, 8_192, 9_999, 1_337, 65_536]
+            let nextIndex = (animOdometerTick + 1) % presets.count
+            animOdometerValue = presets[nextIndex]
+        } else {
+            animOdometerValue = max(0, animOdometerValue + delta)
+        }
+        animOdometerTick += 1
+
+        let formatted = animOdometerValue.formatted(.number)
+        var ops: [RenderOp] = []
+        if let textOp = textUpdateOp(elementID: "anim-odometer", text: formatted, tabID: tabID, session: session) {
+            ops.append(textOp)
+        }
+        if let tickOp = attributeUpdateOp(elementID: "anim-odometer", name: "odometerTick", value: "\(animOdometerTick)", tabID: tabID, session: session) {
+            ops.append(tickOp)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func flipAnimationCard(tabID: FyreTabID, session: FyreTabSession) async {
+        animCardFlipped.toggle()
+        let flag = animCardFlipped ? "true" : "false"
+
+        let frontStyle = "padding(18).frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading).background(.linearGradient(colors: [.indigo, .blue], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 18)).\(ShowcaseFixtures.animationFlipFaceStyle(isFront: true, flipped: animCardFlipped))"
+        let backStyle = "padding(18).frame(maxWidth: .infinity, minHeight: 124, alignment: .topLeading).background(.linearGradient(colors: [.purple, .pink], startPoint: .topLeading, endPoint: .bottomTrailing), in: .rect(cornerRadius: 18)).\(ShowcaseFixtures.animationFlipFaceStyle(isFront: false, flipped: animCardFlipped))"
+
+        var ops: [RenderOp] = []
+        if let s1 = attributeUpdateOp(elementID: "anim-flip-front", name: "style", value: frontStyle, tabID: tabID, session: session) {
+            ops.append(s1)
+        }
+        if let f1 = attributeUpdateOp(elementID: "anim-flip-front", name: "flipped", value: flag, tabID: tabID, session: session) {
+            ops.append(f1)
+        }
+        if let s2 = attributeUpdateOp(elementID: "anim-flip-back", name: "style", value: backStyle, tabID: tabID, session: session) {
+            ops.append(s2)
+        }
+        if let f2 = attributeUpdateOp(elementID: "anim-flip-back", name: "flipped", value: flag, tabID: tabID, session: session) {
+            ops.append(f2)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    private func triggerAnimationSymbols(tabID: FyreTabID, session: FyreTabSession) async {
+        animSymbolTick += 1
+        let tickStr = "\(animSymbolTick)"
+        let ids = ["anim-sym-wiggle", "anim-sym-breathe", "anim-sym-rotate", "anim-sym-varcolor", "anim-sym-bounce"]
+        var ops: [RenderOp] = []
+        for elemID in ids {
+            if let op = attributeUpdateOp(elementID: elemID, name: "symTick", value: tickStr, tabID: tabID, session: session) {
+                ops.append(op)
+            }
         }
         guard !ops.isEmpty else { return }
         _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)

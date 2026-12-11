@@ -1,14 +1,15 @@
 import SwiftUI
-/// Modifier for applying transitions to views.
+
+/// Modifier for applying SwiftUI transitions to views.
 ///
-/// Usage:
-/// ```html
-/// <vstack modifiers="transition(.opacity)">
-/// <vstack modifiers="transition(.slide)">
-/// <vstack modifiers="transition(.scale)">
-/// ```
+/// ## Examples
+/// * `transition(.opacity)`
+/// * `transition(.blurReplace)`
+/// * `transition(.move(edge: .bottom).combined(with: .opacity))`
+/// * `transition(.asymmetric(insertion: .push(from: .trailing), removal: .scale(scale: 0.7)))`
 public enum TransitionModifier: @unchecked Sendable {
     case transition(AnyTransition)
+    case blurReplace
 }
 
 extension TransitionModifier: RuntimeViewModifier {
@@ -22,6 +23,10 @@ extension TransitionModifier: RuntimeViewModifier {
         )
         guard let arg = syntax.unlabeledArgument(at: 0) else {
             throw ModifierParseError.missingRequiredArgument(modifier: "TransitionModifier", argument: "transition")
+        }
+        if arg.expression.memberName(allowingBases: ["AnyTransition", "BlurReplaceTransition"]) == "blurReplace" {
+            self = .blurReplace
+            return
         }
         guard let value = AnyTransition(syntax: arg.expression) else {
             throw ModifierParseError.invalidArgumentValue(
@@ -38,6 +43,12 @@ extension TransitionModifier: RuntimeViewModifier {
         switch self {
         case .transition(let transition):
             _content.transition(transition)
+        case .blurReplace:
+            if #available(iOS 17.0, macOS 14.0, tvOS 17.0, watchOS 10.0, *) {
+                _content.transition(.blurReplace)
+            } else {
+                _content.transition(.opacity)
+            }
         }
     }
 }

@@ -114,6 +114,16 @@ public enum ShowcaseFixtures {
         #endif
     }
 
+    public static var activeAnimationsVML: String {
+        #if os(watchOS)
+        return watchAnimationsVML
+        #elseif os(tvOS)
+        return tvAnimationsVML
+        #else
+        return animationsVML
+        #endif
+    }
+
     public static var activeImagesAndSymbolsVML: String {
         #if os(watchOS)
         return watchImagesAndSymbolsVML
@@ -202,6 +212,7 @@ public enum ShowcaseFixtures {
         host.registerRoute(ShowcaseRoute.layoutAndGrids.rawValue, vml: activeLayoutAndGridsVML)
         host.registerRoute(ShowcaseRoute.collections.rawValue, vml: activeCollectionsVML)
         host.registerRoute(ShowcaseRoute.graphicsAndEffects.rawValue, vml: activeGraphicsAndEffectsVML)
+        host.registerRoute(ShowcaseRoute.animations.rawValue, vml: activeAnimationsVML)
         host.registerRoute(ShowcaseRoute.imagesAndSymbols.rawValue, vml: activeImagesAndSymbolsVML)
         host.registerRoute(ShowcaseRoute.navigation.rawValue, vml: activeNavigationRootVML)
         host.registerRoute(detail1Path, vml: activeDetail1VML)
@@ -242,6 +253,8 @@ public enum ShowcaseFixtures {
             return activeCollectionsVML
         case ShowcaseRoute.graphicsAndEffects.rawValue:
             return activeGraphicsAndEffectsVML
+        case ShowcaseRoute.animations.rawValue:
+            return activeAnimationsVML
         case ShowcaseRoute.imagesAndSymbols.rawValue:
             return activeImagesAndSymbolsVML
         case ShowcaseRoute.navigation.rawValue:
@@ -272,6 +285,7 @@ public enum ShowcaseFixtures {
             ("layoutAndGrids", layoutAndGridsVML),
             ("collections", collectionsVML),
             ("graphicsAndEffects", graphicsAndEffectsVML),
+            ("animations", animationsVML),
             ("imagesAndSymbols", imagesAndSymbolsVML),
             ("navigationRoot", navigationRootVML),
             ("detail1", detail1VML),

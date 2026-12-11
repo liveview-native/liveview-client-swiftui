@@ -426,7 +426,7 @@ struct FyreShowcaseSimulatorTests {
             #expect(controller.startupError == nil)
             #expect(controller.sessionsByRoute[.benchmark] == nil)
 
-            let routesToOpen: [ShowcaseRoute] = [.counter, .deviceNative, .forms, .navigation, .imagesAndSymbols]
+            let routesToOpen: [ShowcaseRoute] = [.counter, .deviceNative, .animations, .forms, .navigation, .imagesAndSymbols]
             for route in routesToOpen {
                 controller.selectedRoute = route
                 await controller.ensureSession(for: route)
@@ -495,7 +495,7 @@ struct FyreShowcaseSimulatorTests {
                 }
                 #expect(hasRenderedBox == true)
 
-                let routesToVisit: [ShowcaseRoute] = [.deviceNative, .typography, .forms, .collections, .navigation, .graphicsAndEffects, .imagesAndSymbols]
+                let routesToVisit: [ShowcaseRoute] = [.deviceNative, .animations, .typography, .forms, .collections, .navigation, .graphicsAndEffects, .imagesAndSymbols]
                 for route in routesToVisit {
                     controller.selectedRoute = route
                     let opened = await SimulatorTestSupport.waitUntil {
