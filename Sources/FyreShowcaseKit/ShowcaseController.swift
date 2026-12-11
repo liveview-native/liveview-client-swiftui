@@ -145,6 +145,7 @@ public final class ShowcaseController {
     public let engine: FyreEngine
 
     public var selectedRoute: ShowcaseRoute = .counter
+    public var showVMLInspector: Bool = false
     public var sessionsByRoute: [ShowcaseRoute: FyreTabSession] = [:]
     public var startupError: String?
 

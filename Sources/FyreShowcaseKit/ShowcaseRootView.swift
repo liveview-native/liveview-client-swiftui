@@ -41,9 +41,6 @@ private final class ShowcaseTeardownToken: Sendable {
 public struct ShowcaseRootView: View {
     @State private var controller: ShowcaseController
     @State private var teardownToken: ShowcaseTeardownToken?
-    #if !os(watchOS)
-    @State private var showVMLInspector: Bool = false
-    #endif
     #if os(macOS) || os(iOS) || os(visionOS)
     @State private var searchText: String = ""
     #endif
@@ -196,42 +193,36 @@ public struct ShowcaseRootView: View {
             ShowcaseRouteDetailView(
                 route: controller.selectedRoute,
                 controller: controller,
-                showVMLInspector: $showVMLInspector,
+                showVMLInspector: $controller.showVMLInspector,
                 includeNavigationToolbar: true
             )
         }
 
-        #if os(macOS)
-        // IMPORTANT: Attach .inspector OUTSIDE NavigationSplitView so macOS
-        // NavigationStack path.removeAll() (Pop to Root) is never swallowed.
-        return splitView
-            .inspector(isPresented: $showVMLInspector) {
-                VMLSourceInspectorView(
-                    route: controller.selectedRoute,
-                    controller: controller,
-                    onDismiss: nil
-                )
-                .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
-            }
-        #else
-        // visionOS: Use a trailing side panel instead of an outer .sheet so VML
-        // .sheet presentations inside FyreView never collide with the inspector.
+        // macOS & visionOS: Use a trailing side panel instead of AppKit .inspector
+        // so macOS NavigationSplitView + nested HSplitView/VSplitView/Table never
+        // triggers AppKit's SplitViewChildController infinite constraint-update loop
+        // (NSGenericException in -[NSWindow _postWindowNeedsUpdateConstraints]),
+        // and visionOS VML .sheet presentations never collide with the inspector.
         return HStack(spacing: 0) {
             splitView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if showVMLInspector {
+            if controller.showVMLInspector {
                 Divider()
                 VMLSourceInspectorView(
                     route: controller.selectedRoute,
                     controller: controller,
-                    onDismiss: { showVMLInspector = false }
+                    onDismiss: { controller.showVMLInspector = false }
                 )
+                #if os(macOS)
+                .frame(width: 380)
+                .background(Color(nsColor: .windowBackgroundColor))
+                #else
                 .frame(width: 420)
                 .background(.regularMaterial)
+                #endif
             }
         }
-        #endif
     }
 
     private var sidebarSelection: Binding<ShowcaseRoute?> {
@@ -330,17 +321,17 @@ public struct ShowcaseRootView: View {
                 ShowcaseRouteDetailView(
                     route: route,
                     controller: controller,
-                    showVMLInspector: $showVMLInspector,
+                    showVMLInspector: $controller.showVMLInspector,
                     includeNavigationToolbar: false
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .inspector(isPresented: $showVMLInspector) {
+        .inspector(isPresented: $controller.showVMLInspector) {
             VMLSourceInspectorView(
                 route: controller.selectedRoute,
                 controller: controller,
-                onDismiss: isCompact ? { showVMLInspector = false } : nil
+                onDismiss: isCompact ? { controller.showVMLInspector = false } : nil
             )
             .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
             .presentationDetents([.medium, .large])
@@ -477,14 +468,14 @@ public struct ShowcaseRootView: View {
             .accessibilityLabel("Reload Demo")
 
             Button {
-                showVMLInspector.toggle()
+                controller.showVMLInspector.toggle()
             } label: {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(showVMLInspector ? Color.accentColor : Color.primary)
+                    .foregroundStyle(controller.showVMLInspector ? Color.accentColor : Color.primary)
                     .frame(width: 32, height: 32)
                     .background(
-                        showVMLInspector ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
+                        controller.showVMLInspector ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
                         in: Circle()
                     )
             }
@@ -513,7 +504,7 @@ public struct ShowcaseRootView: View {
             }
 
             Button {
-                showVMLInspector = false
+                controller.showVMLInspector = false
                 showCompactCatalog = true
             } label: {
                 HStack(spacing: 7) {
@@ -571,11 +562,11 @@ public struct ShowcaseRootView: View {
 
             Button {
                 showCompactCatalog = false
-                showVMLInspector.toggle()
+                controller.showVMLInspector.toggle()
             } label: {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(showVMLInspector ? Color.accentColor : Color.primary)
+                    .foregroundStyle(controller.showVMLInspector ? Color.accentColor : Color.primary)
                     .frame(width: 30, height: 30)
                     .background(.quinary, in: Circle())
             }
@@ -667,10 +658,10 @@ public struct ShowcaseRootView: View {
                             .disabled(session == nil)
 
                             Button {
-                                showVMLInspector.toggle()
+                                controller.showVMLInspector.toggle()
                             } label: {
                                 Label(
-                                    showVMLInspector ? "Hide VML Source" : "Inspect VML Source",
+                                    controller.showVMLInspector ? "Hide VML Source" : "Inspect VML Source",
                                     systemImage: "chevron.left.forwardslash.chevron.right"
                                 )
                                 .padding(.vertical, 4)
@@ -745,18 +736,18 @@ public struct ShowcaseRootView: View {
             .focusSection()
 
             // Side-panel VML inspector avoids outer .sheet collisions with VML .sheet presentations.
-            if showVMLInspector {
+            if controller.showVMLInspector {
                 Divider()
                 VMLSourceInspectorView(
                     route: controller.selectedRoute,
                     controller: controller,
-                    onDismiss: { showVMLInspector = false }
+                    onDismiss: { controller.showVMLInspector = false }
                 )
                 .frame(width: 560)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .focusSection()
                 .onExitCommand {
-                    showVMLInspector = false
+                    controller.showVMLInspector = false
                 }
             }
         }
@@ -1349,7 +1340,6 @@ private struct VMLSourceInspectorView: View {
                         Text(chunk.text)
                             .font(.system(size: sourceFontSize, design: .monospaced))
                             .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(tvHorizontalPadding)

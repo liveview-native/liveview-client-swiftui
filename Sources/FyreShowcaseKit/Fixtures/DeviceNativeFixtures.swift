@@ -296,7 +296,7 @@ extension ShowcaseFixtures {
 
         return """
         <HSplitView id="dn-mac-hsplit">
-          <ScrollView id="dn-mac-sidebar" style="frame(minWidth: 230, idealWidth: 260, maxWidth: 320)">
+          <ScrollView id="dn-mac-sidebar" style="frame(minWidth: 180, idealWidth: 230, maxWidth: 300)">
             <VStack alignment="leading" spacing="14" style="padding(16).frame(maxWidth: .infinity, alignment: .leading)">
               <VStack alignment="leading" spacing="4">
                 <Label systemImage="laptopcomputer" style="font(.headline).foregroundStyle(.blue)">
@@ -337,7 +337,7 @@ extension ShowcaseFixtures {
           </ScrollView>
 
           <VSplitView id="dn-mac-vsplit">
-            <ScrollView id="dn-mac-top-pane" style="frame(minHeight: 220, idealHeight: 280)">
+            <ScrollView id="dn-mac-top-pane" style="frame(minHeight: 160, idealHeight: 250)">
               <VStack alignment="leading" spacing="14" style="padding(18).frame(maxWidth: .infinity, alignment: .leading)">
                 <HStack>
                   <VStack alignment="leading" spacing="3">
@@ -352,7 +352,7 @@ extension ShowcaseFixtures {
               </VStack>
             </ScrollView>
 
-            <VStack alignment="leading" spacing="8" style="padding(14).frame(minHeight: 220, maxHeight: .infinity)">
+            <VStack alignment="leading" spacing="8" style="padding(14).frame(minHeight: 160, maxHeight: .infinity)">
               <HStack>
                 <Label systemImage="tablecells.fill" style="font(.headline)">
                   <Text>Parsed RFC 9110 Accept Parameters</Text>

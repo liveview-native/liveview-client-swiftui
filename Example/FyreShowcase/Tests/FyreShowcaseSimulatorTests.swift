@@ -849,6 +849,24 @@ struct FyreShowcaseSimulatorTests {
                 )
             }
 
+            #if os(macOS)
+            // Regression test: toggling the VML Source viewer while Device Native (HSplitView +
+            // VSplitView + Table) is mounted inside ShowcaseRootView must never trigger AppKit's
+            // SplitViewChildController infinite constraint-update crash.
+            let shell = ShowcaseRootView(controller: controller)
+            try await SimulatorTestSupport.withMountedView(shell, size: CGSize(width: 1200, height: 800)) {
+                await SimulatorTestSupport.pumpUI(6)
+                controller.showVMLInspector = true
+                await SimulatorTestSupport.pumpUI(10)
+                controller.showVMLInspector = false
+                await SimulatorTestSupport.pumpUI(6)
+                controller.showVMLInspector = true
+                await SimulatorTestSupport.pumpUI(10)
+                #expect(controller.showVMLInspector == true)
+                #expect(session.debugDiagnostics.isEmpty)
+            }
+            #endif
+
             await controller.shutdown()
         }
     }
