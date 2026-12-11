@@ -6,6 +6,9 @@ import FyreBridge
 extension FyreElementRegistry {
     func registerBuiltInControlTextImageViews() {
         registerView("Button") { Button(node: $0) }
+        #if os(iOS)
+        registerView("EditButton") { EditButton(node: $0) }
+        #endif
         registerView("PasteButton") { PasteButton(node: $0) }
         registerView("ContentUnavailableView") { ContentUnavailableView(node: $0) }
         registerView("Gauge") { Gauge(node: $0) }

@@ -16,9 +16,10 @@ public enum ShowcaseSection: String, CaseIterable, Identifiable, Hashable, Senda
     }
 }
 
-/// All 12 interactive VML showcase screens demonstrating Fyre-SwiftUI capabilities.
+/// All interactive VML showcase screens demonstrating Fyre-SwiftUI capabilities.
 public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendable {
     case counter = "/counter"
+    case deviceNative = "/device-native"
     case typography = "/typography"
     case buttonsAndMenus = "/buttons"
     case forms = "/forms"
@@ -35,7 +36,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
 
     public var section: ShowcaseSection {
         switch self {
-        case .counter, .typography:
+        case .counter, .deviceNative, .typography:
             return .gettingStarted
         case .buttonsAndMenus, .forms, .indicators:
             return .controlsAndInput
@@ -52,6 +53,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         switch self {
         case .counter:
             return "Counter & Live Diffs"
+        case .deviceNative:
+            return "Device Native"
         case .typography:
             return "Typography & Text"
         case .buttonsAndMenus:
@@ -81,6 +84,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         switch self {
         case .counter:
             return "Atomic RenderOp diffs without tree re-parsing"
+        case .deviceNative:
+            return "RFC 9110 Accept: text/swiftui+vml negotiation & device views"
         case .typography:
             return "Type scale, weights, designs, Markdown & formatters"
         case .buttonsAndMenus:
@@ -110,6 +115,18 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         switch self {
         case .counter:
             return "plus.forwardslash.minus"
+        case .deviceNative:
+            #if os(visionOS)
+            return "visionpro"
+            #elseif os(macOS)
+            return "laptopcomputer"
+            #elseif os(tvOS)
+            return "appletv"
+            #elseif os(watchOS)
+            return "applewatch"
+            #else
+            return "iphone"
+            #endif
         case .typography:
             return "textformat"
         case .buttonsAndMenus:
@@ -138,6 +155,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
     public var tintColor: Color {
         switch self {
         case .counter: return .blue
+        case .deviceNative: return .mint
         case .typography: return .purple
         case .buttonsAndMenus: return .cyan
         case .forms: return .indigo
@@ -156,6 +174,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
     public var watchTitle: String {
         switch self {
         case .counter: return "Counter"
+        case .deviceNative: return "Device Native"
         case .typography: return "Typography"
         case .buttonsAndMenus: return "Buttons"
         case .forms: return "Forms"

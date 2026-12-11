@@ -4,6 +4,9 @@ import SwiftUI
 public enum OffsetModifier: @unchecked Sendable {
     case offsetWithCoreFoundationCGSize(CoreFoundation.CGSize)
     case offsetWithCoreFoundationCGFloatCoreFoundationCGFloat(x: CoreFoundation.CGFloat, y: CoreFoundation.CGFloat)
+    #if os(visionOS)
+    case offset3D(x: CoreFoundation.CGFloat, y: CoreFoundation.CGFloat, z: CoreFoundation.CGFloat)
+    #endif
 }
 
 extension OffsetModifier: RuntimeViewModifier {
@@ -32,7 +35,11 @@ extension OffsetModifier: RuntimeViewModifier {
             errors.append(error)
         }
         do {
+            #if os(visionOS)
+            try syntax.validateArguments(allowedLabels: ["x", "y", "z"], maxUnlabeled: 0, modifier: "OffsetModifier")
+            #else
             try syntax.validateArguments(allowedLabels: ["x", "y"], maxUnlabeled: 0, modifier: "OffsetModifier")
+            #endif
             let x: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "x", default: 0, modifier: "OffsetModifier")
             let y: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "y", default: 0, modifier: "OffsetModifier")
             guard x.isFinite else {
@@ -41,6 +48,16 @@ extension OffsetModifier: RuntimeViewModifier {
             guard y.isFinite else {
                 throw ModifierParseError.invalidArgumentValue(modifier: "OffsetModifier", argument: "y", reason: "y offset must be finite")
             }
+            #if os(visionOS)
+            if syntax.argument(named: "z") != nil {
+                let z: CoreFoundation.CGFloat = try syntax.parseDefaultArgument(named: "z", default: 0, modifier: "OffsetModifier")
+                guard z.isFinite else {
+                    throw ModifierParseError.invalidArgumentValue(modifier: "OffsetModifier", argument: "z", reason: "z offset must be finite")
+                }
+                self = .offset3D(x: x, y: y, z: z)
+                return
+            }
+            #endif
             self = .offsetWithCoreFoundationCGFloatCoreFoundationCGFloat(x: x, y: y)
             return
         } catch {
@@ -65,6 +82,12 @@ extension OffsetModifier: RuntimeViewModifier {
             )
         case .offsetWithCoreFoundationCGFloatCoreFoundationCGFloat(x: let x, y: let y):
             _content.offset(x: Self.sanitizeOffset(x), y: Self.sanitizeOffset(y))
+        #if os(visionOS)
+        case .offset3D(x: let x, y: let y, z: let z):
+            _content
+                .offset(x: Self.sanitizeOffset(x), y: Self.sanitizeOffset(y))
+                .offset(z: Self.sanitizeOffset(z))
+        #endif
         }
     }
 }

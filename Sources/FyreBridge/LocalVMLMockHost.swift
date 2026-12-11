@@ -685,8 +685,10 @@ public enum LocalVMLParser {
 /// route dispatch, per-tab session history, live mutation commits, and input reflection.
 public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     public typealias DynamicRouteHandler = @Sendable (URL) -> String
+    public typealias NegotiatedRouteHandler = @Sendable (URL, String, FyreAcceptHeader) -> String
     public typealias InputHandler = @Sendable (LocalVMLMockHost, FyreTabID, FyreInputEvent) -> Void
     public typealias DialogResponseHandler = @Sendable (LocalVMLMockHost, UInt64, FyreDialogResponse) -> Void
+    public typealias ClientProfileHandler = @Sendable (LocalVMLMockHost, FyreClientProfile) -> Void
 
     private enum DeliveryEvent: Sendable {
         case commit(RenderCommit)
@@ -1319,6 +1321,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var isVisible: Bool = true
         var viewport: FyreViewportMetrics = FyreViewportMetrics()
         var cssEnv: FyreCSSEnv = FyreCSSEnv()
+        var lastRequestAcceptHeader: String? = nil
 
         mutating func allocateSequence() -> UInt64 {
             let seq = nextSequence == 0 ? 1 : nextSequence
@@ -1530,11 +1533,13 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var nextTabID: FyreTabID = 1
         var tabs: [FyreTabID: TabState] = [:]
         var staticRoutes: [String: String] = [:]
-        var dynamicRoutes: [String: DynamicRouteHandler] = [:]
+        var dynamicRoutes: [String: NegotiatedRouteHandler] = [:]
         var inputHandlers: [InputHandler] = []
         var dialogResponseHandlers: [DialogResponseHandler] = []
+        var clientProfileHandlers: [ClientProfileHandler] = []
         var capabilities: [String: any FyreCapabilityProvider] = [:]
         var preferences: FyreUserPreferences = FyreUserPreferences()
+        var clientProfile: FyreClientProfile = .currentSystemDefault()
         var dialogResponses: [UInt64: FyreDialogResponse] = [:]
         var memoryPressureEvents: [FyreMemoryPressureLevel] = []
         var flushStorageCount: Int = 0
@@ -1556,7 +1561,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
     /// Registers static VML content for `path` (e.g. `"/home"` or a full URL string).
     public func registerRoute(_ path: String, vml: String) {
-        let evictedHandler: DynamicRouteHandler? = state.withLock { state in
+        let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
             guard !state.isShutdown else { return nil }
             state.staticRoutes[path] = vml
             return state.dynamicRoutes.removeValue(forKey: path)
@@ -1566,12 +1571,31 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
     /// Registers a dynamic VML route generator for `path`.
     public func registerDynamicRoute(_ path: String, handler: @escaping @Sendable (URL) -> String) {
-        let evictedHandler: DynamicRouteHandler? = state.withLock { state in
+        registerDynamicRoute(path) { url, _, _ in
+            handler(url)
+        }
+    }
+
+    /// Registers an RFC 9110 `Accept`-negotiated dynamic VML route generator for `path`.
+    ///
+    /// Receives the requested URL, the raw serialized `Accept` header string (e.g.
+    /// `text/swiftui+vml; target=visionos; ...`), and its parsed ``FyreAcceptHeader``.
+    public func registerDynamicRoute(_ path: String, handler: @escaping NegotiatedRouteHandler) {
+        let evictedHandler: NegotiatedRouteHandler? = state.withLock { state in
             guard !state.isShutdown else { return nil }
             state.staticRoutes.removeValue(forKey: path)
             return state.dynamicRoutes.updateValue(handler, forKey: path)
         }
         withExtendedLifetime(evictedHandler) {}
+    }
+
+    /// Registers a handler notified outside the host lock whenever ``setClientProfile(_:)`` updates
+    /// the active client profile (e.g. orientation, size class, color scheme, or spatial mode changes).
+    public func onClientProfileChanged(_ handler: @escaping ClientProfileHandler) {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.clientProfileHandlers.append(handler)
+        }
     }
 
     /// Registers an interactive input handler notified whenever `dispatchInput` is invoked.
@@ -1684,6 +1708,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             [FyreTabID: TabState],
             [InputHandler],
             [DialogResponseHandler],
+            [ClientProfileHandler],
             [String: any FyreCapabilityProvider],
             [DeliveryEvent?]
         ) = state.withLock { state in
@@ -1695,11 +1720,13 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             state.inputHandlers = []
             let oldDialogHandlers = state.dialogResponseHandlers
             state.dialogResponseHandlers = []
+            let oldProfileHandlers = state.clientProfileHandlers
+            state.clientProfileHandlers = []
             let oldCapabilities = state.capabilities
             state.capabilities = [:]
             state.dialogResponses.removeAll()
             let oldDeliveries = state.pendingDeliveries.removeAllReturningEvicted()
-            return (oldTabs, oldInputHandlers, oldDialogHandlers, oldCapabilities, oldDeliveries)
+            return (oldTabs, oldInputHandlers, oldDialogHandlers, oldProfileHandlers, oldCapabilities, oldDeliveries)
         }
         withExtendedLifetime(evicted) {}
     }
@@ -1744,7 +1771,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return
         }
 
-        let vml = resolveRoute(for: url)
+        let vml = resolveRoute(for: url, tabID: tabID)
         guard let vml else {
             let shouldDrain = state.withLock { state -> Bool in
                 guard !state.isShutdown,
@@ -1790,7 +1817,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return
         }
 
-        let routeVML = resolveRoute(for: target.entry.url)
+        let routeVML = resolveRoute(for: target.entry.url, tabID: tabID)
         let vmlToLoad = routeVML ?? target.entry.vml
         commitVML(
             vmlToLoad,
@@ -1953,6 +1980,21 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    public func setClientProfile(_ profile: FyreClientProfile) async {
+        let handlers: [ClientProfileHandler] = state.withLock { state in
+            guard !state.isShutdown, state.clientProfile != profile else {
+                return []
+            }
+            state.clientProfile = profile
+            return state.clientProfileHandlers
+        }
+        for handler in handlers {
+            let isAlive = state.withLock { !$0.isShutdown }
+            guard isAlive else { break }
+            handler(self, profile)
+        }
+    }
+
     public func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async {
         state.withLock { state in
             guard !state.isShutdown else { return }
@@ -2025,6 +2067,14 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         state.withLock { $0.dialogResponses[requestID] }
     }
 
+    public var currentClientProfile: FyreClientProfile {
+        state.withLock { $0.clientProfile }
+    }
+
+    public func lastRequestAcceptHeader(for tabID: FyreTabID) -> String? {
+        state.withLock { $0.tabs[tabID]?.lastRequestAcceptHeader }
+    }
+
     // MARK: - Internal Implementation
 
     private static func preservedModalHint(from hint: FyrePresentationHint?) -> FyrePresentationHint? {
@@ -2036,43 +2086,60 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
-    private func resolveRoute(for url: URL) -> String? {
-        let (dynamicHandler, staticVML) = state.withLock {
-            state -> (DynamicRouteHandler?, String?) in
+    private func resolveRoute(for url: URL, tabID: FyreTabID? = nil) -> String? {
+        let (dynamicHandler, staticVML, profile) = state.withLock {
+            state -> (NegotiatedRouteHandler?, String?, FyreClientProfile) in
+            let currentProfile = state.clientProfile
             guard !state.isShutdown else {
-                return (nil, nil)
+                return (nil, nil, currentProfile)
             }
             let fullKey = url.absoluteString
             if let handler = state.dynamicRoutes[fullKey] {
-                return (handler, nil)
+                return (handler, nil, currentProfile)
             }
             if let vml = state.staticRoutes[fullKey] {
-                return (nil, vml)
+                return (nil, vml, currentProfile)
             }
 
             let rawPath = url.path.isEmpty ? "/" : url.path
             if let handler = state.dynamicRoutes[rawPath] {
-                return (handler, nil)
+                return (handler, nil, currentProfile)
             }
             if let vml = state.staticRoutes[rawPath] {
-                return (nil, vml)
+                return (nil, vml, currentProfile)
             }
 
             if rawPath.count > 1 && rawPath.hasSuffix("/") {
                 let trimmed = String(rawPath.dropLast())
                 if let handler = state.dynamicRoutes[trimmed] {
-                    return (handler, nil)
+                    return (handler, nil, currentProfile)
                 }
                 if let vml = state.staticRoutes[trimmed] {
-                    return (nil, vml)
+                    return (nil, vml, currentProfile)
                 }
             }
 
-            return (nil, nil)
+            return (nil, nil, currentProfile)
+        }
+
+        let acceptHeader = profile.acceptHeaderValue
+        if let tabID {
+            state.withLock { state in
+                guard !state.isShutdown else { return }
+                state.tabs[tabID]?.lastRequestAcceptHeader = acceptHeader
+            }
         }
 
         if let dynamicHandler {
-            return dynamicHandler(url)
+            let parsed = FyreAcceptHeader.parse(acceptHeader, fallbackProfile: profile)
+                ?? FyreAcceptHeader(
+                    rawHeader: acceptHeader,
+                    mediaType: FyreMediaType.swiftUIVML,
+                    quality: 1.0,
+                    parameters: Dictionary(uniqueKeysWithValues: profile.orderedParameters),
+                    profile: profile
+                )
+            return dynamicHandler(url, acceptHeader, parsed)
         }
         return staticVML
     }

@@ -55,6 +55,15 @@ extension FyreElementRegistry {
         registerView("Capsule", contextSpecificModifiers: true) { ShapeView(node: $0) }
         registerView("Ellipse", contextSpecificModifiers: true) { ShapeView(node: $0) }
         registerView("UnevenRoundedRectangle", contextSpecificModifiers: true) { ShapeView(node: $0) }
+        #if os(visionOS)
+        registerView("RealityView") { RealityView(node: $0) }
+        registerView("Model3D") { Model3D(node: $0) }
+        registerView("Box") { _ in EmptyView() }
+        registerView("Sphere") { _ in EmptyView() }
+        registerView("Cylinder") { _ in EmptyView() }
+        registerView("Cone") { _ in EmptyView() }
+        registerView("Text3D") { _ in EmptyView() }
+        #endif
     }
 }
 

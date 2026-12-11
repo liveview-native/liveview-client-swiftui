@@ -1,6 +1,8 @@
 import Foundation
 import Observation
 import SwiftUI
+import FyreBridge
+import FyreSwiftUI
 import FyreShowcaseKit
 
 #if os(watchOS)
@@ -27,8 +29,9 @@ final class FyreWatchTestHostSlot {
 
 /// Multiplatform Fyre SwiftUI Showcase application (iPhone, iPad, Mac, Vision Pro, Apple TV, Apple Watch).
 ///
-/// Renders 12 interactive VML-driven SwiftUI screens through `FyreEngine` and
-/// `LocalVMLMockHost` without requiring a live Crane server.
+/// Renders interactive VML-driven SwiftUI screens — including RFC 9110 `Accept: text/swiftui+vml`
+/// content-negotiated device-native views, visionOS Volumetric windows, and ImmersiveSpace scenes —
+/// through `FyreEngine` and `LocalVMLMockHost` without requiring a live Crane server.
 @main
 struct FyreShowcaseApp: App {
     /// Avoid booting a redundant background `ShowcaseController` when Xcode launches
@@ -56,11 +59,25 @@ struct FyreShowcaseApp: App {
                 ShowcaseRootView()
                     #if os(macOS)
                     .frame(minWidth: 920, minHeight: 620)
+                    #elseif os(visionOS)
+                    .environment(\.fyreSpatialMode, .window)
                     #endif
             }
         }
         #if os(macOS)
         .defaultSize(width: 1200, height: 800)
+        #endif
+
+        #if os(visionOS)
+        WindowGroup("Fyre 3D Volume", id: "fyre-volume") {
+            VisionVolumeShowcaseView()
+        }
+        .windowStyle(.volumetric)
+        .defaultSize(width: 0.65, height: 0.55, depth: 0.55, in: .meters)
+
+        ImmersiveSpace(id: "fyre-immersive") {
+            VisionImmersiveShowcaseView()
+        }
         #endif
     }
 }

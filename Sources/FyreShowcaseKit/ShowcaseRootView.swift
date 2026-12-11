@@ -62,6 +62,12 @@ public struct ShowcaseRootView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
+    #if os(visionOS)
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+    @State private var isImmersiveSpaceOpen: Bool = false
+    #endif
 
     public init() {
         self.init(controller: ShowcaseController())
@@ -124,6 +130,26 @@ public struct ShowcaseRootView: View {
                     }
                 }
             }
+            #if os(visionOS)
+            controller.onOpenVisionVolume = {
+                openWindow(id: "fyre-volume")
+            }
+            controller.onToggleVisionImmersive = {
+                Task { @MainActor in
+                    if isImmersiveSpaceOpen {
+                        await dismissImmersiveSpace()
+                        isImmersiveSpaceOpen = false
+                        await controller.setVisionImmersiveOpen(false)
+                    } else {
+                        let result = await openImmersiveSpace(id: "fyre-immersive")
+                        if case .opened = result {
+                            isImmersiveSpaceOpen = true
+                            await controller.setVisionImmersiveOpen(true)
+                        }
+                    }
+                }
+            }
+            #endif
             #if os(watchOS)
             if !watchPath.isEmpty || showWatchNavigationDemo {
                 await controller.ensureStartedAndOpenActive()
@@ -583,7 +609,7 @@ public struct ShowcaseRootView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Fyre Showcase")
                             .font(.headline)
-                        Text("12 SwiftUI VML Demos")
+                        Text("\(ShowcaseRoute.allCases.count) SwiftUI VML Demos")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -925,7 +951,7 @@ private struct ShowcaseCatalogSheet: View {
                     LabeledContent("Host Transport", value: "LocalVMLMockHost")
                 }
             }
-            .searchable(text: $searchText, prompt: "Search 12 SwiftUI demos")
+            .searchable(text: $searchText, prompt: "Search \(ShowcaseRoute.allCases.count) SwiftUI demos")
             .navigationTitle("Fyre Showcase")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1100,6 +1126,12 @@ private struct LiveStatusBar: View {
     @State private var trackedGeometryCount: Int = 0
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
+    #if os(visionOS)
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
+    @State private var isImmersiveSpaceOpen: Bool = false
     #endif
 
     private var isCompact: Bool {

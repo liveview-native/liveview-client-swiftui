@@ -568,6 +568,7 @@ extension FyreElementRegistry {
         #endif
 
         #if os(visionOS)
+        registerViewModifier(GlassBackgroundEffectModifier.self)
         registerViewModifier(ImmersiveEnvironmentPickerModifier.self)
         registerViewModifier(OrnamentModifier.self)
         if #available(visionOS 1.0, *) {

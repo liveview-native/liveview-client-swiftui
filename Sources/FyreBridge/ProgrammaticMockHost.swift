@@ -207,6 +207,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         var resyncRequestCount: Int = 0
         var layoutUpdateCount: Int = 0
         var preferencesHistory: [FyreUserPreferences] = []
+        var clientProfileHistory: [FyreClientProfile] = []
         var memoryPressureEvents: [FyreMemoryPressureLevel] = []
         var flushStorageCount: Int = 0
         var registeredCapabilities: [String: any FyreCapabilityProvider] = [:]
@@ -442,6 +443,13 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    public func setClientProfile(_ profile: FyreClientProfile) async {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.clientProfileHistory.append(profile)
+        }
+    }
+
     public func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async {
         state.withLock { state in
             guard !state.isShutdown else { return }
@@ -517,6 +525,10 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
 
     public var preferencesHistory: [FyreUserPreferences] {
         state.withLock { $0.preferencesHistory }
+    }
+
+    public var clientProfileHistory: [FyreClientProfile] {
+        state.withLock { $0.clientProfileHistory }
     }
 
     public var memoryPressureEvents: [FyreMemoryPressureLevel] {
@@ -657,6 +669,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.resyncRequestCount = 0
             state.layoutUpdateCount = 0
             state.preferencesHistory.removeAll()
+            state.clientProfileHistory.removeAll()
             state.memoryPressureEvents.removeAll()
             state.flushStorageCount = 0
         }

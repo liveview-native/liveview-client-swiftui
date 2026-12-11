@@ -61,6 +61,44 @@ private final class DialogResponseStreamBox: Sendable {
     }
 }
 
+/// Thread-safe reference box holding ``DeviceNativeShowcaseState`` across host route handlers.
+private final class DeviceNativeStateBox: Sendable {
+    private let lock = Mutex(DeviceNativeShowcaseState())
+
+    func read() -> DeviceNativeShowcaseState {
+        lock.withLock { $0 }
+    }
+
+    @discardableResult
+    func mutate<R: Sendable>(_ body: (inout DeviceNativeShowcaseState) -> R) -> R {
+        lock.withLock { body(&$0) }
+    }
+}
+
+/// Thread-safe bridge forwarding `@Sendable` host client-profile updates into a cancellable FIFO `AsyncStream`.
+private final class ClientProfileStreamBox: Sendable {
+    private let storage = Mutex<AsyncStream<FyreClientProfile>.Continuation?>(nil)
+
+    func replace(with continuation: AsyncStream<FyreClientProfile>.Continuation?) {
+        let previous = storage.withLock { current -> AsyncStream<FyreClientProfile>.Continuation? in
+            let old = current
+            current = continuation
+            return old
+        }
+        previous?.finish()
+    }
+
+    func yield(_ profile: FyreClientProfile) {
+        storage.withLock { current in
+            _ = current?.yield(profile)
+        }
+    }
+
+    func finish() {
+        replace(with: nil)
+    }
+}
+
 /// Lock-protected one-shot continuation signal used to await `@Observable` sequence updates without busy-spinning.
 private final class SignalContinuation: Sendable {
     private struct State: Sendable {
@@ -168,6 +206,12 @@ public final class ShowcaseController {
     @ObservationIgnored private var mediaVarPercent: Double = 65
     @ObservationIgnored private var asyncImageLoaded: Bool = false
 
+    // Device Native (Accept-negotiated) state
+    @ObservationIgnored private let deviceNativeStateBox = DeviceNativeStateBox()
+    @ObservationIgnored private var lastRenderedDeviceNativeProfile: FyreClientProfile?
+    @ObservationIgnored public var onOpenVisionVolume: (@MainActor () -> Void)?
+    @ObservationIgnored public var onToggleVisionImmersive: (@MainActor () -> Void)?
+
     // Dialog tracking
     @ObservationIgnored private var nextDialogID: UInt64 = 1
     @ObservationIgnored private var pendingDialogTabs: [UInt64: (tabID: FyreTabID, kindLabel: String)] = [:]
@@ -185,12 +229,24 @@ public final class ShowcaseController {
     @ObservationIgnored private var inputConsumerTask: Task<Void, Never>?
     @ObservationIgnored private let dialogResponseStreamBox = DialogResponseStreamBox()
     @ObservationIgnored private var dialogResponseConsumerTask: Task<Void, Never>?
+    @ObservationIgnored private let clientProfileStreamBox = ClientProfileStreamBox()
+    @ObservationIgnored private var clientProfileConsumerTask: Task<Void, Never>?
     @ObservationIgnored private var benchmarkTask: Task<Void, Never>?
     @ObservationIgnored private var benchmarkGeneration: UInt64 = 0
 
     public init() {
         let localHost = LocalVMLMockHost()
         ShowcaseFixtures.registerAllRoutes(on: localHost)
+
+        let stateBox = self.deviceNativeStateBox
+        localHost.registerDynamicRoute(ShowcaseRoute.deviceNative.rawValue) { _, acceptHeader, parsed in
+            let state = stateBox.read()
+            return ShowcaseFixtures.deviceNativeVML(
+                acceptHeader: acceptHeader,
+                parsed: parsed,
+                state: state
+            )
+        }
 
         let registry = FyreElementRegistry.standard()
         registry.registerThrowingView("SimulatedCrashView") { _ -> AnyView in
@@ -247,6 +303,20 @@ public final class ShowcaseController {
                 return override.vml
             }
         }
+        if route == .deviceNative {
+            let profile = host.currentClientProfile
+            let header = profile.acceptHeaderValue
+            let parsed = FyreAcceptHeader.parse(header, fallbackProfile: profile)
+                ?? FyreAcceptHeader(
+                    rawHeader: header,
+                    mediaType: FyreMediaType.swiftUIVML,
+                    quality: 1.0,
+                    parameters: Dictionary(uniqueKeysWithValues: profile.orderedParameters),
+                    profile: profile
+                )
+            let state = deviceNativeStateBox.read()
+            return ShowcaseFixtures.deviceNativeVML(acceptHeader: header, parsed: parsed, state: state)
+        }
         let activeURL = session?.navigation.activeSheet?.url
             ?? session?.navigation.path.last?.url
             ?? session?.navigation.rootEntry?.url
@@ -267,6 +337,11 @@ public final class ShowcaseController {
         let dialogBox = self.dialogResponseStreamBox
         host.onDialogResponse { _, requestID, response in
             dialogBox.yield(requestID: requestID, response: response)
+        }
+
+        let profileBox = self.clientProfileStreamBox
+        host.onClientProfileChanged { _, profile in
+            profileBox.yield(profile)
         }
     }
 
@@ -289,6 +364,17 @@ public final class ShowcaseController {
                 for await (requestID, response) in stream {
                     guard let self, !Task.isCancelled else { break }
                     await self.handleDialogResponse(requestID: requestID, response: response)
+                }
+            }
+        }
+
+        if clientProfileConsumerTask == nil {
+            let (stream, continuation) = AsyncStream<FyreClientProfile>.makeStream()
+            clientProfileStreamBox.replace(with: continuation)
+            clientProfileConsumerTask = Task { @MainActor [weak self] in
+                for await profile in stream {
+                    guard let self, !Task.isCancelled else { break }
+                    await self.handleClientProfileUpdated(profile)
                 }
             }
         }
@@ -472,6 +558,9 @@ public final class ShowcaseController {
             cancelBenchmarkTask()
             benchmarkSamplesMs.removeAll()
             benchmarkBurstCount = 0
+        case .deviceNative:
+            deviceNativeStateBox.mutate { $0 = DeviceNativeShowcaseState() }
+            lastRenderedDeviceNativeProfile = nil
         case .typography, .forms, .layoutAndGrids, .resiliencyLab:
             break
         }
@@ -499,6 +588,13 @@ public final class ShowcaseController {
             self.dialogResponseStreamBox.finish()
             self.dialogResponseConsumerTask?.cancel()
             self.dialogResponseConsumerTask = nil
+
+            self.clientProfileStreamBox.finish()
+            self.clientProfileConsumerTask?.cancel()
+            self.clientProfileConsumerTask = nil
+
+            self.onOpenVisionVolume = nil
+            self.onToggleVisionImmersive = nil
 
             self.startTask?.cancel()
             self.startTask = nil
@@ -646,7 +742,35 @@ public final class ShowcaseController {
                 session: session
             )
 
-        case .key, .ime, .focus, .hover, .customEvent, .attributeMutation:
+        case let .customEvent(nodeID, name, detailJSON):
+            guard let element = session.store.node(for: nodeID),
+                  let elementID = element.explicitID ?? element.attributes["id"]
+            else {
+                return
+            }
+            await handleCustomEvent(
+                elementID: elementID,
+                name: name,
+                detailJSON: detailJSON,
+                tabID: tabID,
+                session: session
+            )
+
+        case let .attributeMutation(nodeID, name, value, _, _):
+            guard let element = session.store.node(for: nodeID),
+                  let elementID = element.explicitID ?? element.attributes["id"]
+            else {
+                return
+            }
+            await handleAttributeMutation(
+                elementID: elementID,
+                name: name,
+                value: value,
+                tabID: tabID,
+                session: session
+            )
+
+        case .key, .ime, .focus, .hover:
             break
         }
     }
@@ -1006,6 +1130,84 @@ public final class ShowcaseController {
         case "btn-benchmark-reset":
             await resetBenchmark(tabID: tabID, session: session)
 
+        // MARK: Screen — Device Native (Accept-negotiated)
+        case "btn-dn-vision-palette":
+            deviceNativeStateBox.mutate { $0.visionPaletteIndex = ($0.visionPaletteIndex + 1) % 4 }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-vision-rotate":
+            deviceNativeStateBox.mutate { $0.visionRotationDegrees = ($0.visionRotationDegrees + 30) % 360 }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-vision-formation":
+            deviceNativeStateBox.mutate { $0.visionFormationIndex = ($0.visionFormationIndex + 1) % 3 }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-vision-metallic":
+            deviceNativeStateBox.mutate { $0.visionMetallic.toggle() }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "dn-3d-cube", "dn-3d-sphere", "dn-3d-cylinder", "dn-3d-cone":
+            let shapeTitle: String
+            switch elementID {
+            case "dn-3d-cube": shapeTitle = "3D Box"
+            case "dn-3d-sphere": shapeTitle = "3D Sphere"
+            case "dn-3d-cylinder": shapeTitle = "3D Cylinder"
+            default: shapeTitle = "3D Cone"
+            }
+            deviceNativeStateBox.mutate { state in
+                state.visionFocusedEntityID = (state.visionFocusedEntityID == elementID) ? nil : elementID
+                state.visionTappedEntity = "Spatial tap on \(shapeTitle)"
+            }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-vision-open-volume":
+            onOpenVisionVolume?()
+
+        case "btn-dn-vision-toggle-immersive":
+            onToggleVisionImmersive?()
+
+        case "btn-dn-mac-mode-studio":
+            deviceNativeStateBox.mutate {
+                $0.macWorkspaceMode = "Studio"
+                $0.macShortcutHits += 1
+            }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-mac-mode-inspector":
+            deviceNativeStateBox.mutate {
+                $0.macWorkspaceMode = "Inspector"
+                $0.macShortcutHits += 1
+            }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-mac-mode-live":
+            deviceNativeStateBox.mutate {
+                $0.macWorkspaceMode = "Live Diff"
+                $0.macShortcutHits += 1
+            }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        case "btn-dn-watch-crown-minus":
+            let nextVal = deviceNativeStateBox.mutate { state -> Double in
+                state.watchCrownValue = max(0, state.watchCrownValue - 10)
+                return state.watchCrownValue
+            }
+            await emitWatchCrownUpdate(value: nextVal, tabID: tabID, session: session)
+
+        case "btn-dn-watch-crown-plus":
+            let nextVal = deviceNativeStateBox.mutate { state -> Double in
+                state.watchCrownValue = min(100, state.watchCrownValue + 10)
+                return state.watchCrownValue
+            }
+            await emitWatchCrownUpdate(value: nextVal, tabID: tabID, session: session)
+
+        case let id where id.hasPrefix("btn-dn-tv-card-"):
+            let cardID = String(id.dropFirst("btn-dn-tv-card-".count))
+            guard !cardID.isEmpty else { break }
+            deviceNativeStateBox.mutate { $0.tvSelectedCardID = cardID }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+
         default:
             break
         }
@@ -1170,10 +1372,135 @@ public final class ShowcaseController {
             await emitMediaVariableUpdate(tabID: tabID, session: session)
             return
 
+        // MARK: Device Native Controls
+        case ("dn-mac-accept-table", .selection(let values)):
+            let selected = values.first
+            deviceNativeStateBox.mutate { $0.macSelectedParam = selected }
+            let label = selected.map { "Selected: \($0)" } ?? "Selected: None"
+            if let op = textUpdateOp(elementID: "dn-mac-table-selection", text: label, tabID: tabID, session: session) {
+                ops.append(op)
+            }
+
+        case ("dn-ios-colorpicker", .color(let cssValue)):
+            deviceNativeStateBox.mutate { $0.iosAccentHex = cssValue }
+            await reloadDeviceNativeTab(tabID: tabID, session: session)
+            return
+
+        case ("dn-ios-multidate", .multiDate(let dates)):
+            deviceNativeStateBox.mutate { $0.iosSelectedDates = dates }
+            let summary = dates.isEmpty ? "None selected" : dates.joined(separator: ", ")
+            if let op = textUpdateOp(elementID: "dn-ios-dates-readout", text: summary, tabID: tabID, session: session) {
+                ops.append(op)
+            }
+
+        case ("dn-watch-textlink", .text(let note, _, _)):
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            let display = trimmed.isEmpty ? "(empty note)" : trimmed
+            deviceNativeStateBox.mutate { $0.watchQuickNote = display }
+            if let op = textUpdateOp(elementID: "dn-watch-note-status", text: display, tabID: tabID, session: session) {
+                ops.append(op)
+            }
+
         default:
             return
         }
 
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    // MARK: - Device Native Helpers (Runtime Accept Updates, Paste, Digital Crown, VisionOS Scenes)
+
+    public func setVisionImmersiveOpen(_ isOpen: Bool) async {
+        deviceNativeStateBox.mutate { $0.visionImmersiveOpen = isOpen }
+        if let session = sessionsByRoute[.deviceNative] {
+            await reloadDeviceNativeTab(tabID: session.id, session: session)
+        }
+    }
+
+    private func handleClientProfileUpdated(_ profile: FyreClientProfile) async {
+        guard lastRenderedDeviceNativeProfile != profile else { return }
+        lastRenderedDeviceNativeProfile = profile
+        guard let session = sessionsByRoute[.deviceNative] else { return }
+        await reloadDeviceNativeTab(tabID: session.id, session: session)
+    }
+
+    private func reloadDeviceNativeTab(tabID: FyreTabID, session: FyreTabSession) async {
+        let profile = host.currentClientProfile
+        lastRenderedDeviceNativeProfile = profile
+        let header = profile.acceptHeaderValue
+        let parsed = FyreAcceptHeader.parse(header, fallbackProfile: profile)
+            ?? FyreAcceptHeader(
+                rawHeader: header,
+                mediaType: FyreMediaType.swiftUIVML,
+                quality: 1.0,
+                parameters: Dictionary(uniqueKeysWithValues: profile.orderedParameters),
+                profile: profile
+            )
+        let state = deviceNativeStateBox.read()
+        let vml = ShowcaseFixtures.deviceNativeVML(acceptHeader: header, parsed: parsed, state: state)
+        let rootID = await loadAndMeasureVML(
+            vml,
+            into: tabID,
+            session: session,
+            url: ShowcaseRoute.deviceNative.url,
+            presentationHint: .replace
+        )
+        liveVMLOverrides[.deviceNative] = LiveVMLOverride(rootNodeID: rootID, vml: vml)
+    }
+
+    private func handleCustomEvent(
+        elementID: String,
+        name: String,
+        detailJSON: String?,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) async {
+        guard elementID == "dn-mac-paste", name == "paste" else { return }
+        var pastedSummary = "Pasted empty clipboard"
+        if let detailJSON,
+           let data = detailJSON.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let strings = obj["strings"] as? [String],
+           let first = strings.first, !first.isEmpty {
+            let trimmed = first.trimmingCharacters(in: .whitespacesAndNewlines)
+            pastedSummary = "Pasted: \(String(trimmed.prefix(80)))"
+        }
+        deviceNativeStateBox.mutate { $0.macPastedPreview = pastedSummary }
+        await updateText(elementID: "dn-mac-paste-status", text: pastedSummary, tabID: tabID, session: session)
+    }
+
+    private func handleAttributeMutation(
+        elementID: String,
+        name: String,
+        value: String?,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) async {
+        guard elementID == "dn-watch-crown-host",
+              name.lowercased() == "crownvalue",
+              let value,
+              let parsed = Double(value),
+              parsed.isFinite else {
+            return
+        }
+        let clamped = min(max(parsed, 0), 100)
+        deviceNativeStateBox.mutate { $0.watchCrownValue = clamped }
+        await emitWatchCrownUpdate(value: clamped, tabID: tabID, session: session)
+    }
+
+    private func emitWatchCrownUpdate(value: Double, tabID: FyreTabID, session: FyreTabSession) async {
+        let intVal = Int(value.rounded())
+        var ops: [RenderOp] = []
+        if let gaugeOp = attributeUpdateOp(elementID: "dn-watch-gauge", name: "value", value: "\(intVal)", tabID: tabID, session: session) {
+            ops.append(gaugeOp)
+        }
+        if let readoutOp = textUpdateOp(elementID: "dn-watch-crown-readout", text: "\(intVal)", tabID: tabID, session: session) {
+            ops.append(readoutOp)
+        }
+        if let hostOp = attributeUpdateOp(elementID: "dn-watch-crown-host", name: "crownValue", value: "\(intVal)", tabID: tabID, session: session) {
+            ops.append(hostOp)
+        }
         guard !ops.isEmpty else { return }
         _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
     }

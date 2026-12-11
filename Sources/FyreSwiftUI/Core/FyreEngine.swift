@@ -38,6 +38,13 @@ public final class FyreEngine {
     /// Whether ``start()`` has successfully started the engine host.
     public private(set) var isStarted: Bool = false
 
+    /// Latest live client platform/environment profile serialized into the
+    /// RFC 9110 `Accept: text/swiftui+vml; ...` header.
+    public private(set) var currentClientProfile: FyreClientProfile = .currentSystemDefault()
+
+    @ObservationIgnored
+    private var hasSyncedClientProfile: Bool = false
+
     #if DEBUG
     /// Optional DevTools / MCP server configuration started automatically on ``start()``
     /// and stopped strictly before `host.shutdown()` on ``shutdown()``.
@@ -497,6 +504,21 @@ public final class FyreEngine {
         let host = self.host
         enqueueHostMaintenance {
             await host.setPreferences(preferences)
+        }
+    }
+
+    /// Synchronizes the live client platform/environment profile (`Accept: text/swiftui+vml; ...`)
+    /// with the host in strict FIFO order whenever runtime values (orientation, color scheme,
+    /// size classes, Dynamic Type, locale, or visionOS spatial mode) change.
+    public func setClientProfile(_ profile: FyreClientProfile) {
+        if hasSyncedClientProfile && currentClientProfile == profile {
+            return
+        }
+        hasSyncedClientProfile = true
+        currentClientProfile = profile
+        let host = self.host
+        enqueueHostMaintenance {
+            await host.setClientProfile(profile)
         }
     }
 

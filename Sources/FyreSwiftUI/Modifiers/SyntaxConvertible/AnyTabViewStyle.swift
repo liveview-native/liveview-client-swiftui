@@ -6,6 +6,9 @@ public struct AnyTabViewStyle: SyntaxConvertible, Sendable {
         #if !os(macOS)
         case page
         #endif
+        #if os(watchOS)
+        case verticalPage
+        #endif
         #if !os(watchOS)
         case sidebarAdaptable
         case tabBarOnly
@@ -25,6 +28,10 @@ public struct AnyTabViewStyle: SyntaxConvertible, Sendable {
             #if !os(macOS)
             case "page":
                 self.style = .page
+            #endif
+            #if os(watchOS)
+            case "verticalPage":
+                self.style = .verticalPage
             #endif
             #if !os(watchOS)
             case "sidebarAdaptable":
@@ -57,6 +64,10 @@ extension View {
         #if !os(macOS)
         case .page:
             return _unbox(style: .page, on: self)
+        #endif
+        #if os(watchOS)
+        case .verticalPage:
+            return _unbox(style: .verticalPage, on: self)
         #endif
         #if !os(watchOS)
         case .sidebarAdaptable:

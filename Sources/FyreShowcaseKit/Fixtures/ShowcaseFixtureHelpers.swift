@@ -188,10 +188,13 @@ public enum ShowcaseFixtures {
         #endif
     }
 
-    /// Registers all 12 static showcase routes (plus sub-routes) on a shared `LocalVMLMockHost`
-    /// using the active platform's tailored VML layout.
+    /// Registers all showcase routes (including the RFC 9110 `Accept`-negotiated
+    /// `/device-native` dynamic route and sub-routes) on a shared `LocalVMLMockHost`.
     public static func registerAllRoutes(on host: LocalVMLMockHost) {
         host.registerRoute(ShowcaseRoute.counter.rawValue, vml: activeCounterVML)
+        host.registerDynamicRoute(ShowcaseRoute.deviceNative.rawValue) { _, acceptHeader, parsed in
+            deviceNativeVML(acceptHeader: acceptHeader, parsed: parsed)
+        }
         host.registerRoute(ShowcaseRoute.typography.rawValue, vml: activeTypographyVML)
         host.registerRoute(ShowcaseRoute.buttonsAndMenus.rawValue, vml: activeButtonsAndMenusVML)
         host.registerRoute(ShowcaseRoute.forms.rawValue, vml: activeFormsVML)
@@ -213,6 +216,18 @@ public enum ShowcaseFixtures {
         switch url?.path ?? route.rawValue {
         case ShowcaseRoute.counter.rawValue:
             return activeCounterVML
+        case ShowcaseRoute.deviceNative.rawValue:
+            let profile = FyreClientProfile.currentSystemDefault()
+            let header = profile.acceptHeaderValue
+            let parsed = FyreAcceptHeader.parse(header, fallbackProfile: profile)
+                ?? FyreAcceptHeader(
+                    rawHeader: header,
+                    mediaType: FyreMediaType.swiftUIVML,
+                    quality: 1.0,
+                    parameters: Dictionary(uniqueKeysWithValues: profile.orderedParameters),
+                    profile: profile
+                )
+            return deviceNativeVML(acceptHeader: header, parsed: parsed)
         case ShowcaseRoute.typography.rawValue:
             return activeTypographyVML
         case ShowcaseRoute.buttonsAndMenus.rawValue:

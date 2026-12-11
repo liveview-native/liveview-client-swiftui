@@ -172,6 +172,7 @@ public struct FyreView: View {
         }
         .fyreSessionEnvironment(session, namespace: fyreNamespace)
         .modifier(FyreVoiceOverFocusSyncModifier(session: session, isContentVisible: isContentVisible))
+        .modifier(FyreClientProfileSyncModifier(engine: engine, viewportSize: lastViewportSize))
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { newSize in
@@ -358,6 +359,100 @@ public struct FyreView: View {
 }
 
 // MARK: - Isolated Child Views & Presenters
+
+/// Synchronizes live SwiftUI environment traits (orientation, size classes, color scheme,
+/// contrast, reduced motion/transparency, Dynamic Type, bold text, locale, RTL direction,
+/// timezone, calendar, and visionOS spatial mode) into `engine.setClientProfile(_:)` so the
+/// RFC 9110 `Accept: text/swiftui+vml; ...` header updates in real time.
+@MainActor
+private struct FyreClientProfileSyncModifier: ViewModifier {
+    let engine: FyreEngine
+    let viewportSize: CGSize
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.legibilityWeight) private var legibilityWeight
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.locale) private var locale
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.fyreSpatialMode) private var fyreSpatialMode
+    #if !os(macOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
+
+    private var computedProfile: FyreClientProfile {
+        var profile = FyreClientProfile.currentSystemDefault(
+            spatial: fyreSpatialMode,
+            locale: locale,
+            timeZone: timeZone
+        )
+
+        if viewportSize.width.isFinite, viewportSize.height.isFinite,
+           viewportSize.width > 0, viewportSize.height > 0 {
+            profile.orientation = viewportSize.width >= viewportSize.height ? .landscape : .portrait
+        }
+
+        #if !os(macOS)
+        if let horizontalSizeClass {
+            profile.horizontalSizeClass = horizontalSizeClass == .compact ? .compact : .regular
+        }
+        if let verticalSizeClass {
+            profile.verticalSizeClass = verticalSizeClass == .compact ? .compact : .regular
+        }
+        #endif
+
+        let rawScale = Double(displayScale)
+        if rawScale.isFinite && rawScale > 0 {
+            profile.displayScale = rawScale
+        }
+
+        profile.colorScheme = (colorScheme == .dark) ? .dark : .light
+        profile.contrast = (colorSchemeContrast == .increased) ? .increased : .standard
+        profile.reducedMotion = reduceMotion
+        profile.reducedTransparency = reduceTransparency
+        profile.dynamicType = Self.dynamicTypeToken(for: dynamicTypeSize)
+        profile.boldText = (legibilityWeight == .bold)
+        profile.layoutDirection = (layoutDirection == .rightToLeft) ? .rtl : .ltr
+        profile.calendar = FyreClientProfile.canonicalCalendarName(calendar.identifier)
+
+        return profile
+    }
+
+    func body(content: Content) -> some View {
+        let profile = computedProfile
+        content
+            .onAppear {
+                engine.setClientProfile(profile)
+            }
+            .onChange(of: profile) { _, updated in
+                engine.setClientProfile(updated)
+            }
+    }
+
+    private static func dynamicTypeToken(for size: DynamicTypeSize) -> String {
+        switch size {
+        case .xSmall: return "xSmall"
+        case .small: return "small"
+        case .medium: return "medium"
+        case .large: return "large"
+        case .xLarge: return "xLarge"
+        case .xxLarge: return "xxLarge"
+        case .xxxLarge: return "xxxLarge"
+        case .accessibility1: return "accessibility1"
+        case .accessibility2: return "accessibility2"
+        case .accessibility3: return "accessibility3"
+        case .accessibility4: return "accessibility4"
+        case .accessibility5: return "accessibility5"
+        @unknown default: return "large"
+        }
+    }
+}
 
 /// Bridges DOM focus (`session.store.focusedNodeID`) bidirectionally with SwiftUI's
 /// `@AccessibilityFocusState` from frame 1 without flipping view-tree structural identity.

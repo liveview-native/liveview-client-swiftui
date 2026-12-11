@@ -426,7 +426,7 @@ struct FyreShowcaseSimulatorTests {
             #expect(controller.startupError == nil)
             #expect(controller.sessionsByRoute[.benchmark] == nil)
 
-            let routesToOpen: [ShowcaseRoute] = [.counter, .forms, .navigation, .imagesAndSymbols]
+            let routesToOpen: [ShowcaseRoute] = [.counter, .deviceNative, .forms, .navigation, .imagesAndSymbols]
             for route in routesToOpen {
                 controller.selectedRoute = route
                 await controller.ensureSession(for: route)
@@ -495,7 +495,7 @@ struct FyreShowcaseSimulatorTests {
                 }
                 #expect(hasRenderedBox == true)
 
-                let routesToVisit: [ShowcaseRoute] = [.typography, .forms, .collections, .navigation, .graphicsAndEffects, .imagesAndSymbols]
+                let routesToVisit: [ShowcaseRoute] = [.deviceNative, .typography, .forms, .collections, .navigation, .graphicsAndEffects, .imagesAndSymbols]
                 for route in routesToVisit {
                     controller.selectedRoute = route
                     let opened = await SimulatorTestSupport.waitUntil {
@@ -792,5 +792,64 @@ struct FyreShowcaseSimulatorTests {
         #expect(FyreDynamicTypeScale.scaleFactor(for: .large) == 1.0)
         #expect(FyreDisplayMetrics.currentRefreshRateHz() >= 60.0)
         #expect(FyreFilePickerCoordinator.resolveContentTypes(from: ["image/*", ".pdf"]).contains(.pdf))
+    }
+
+    // MARK: 7. Device-Native RFC 9110 Accept Negotiation & Platform-Exclusive Views
+
+    @Test("Device Native route negotiates live RFC 9110 Accept header and renders platform-exclusive views cleanly")
+    func deviceNativeNegotiatesAndRendersPlatformViews() async throws {
+        try await SimulatorTestSupport.withWarningDiagnostics {
+            let controller = ShowcaseController()
+            controller.selectedRoute = .deviceNative
+            await controller.ensureStartedAndOpen(.deviceNative)
+
+            let session = try #require(controller.sessionsByRoute[.deviceNative])
+            let view = FyreView(session: session)
+                .environment(controller.engine)
+                .environment(controller.engine.modifierParser)
+
+            try await SimulatorTestSupport.withMountedView(view, size: SimulatorTestSupport.defaultHostSize) {
+                let ready = await SimulatorTestSupport.waitUntil {
+                    session.store.root != nil
+                }
+                #expect(ready == true)
+                await SimulatorTestSupport.pumpUI(8)
+
+                let header = try #require(controller.host.lastRequestAcceptHeader(for: session.id))
+                let parsed = try #require(FyreAcceptHeader.parse(header))
+                let source = controller.vmlSource(for: .deviceNative)
+
+                #if os(visionOS)
+                #expect(parsed.profile.target == .visionos)
+                #expect(source.contains("<RealityView"))
+                #expect(source.contains("ornament("))
+                #expect(source.contains("glassBackgroundEffect("))
+                #elseif os(macOS)
+                #expect(parsed.profile.target == .macos)
+                #expect(source.contains("<HSplitView"))
+                #expect(source.contains("<VSplitView"))
+                #expect(source.contains("<PasteButton"))
+                #elseif os(tvOS)
+                #expect(parsed.profile.target == .tvos)
+                #expect(source.contains("focusSection()"))
+                #expect(source.contains("buttonStyle(.card)"))
+                #elseif os(watchOS)
+                #expect(parsed.profile.target == .watchos)
+                #expect(source.contains("digitalCrownRotation($crownValue)"))
+                #expect(source.contains("tabViewStyle(.verticalPage)"))
+                #else
+                #expect(parsed.profile.target == .ios || parsed.profile.target == .ipados)
+                #expect(source.contains("<EditButton"))
+                #expect(source.contains("<MultiDatePicker"))
+                #endif
+
+                #expect(
+                    session.debugDiagnostics.isEmpty,
+                    "Device Native emitted diagnostics on \(parsed.profile.target.rawValue): \(session.debugDiagnostics.map(\.message))"
+                )
+            }
+
+            await controller.shutdown()
+        }
     }
 }

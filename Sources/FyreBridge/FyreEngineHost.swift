@@ -232,6 +232,9 @@ public protocol FyreEngineHost: AnyObject, Sendable {
     func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async
     func setCSSEnv(tabID: FyreTabID, env: FyreCSSEnv) async
     func setPreferences(_ preferences: FyreUserPreferences) async
+    /// Updates the client's live platform/environment profile serialized into the
+    /// HTTP `Accept: text/swiftui+vml; ...` header for subsequent requests and runtime sync.
+    func setClientProfile(_ profile: FyreClientProfile) async
     func notifyMemoryPressure(_ level: FyreMemoryPressureLevel) async
     func flushStorage() async
 
@@ -245,6 +248,8 @@ public extension FyreEngineHost {
     func startDevTools(_ options: FyreDevToolsOptions) async throws -> FyreDevToolsInfo? { nil }
 
     func stopDevTools() async {}
+
+    func setClientProfile(_ profile: FyreClientProfile) async {}
 
     /// Traverses session history by `delta` steps (negative for back, positive for forward).
     ///
