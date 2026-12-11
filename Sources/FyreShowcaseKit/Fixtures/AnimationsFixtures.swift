@@ -57,14 +57,14 @@ extension ShowcaseFixtures {
     /// inside `<NamespaceContext id="animHero">`.
     public static func makeHeroCardSubtree(
         expanded: Bool,
-        allocateID: () -> FyreNodeID
-    ) -> FyreSubtreeNode {
-        func textNode(_ value: String) -> FyreSubtreeNode {
-            FyreSubtreeNode(id: allocateID(), kind: .text, textValue: value)
+        allocateID: () throws -> FyreNodeID
+    ) throws -> FyreSubtreeNode {
+        func textNode(_ value: String) throws -> FyreSubtreeNode {
+            try FyreSubtreeNode(id: allocateID(), kind: .text, textValue: value)
         }
 
         if expanded {
-            return FyreSubtreeNode(
+            return try FyreSubtreeNode(
                 id: allocateID(),
                 kind: .element,
                 tagName: "VStack",
@@ -176,7 +176,7 @@ extension ShowcaseFixtures {
                 ]
             )
         } else {
-            return FyreSubtreeNode(
+            return try FyreSubtreeNode(
                 id: allocateID(),
                 kind: .element,
                 tagName: "HStack",

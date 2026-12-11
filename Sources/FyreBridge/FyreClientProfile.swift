@@ -1,4 +1,10 @@
 import Foundation
+#if os(iOS)
+import Synchronization
+#if !targetEnvironment(simulator)
+import Darwin
+#endif
+#endif
 #if canImport(UIKit) && !os(watchOS)
 import UIKit
 #endif
@@ -282,6 +288,47 @@ public struct FyreClientProfile: Sendable, Equatable {
         )
     }
 
+    #if os(iOS)
+    private static let cachedTargetPlatform = Mutex<FyreTargetPlatform?>(nil)
+
+    /// Captures the authoritative `UIDevice.current.userInterfaceIdiom` on the main actor
+    /// so later off-main-thread profile reads never block on the main queue.
+    @MainActor
+    public static func warmTargetPlatformCache() {
+        let detected: FyreTargetPlatform = UIDevice.current.userInterfaceIdiom == .pad ? .ipados : .ios
+        cachedTargetPlatform.withLock { $0 = detected }
+    }
+
+    private static func fallbackHardwareTargetPlatform() -> FyreTargetPlatform {
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        if let model = env["SIMULATOR_MODEL_IDENTIFIER"] ?? env["SIMULATOR_DEVICE_NAME"],
+           model.localizedCaseInsensitiveContains("iPad") {
+            return .ipados
+        }
+        return .ios
+        #else
+        var size: Int = 0
+        guard sysctlbyname("hw.machine", nil, &size, nil, 0) == 0, size > 0 else {
+            return .ios
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.machine", &buffer, &size, nil, 0) == 0 else {
+            return .ios
+        }
+        let machine = buffer.withUnsafeBufferPointer { ptr -> String in
+            guard let base = ptr.baseAddress else { return "" }
+            return String(cString: base)
+        }
+        return machine.hasPrefix("iPad") ? .ipados : .ios
+        #endif
+    }
+    #else
+    /// No-op on non-iOS Apple platforms whose target platform is known at compile time.
+    @MainActor
+    public static func warmTargetPlatformCache() {}
+    #endif
+
     /// Detects the active Apple platform target (`ios`, `ipados`, `macos`, `tvos`, `watchos`, `visionos`).
     public static func detectedTargetPlatform() -> FyreTargetPlatform {
         #if os(macOS)
@@ -293,15 +340,17 @@ public struct FyreClientProfile: Sendable, Equatable {
         #elseif os(visionOS)
         return .visionos
         #elseif os(iOS)
-        let isPad: Bool = {
-            if Thread.isMainThread {
-                return MainActor.assumeIsolated { UIDevice.current.userInterfaceIdiom == .pad }
+        if let cached = cachedTargetPlatform.withLock({ $0 }) {
+            return cached
+        }
+        if Thread.isMainThread {
+            let detected: FyreTargetPlatform = MainActor.assumeIsolated {
+                UIDevice.current.userInterfaceIdiom == .pad ? .ipados : .ios
             }
-            return DispatchQueue.main.sync {
-                MainActor.assumeIsolated { UIDevice.current.userInterfaceIdiom == .pad }
-            }
-        }()
-        return isPad ? .ipados : .ios
+            cachedTargetPlatform.withLock { $0 = detected }
+            return detected
+        }
+        return fallbackHardwareTargetPlatform()
         #else
         return .macos
         #endif

@@ -75,9 +75,11 @@ public struct FyreView: View {
     private let engine: FyreEngine
     private let initialURL: URL?
     private let externalSession: FyreTabSession?
+    private let loadingIndicatorDelay: Duration
 
     @State private var ownedSessionBox = OwnedSessionBox()
     @State private var startupError: String?
+    @State private var showLoadingIndicator: Bool = false
     @State private var openGeneration: UInt64 = 0
     @State private var activeOpenGeneration: UInt64?
     @State private var retryNonce: UInt64 = 0
@@ -98,10 +100,19 @@ public struct FyreView: View {
     @Environment(\.displayScale) private var displayScale
 
     /// Creates a `FyreView` that opens and manages its own ``FyreTabSession`` on `engine`.
-    public init(url: URL?, engine: FyreEngine) {
+    ///
+    /// `loadingIndicatorDelay` suppresses transient Frame-0 spinner flashes for fast local,
+    /// cached, or preloaded documents while still showing a `ProgressView` if initial loading
+    /// takes noticeable time.
+    public init(
+        url: URL?,
+        engine: FyreEngine,
+        loadingIndicatorDelay: Duration = .milliseconds(150)
+    ) {
         self.engine = engine
         self.initialURL = url
         self.externalSession = nil
+        self.loadingIndicatorDelay = loadingIndicatorDelay
     }
 
     /// Creates a `FyreView` bound to an existing, caller-managed ``FyreTabSession``.
@@ -109,6 +120,7 @@ public struct FyreView: View {
         self.engine = session.engine
         self.initialURL = nil
         self.externalSession = session
+        self.loadingIndicatorDelay = .milliseconds(150)
     }
 
     private var activeSession: FyreTabSession? {
@@ -140,8 +152,10 @@ public struct FyreView: View {
                         }
                     }
                 }
-            } else {
+            } else if showLoadingIndicator {
                 SwiftUI.ProgressView()
+            } else {
+                SwiftUI.Color.clear
             }
         }
         .task(id: OpenTaskID(url: initialURL, retryNonce: retryNonce)) {
@@ -261,8 +275,28 @@ public struct FyreView: View {
         let generation = openGeneration
         activeOpenGeneration = generation
         startupError = nil
+        showLoadingIndicator = false
+
+        let delay = loadingIndicatorDelay
+        let spinnerTask: Task<Void, Never>?
+        if delay <= .zero {
+            showLoadingIndicator = true
+            spinnerTask = nil
+        } else {
+            spinnerTask = Task { @MainActor in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                if activeSession == nil && startupError == nil && openGeneration == generation {
+                    showLoadingIndicator = true
+                }
+            }
+        }
 
         defer {
+            spinnerTask?.cancel()
+            if openGeneration == generation {
+                showLoadingIndicator = false
+            }
             if activeOpenGeneration == generation {
                 activeOpenGeneration = nil
             }

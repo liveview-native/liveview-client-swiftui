@@ -1649,4 +1649,44 @@ struct LocalVMLMockHostTests {
         }
         #expect(afterMixedRoot.id > 500)
     }
+
+    @Test("allocateNodeID / allocateNodeIDs reserve contiguous non-zero IDs from the tab cursor and fail closed after close/shutdown")
+    func allocateNodeIDsReservesFromTabCursor() async throws {
+        let host = LocalVMLMockHost()
+        let tabID = try await host.createTab(initialURL: nil, geometry: GeometrySnapshot())
+        _ = host.loadVML("<VStack><Text>Base</Text></VStack>", into: tabID)
+
+        let id1 = try #require(host.allocateNodeID(in: tabID))
+        let id2 = try #require(host.allocateNodeID(in: tabID))
+        let batchBase = try #require(host.allocateNodeIDs(count: 5, in: tabID))
+        let idAfterBatch = try #require(host.allocateNodeID(in: tabID))
+
+        #expect(id1 > 0)
+        #expect(id2 == id1 + 1)
+        #expect(batchBase == id2 + 1)
+        #expect(idAfterBatch == batchBase + 5)
+        #expect(host.allocateNodeIDs(count: 0, in: tabID) == nil)
+        #expect(host.allocateNodeID(in: 999_999) == nil)
+
+        await host.closeTab(tabID)
+        #expect(host.allocateNodeID(in: tabID) == nil)
+        await host.shutdown()
+        #expect(host.allocateNodeID(in: tabID) == nil)
+    }
+
+    @Test("FyreClientProfile.detectedTargetPlatform never blocks on DispatchQueue.main.sync from off-main threads")
+    func detectedTargetPlatformIsDeadlockFreeOffMainThread() {
+        let sem = DispatchSemaphore(value: 0)
+        final class PlatformBox: @unchecked Sendable {
+            var value: FyreTargetPlatform?
+        }
+        let box = PlatformBox()
+        DispatchQueue.global(qos: .userInitiated).async {
+            box.value = FyreClientProfile.detectedTargetPlatform()
+            sem.signal()
+        }
+        let waitResult = sem.wait(timeout: .now() + .seconds(2))
+        #expect(waitResult == .success)
+        #expect(box.value != nil)
+    }
 }

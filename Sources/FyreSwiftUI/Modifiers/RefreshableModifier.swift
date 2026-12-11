@@ -1,4 +1,6 @@
+import Observation
 import SwiftUI
+import Synchronization
 import FyreBridge
 
 /// Modifier for adding pull-to-refresh functionality to scrollable views.
@@ -41,6 +43,39 @@ extension RefreshableModifier: RuntimeViewModifier {
     }
 }
 
+private final class RefreshWaitSignal: Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<Void, Never>?
+        var signaled = false
+    }
+
+    private let state = Mutex(State())
+
+    func install(_ continuation: CheckedContinuation<Void, Never>) {
+        let shouldResumeImmediately: Bool = state.withLock { state in
+            if state.signaled {
+                return true
+            }
+            state.continuation = continuation
+            return false
+        }
+        if shouldResumeImmediately {
+            continuation.resume()
+        }
+    }
+
+    func signal() {
+        let continuation: CheckedContinuation<Void, Never>? = state.withLock { state in
+            if state.signaled { return nil }
+            state.signaled = true
+            let cont = state.continuation
+            state.continuation = nil
+            return cont
+        }
+        continuation?.resume()
+    }
+}
+
 private struct RefreshableModifierBody<Content: View>: View {
     let eventName: String
     let content: Content
@@ -59,42 +94,47 @@ private struct RefreshableModifierBody<Content: View>: View {
             guard !frozen, let activeNode, let activeSession else { return }
             let initialSequence = activeSession.store.lastSequence
             activeSession.dispatchCustomEvent(activeNode.id, name: eventName, detailJSON: "{}")
-            await Self.awaitRefreshSettlement(
+            await RefreshableModifier.awaitRefreshSettlement(
                 session: activeSession,
                 initialSequence: initialSequence
             )
         }
     }
+}
 
-    /// Holds the pull-to-refresh indicator long enough for the engine commit to settle
-    /// (or until a bounded ceiling) without dismissing instantaneously, while cancelling
-    /// immediately if the view disappears.
+extension RefreshableModifier {
+    /// Suspends event-driven via `withObservationTracking` until the next engine commit
+    /// advances `session.store.lastSequence`, or until `timeout` elapses / view cancels.
     @MainActor
-    private static func awaitRefreshSettlement(
+    static func awaitRefreshSettlement(
         session: FyreTabSession,
-        initialSequence: UInt64
+        initialSequence: UInt64,
+        timeout: Duration = .milliseconds(1_500)
     ) async {
-        let clock = ContinuousClock()
-        let minSettleDeadline = clock.now.advanced(by: .milliseconds(150))
-        let maxWaitDeadline = clock.now.advanced(by: .milliseconds(1_500))
+        guard !Task.isCancelled else { return }
 
-        while !Task.isCancelled {
-            let sequenceAdvanced = session.store.lastSequence != initialSequence
-            let now = clock.now
-            if sequenceAdvanced && now >= minSettleDeadline {
-                return
+        let signal = RefreshWaitSignal()
+        let observed = withObservationTracking {
+            session.store.lastSequence
+        } onChange: {
+            signal.signal()
+        }
+        if observed != initialSequence {
+            return
+        }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: timeout)
+            signal.signal()
+        }
+        defer { timeoutTask.cancel() }
+
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                signal.install(continuation)
             }
-            if now >= maxWaitDeadline {
-                return
-            }
-            let step: Duration = sequenceAdvanced
-                ? min(Duration.milliseconds(50), now.duration(to: minSettleDeadline))
-                : .milliseconds(30)
-            do {
-                try await Task.sleep(for: max(Duration.milliseconds(1), step))
-            } catch {
-                return
-            }
+        } onCancel: {
+            signal.signal()
         }
     }
 }

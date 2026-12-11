@@ -114,6 +114,7 @@ public final class FyreEngine {
         )
         self.fontRegistry = fontRegistry
         self.filePickerCoordinator = filePickerCoordinator
+        FyreClientProfile.warmTargetPlatformCache()
 
         let bridge = FyreHostDelegateBridge(engine: self)
         self.delegateBridge = bridge

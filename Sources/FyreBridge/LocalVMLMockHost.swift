@@ -1677,6 +1677,25 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    /// Reserves `count` unique non-zero `FyreNodeID`s from `tabID`'s monotonic node ID cursor,
+    /// returning the first ID of the reserved contiguous range (or `nil` if shut down / unknown tab).
+    public func allocateNodeIDs(count: UInt64 = 1, in tabID: FyreTabID) -> FyreNodeID? {
+        guard count > 0 else { return nil }
+        return state.withLock { state in
+            guard !state.isShutdown, var tab = state.tabs[tabID] else {
+                return nil
+            }
+            let baseID = Self.reserveNodeIDRange(nextNodeID: &tab.nextNodeID, count: count)
+            state.tabs[tabID] = tab
+            return baseID
+        }
+    }
+
+    /// Reserves a single unique non-zero `FyreNodeID` from `tabID`'s monotonic node ID cursor.
+    public func allocateNodeID(in tabID: FyreTabID) -> FyreNodeID? {
+        allocateNodeIDs(count: 1, in: tabID)
+    }
+
     // MARK: - FyreEngineHost
 
     public var delegate: (any FyreHostDelegate)? {

@@ -86,6 +86,10 @@ public final class FyreTabSession: Identifiable {
     /// Observable count of dialogs currently queued behind ``activeDialog``.
     public private(set) var pendingDialogCount: Int = 0
 
+    /// Observable count of nodes currently tracked in ``geometry``, updated only when
+    /// the count actually changes during geometry flushes or document mutations.
+    public private(set) var trackedGeometryCount: Int = 0
+
     /// Bounded ring of recent diagnostic messages (capped at 20 entries).
     public var debugDiagnostics: [FyreDebugDiagnostic] = []
 
@@ -285,6 +289,9 @@ public final class FyreTabSession: Identifiable {
         layoutUpdatePending = false
         geometryFlushPending = false
         pendingGeometryUpdates.removeAll(keepingCapacity: false)
+        if trackedGeometryCount != 0 {
+            trackedGeometryCount = 0
+        }
         viewportUpdatePending = false
         latestPendingViewport = nil
         lastSentViewport = nil
@@ -396,6 +403,7 @@ public final class FyreTabSession: Identifiable {
                 }
                 #endif
             }
+            syncTrackedGeometryCount()
             if wasAwaitingResync {
                 awaitingResyncReset = false
                 pendingOutgoingSnapshot = nil
@@ -1100,12 +1108,20 @@ public final class FyreTabSession: Identifiable {
 
         guard !batch.isEmpty else { return }
         geometry.updateNodes(batch)
+        syncTrackedGeometryCount()
         #if DEBUG
         if highlightedNodeID != nil {
             geometryRevision &+= 1
         }
         #endif
         notifyLayoutUpdated()
+    }
+
+    private func syncTrackedGeometryCount() {
+        let next = geometry.trackedNodeCount
+        if trackedGeometryCount != next {
+            trackedGeometryCount = next
+        }
     }
 
     /// Coalesces bursts of layout geometry updates into a single `notifyLayoutUpdated`

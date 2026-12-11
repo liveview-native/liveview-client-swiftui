@@ -1472,4 +1472,60 @@ struct FyreEngineAndSessionTests {
 
         await engine.shutdown()
     }
+
+    @Test("FyreTabSession.trackedGeometryCount updates reactively without polling and RefreshableModifier settles immediately on commit")
+    func reactiveTrackedGeometryCountAndEventDrivenRefreshSettlement() async throws {
+        let host = LocalVMLMockHost()
+        let engine = FyreEngine(host: host, registry: .standard())
+        let session = try await engine.openTab()
+        _ = host.loadVML(#"<VStack id="root"><Text id="t1">Hello</Text></VStack>"#, into: session.id)
+        #expect(await waitUntil { session.store.root != nil } == true)
+
+        let rootNode = try #require(session.store.root?.children.first)
+        let textNode = try #require(rootNode.children.first)
+        #expect(session.trackedGeometryCount == 0)
+
+        session.enqueueGeometryUpdate(
+            node: rootNode,
+            frame: FyreRect(x: 0, y: 0, width: 200, height: 80),
+            isRendered: true,
+            zOrderBase: 0,
+            renderedText: nil
+        )
+        session.enqueueGeometryUpdate(
+            node: textNode,
+            frame: FyreRect(x: 8, y: 8, width: 120, height: 20),
+            isRendered: true,
+            zOrderBase: 0,
+            renderedText: "Hello"
+        )
+        #expect(await waitUntil { session.trackedGeometryCount == 2 } == true)
+
+        // Removing a node updates trackedGeometryCount on commit without any polling loop.
+        host.emitOps(tabID: session.id, ops: [.removeNode(nodeID: textNode.id)])
+        #expect(await waitUntil { session.trackedGeometryCount == 1 } == true)
+
+        // RefreshableModifier settles immediately on the next commit (no artificial 150ms floor or polling).
+        let seqBefore = session.store.lastSequence
+        let clock = ContinuousClock()
+        let start = clock.now
+        let commitTask = Task {
+            try? await Task.sleep(for: .milliseconds(10))
+            host.emitOps(tabID: session.id, ops: [.setAttribute(nodeID: rootNode.id, name: "refreshed", value: "true")])
+        }
+        await RefreshableModifier.awaitRefreshSettlement(
+            session: session,
+            initialSequence: seqBefore,
+            timeout: .seconds(2)
+        )
+        await commitTask.value
+        let elapsed = start.duration(to: clock.now)
+        #expect(session.store.lastSequence > seqBefore)
+        #expect(elapsed < .milliseconds(500))
+
+        // Invalidating resets trackedGeometryCount to 0.
+        await engine.closeTab(session)
+        #expect(session.trackedGeometryCount == 0)
+        await engine.shutdown()
+    }
 }

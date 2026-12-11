@@ -219,7 +219,6 @@ public final class ShowcaseController {
     @ObservationIgnored private var animOdometerTick: Int = 0
     @ObservationIgnored private var animCardFlipped: Bool = false
     @ObservationIgnored private var animSymbolTick: Int = 0
-    @ObservationIgnored private var nextAnimDynamicNodeID: FyreNodeID = 10_000_000
 
     // Images & Media state
     @ObservationIgnored private var mediaVarPercent: Double = 65
@@ -1611,16 +1610,13 @@ public final class ShowcaseController {
 
     // MARK: - Animations & Motion Atomic RenderOp Helpers
 
-    private func allocateAnimNodeID() -> FyreNodeID {
-        let id = nextAnimDynamicNodeID
-        nextAnimDynamicNodeID &+= 1
-        return id
-    }
+    private struct TabNodeIDAllocationUnavailableError: Error {}
 
     private func switchAnimationTab(to tabKey: String, tabID: FyreTabID, session: FyreTabSession) async {
         guard tabKey != animActiveTab,
               let spec = ShowcaseFixtures.animationTabSpecs.first(where: { $0.id == tabKey }),
-              let targetSlot = elementNode(withElementID: "anim-tab-slot-\(tabKey)", tabID: tabID, session: session) else {
+              let targetSlot = elementNode(withElementID: "anim-tab-slot-\(tabKey)", tabID: tabID, session: session),
+              let pillNodeID = host.allocateNodeID(in: tabID) else {
             return
         }
 
@@ -1632,7 +1628,7 @@ public final class ShowcaseController {
         }
 
         let newPill = ShowcaseFixtures.makeMatchedTabPillSubtree(
-            nodeID: allocateAnimNodeID(),
+            nodeID: pillNodeID,
             color: spec.color
         )
         ops.append(.insertSubtree(parentID: targetSlot.id, previousSiblingID: nil, node: newPill))
@@ -1654,16 +1650,23 @@ public final class ShowcaseController {
             return
         }
 
-        animHeroExpanded.toggle()
+        let nextExpanded = !animHeroExpanded
+        guard let nextCard = try? ShowcaseFixtures.makeHeroCardSubtree(expanded: nextExpanded, allocateID: {
+            guard let id = self.host.allocateNodeID(in: tabID) else {
+                throw TabNodeIDAllocationUnavailableError()
+            }
+            return id
+        }) else {
+            return
+        }
+
+        animHeroExpanded = nextExpanded
         var ops: [RenderOp] = []
 
         if let existingCard = elementNode(withElementID: "anim-hero-card", tabID: tabID, session: session) {
             ops.append(.removeNode(nodeID: existingCard.id))
         }
 
-        let nextCard = ShowcaseFixtures.makeHeroCardSubtree(expanded: animHeroExpanded) {
-            self.allocateAnimNodeID()
-        }
         ops.append(.insertSubtree(parentID: stage.id, previousSiblingID: nil, node: nextCard))
         ops.append(.setAttribute(nodeID: stage.id, name: "heroExpanded", value: animHeroExpanded ? "true" : "false"))
 

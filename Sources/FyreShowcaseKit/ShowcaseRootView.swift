@@ -1104,24 +1104,12 @@ private struct CopySourceButton: View {
 }
 
 private struct LiveStatusBar: View {
-    private struct GeometryRefreshKey: Equatable {
-        let sessionID: FyreTabID?
-        let isCompact: Bool
-    }
-
     let route: ShowcaseRoute
     let session: FyreTabSession?
     let controller: ShowcaseController
 
-    @State private var trackedGeometryCount: Int = 0
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    #endif
-    #if os(visionOS)
-    @Environment(\.openWindow) private var openWindow
-    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
-    @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
-    @State private var isImmersiveSpaceOpen: Bool = false
     #endif
 
     private var isCompact: Bool {
@@ -1133,8 +1121,8 @@ private struct LiveStatusBar: View {
     }
 
     var body: some View {
-        let lastSequence = session?.store.lastSequence ?? 0
         let nodeCount = session?.store.nodeCount ?? 0
+        let trackedGeometryCount = session?.trackedGeometryCount ?? 0
         let navPathCount = session?.navigation.path.count ?? 0
         let hasActiveSheet = session?.navigation.activeSheet != nil
 
@@ -1185,41 +1173,11 @@ private struct LiveStatusBar: View {
         .padding(.horizontal, isCompact ? 12 : 14)
         .padding(.vertical, 6)
         .background(.bar)
-        .onChange(of: lastSequence) { _, _ in
-            refreshGeometryCount()
-        }
-        .onChange(of: navPathCount) { _, _ in
-            refreshGeometryCount()
-        }
-        .onChange(of: hasActiveSheet) { _, _ in
-            refreshGeometryCount()
-        }
-        .onGeometryChange(for: CGSize.self) { proxy in
-            proxy.size
-        } action: { _ in
-            refreshGeometryCount()
-        }
-        .task(id: GeometryRefreshKey(sessionID: session?.id, isCompact: isCompact)) {
-            refreshGeometryCount()
-            guard !isCompact, session != nil else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled else { break }
-                refreshGeometryCount()
-            }
-        }
     }
 
     private var statusDivider: some View {
         Divider()
             .frame(height: 11)
-    }
-
-    private func refreshGeometryCount() {
-        let nextCount = session?.geometry.trackedNodeCount ?? 0
-        if nextCount != trackedGeometryCount {
-            trackedGeometryCount = nextCount
-        }
     }
 
     private func formatMilliseconds(_ ms: Double?) -> String {
