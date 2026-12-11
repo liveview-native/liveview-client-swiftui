@@ -1,15 +1,17 @@
 /**
- * Case-sensitive SwiftUI VML intrinsic tag constants for idiomatic JSX:
+ * Case-sensitive SwiftUI VML intrinsic tag constants for idiomatic JSX & React:
  *
  * ```jsx
- * import { VStack, Text, Button } from 'fyre-react-dom/elements';
+ * import { VStack, Text, Button, FontFace, GlassEffectContainer } from 'fyre-react-dom/elements';
  * <VStack spacing="12" style="padding(16)">
+ *   <FontFace family="Display" src="https://fonts.example.com/Inter-Bold.ttf" weight="bold" />
  *   <Text style="font(.title).bold()">Hello Fyre</Text>
  * </VStack>
  * ```
  *
- * Because each export is a string literal, React compiles `<VStack />` directly into
- * a host element whose exact `tagName` is `"VStack"` — never lowercased to `"vstack"`.
+ * Because each export is an exact PascalCase string literal, React compiles `<VStack />`
+ * directly into a host element whose `tagName` is `"VStack"` — never lowercased to
+ * `"vstack"` — with zero wrapper-fiber overhead and direct DOM `ref` support.
  */
 
 // Layout & Containers
@@ -37,26 +39,34 @@ export const ViewThatFits = 'ViewThatFits';
 export const Table = 'Table';
 export const TableRow = 'TableRow';
 export const TableColumn = 'TableColumn';
+export const HSplitView = 'HSplitView';
+export const VSplitView = 'VSplitView';
 export const NamespaceContext = 'NamespaceContext';
+export const GlassEffectContainer = 'GlassEffectContainer';
 
-// Navigation & Toolbars
+// Navigation, Tabs & Toolbars
 export const NavigationStack = 'NavigationStack';
 export const NavigationSplitView = 'NavigationSplitView';
 export const NavigationLink = 'NavigationLink';
 export const TabView = 'TabView';
 export const Tab = 'Tab';
+export const TabSection = 'TabSection';
 export const ToolbarItem = 'ToolbarItem';
 export const ToolbarItemGroup = 'ToolbarItemGroup';
 export const ToolbarTitleMenu = 'ToolbarTitleMenu';
 export const ContentUnavailableView = 'ContentUnavailableView';
 
-// Text & Input Controls
+// Text, Fonts & Input Controls
 export const Text = 'Text';
 export const Label = 'Label';
+export const FontFace = 'FontFace';
 export const TextField = 'TextField';
 export const SecureField = 'SecureField';
 export const TextEditor = 'TextEditor';
+export const TextFieldLink = 'TextFieldLink';
 export const Button = 'Button';
+export const EditButton = 'EditButton';
+export const PasteButton = 'PasteButton';
 export const Toggle = 'Toggle';
 export const Slider = 'Slider';
 export const Stepper = 'Stepper';
@@ -85,6 +95,100 @@ export const LinearGradient = 'LinearGradient';
 export const RadialGradient = 'RadialGradient';
 export const AngularGradient = 'AngularGradient';
 export const EllipticalGradient = 'EllipticalGradient';
+
+// Spatial (visionOS)
+export const RealityView = 'RealityView';
+export const Model3D = 'Model3D';
+export const Box = 'Box';
+export const Sphere = 'Sphere';
+export const Cylinder = 'Cylinder';
+export const Cone = 'Cone';
+export const Text3D = 'Text3D';
+
+/** Frozen map of all built-in SwiftUI VML tag strings (`VML_TAGS.VStack === 'VStack'`). */
+export const VML_TAGS = Object.freeze({
+  VStack,
+  HStack,
+  ZStack,
+  LazyVStack,
+  LazyHStack,
+  LazyVGrid,
+  LazyHGrid,
+  Grid,
+  GridRow,
+  ScrollView,
+  List,
+  Form,
+  Section,
+  Group,
+  GroupBox,
+  ControlGroup,
+  DisclosureGroup,
+  LabeledContent,
+  Spacer,
+  Divider,
+  ViewThatFits,
+  Table,
+  TableRow,
+  TableColumn,
+  HSplitView,
+  VSplitView,
+  NamespaceContext,
+  GlassEffectContainer,
+  NavigationStack,
+  NavigationSplitView,
+  NavigationLink,
+  TabView,
+  Tab,
+  TabSection,
+  ToolbarItem,
+  ToolbarItemGroup,
+  ToolbarTitleMenu,
+  ContentUnavailableView,
+  Text,
+  Label,
+  FontFace,
+  TextField,
+  SecureField,
+  TextEditor,
+  TextFieldLink,
+  Button,
+  EditButton,
+  PasteButton,
+  Toggle,
+  Slider,
+  Stepper,
+  Picker,
+  DatePicker,
+  MultiDatePicker,
+  ColorPicker,
+  Menu,
+  Link,
+  ShareLink,
+  SharePreview,
+  ProgressView,
+  Gauge,
+  Image,
+  AsyncImage,
+  Color,
+  Rectangle,
+  RoundedRectangle,
+  UnevenRoundedRectangle,
+  Circle,
+  Ellipse,
+  Capsule,
+  LinearGradient,
+  RadialGradient,
+  AngularGradient,
+  EllipticalGradient,
+  RealityView,
+  Model3D,
+  Box,
+  Sphere,
+  Cylinder,
+  Cone,
+  Text3D,
+});
 
 /**
  * Helper for custom registered SwiftUI element tags (`engine.registry.registerView("MapCard")`).

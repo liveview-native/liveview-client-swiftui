@@ -35,6 +35,10 @@ struct TabView: View {
         modifierParser ?? fyreContext.modifierParser ?? activeSession?.engine.modifierParser
     }
 
+    private var tabEntries: [FyreNode] {
+        Self.resolveTabEntries(in: node)
+    }
+
     private var tabNodes: [FyreNode] {
         Self.resolveTabNodes(in: node)
     }
@@ -44,9 +48,10 @@ struct TabView: View {
     }
 
     private var availableTabValues: [String] {
-        let tabs = tabNodes
-        let items = tabs.isEmpty ? fallbackTabChildren : tabs
-        return items.map { Self.tabValue(for: $0) }
+        if !tabEntries.isEmpty {
+            return tabNodes.map { Self.tabValue(for: $0) }
+        }
+        return fallbackTabChildren.map { Self.tabValue(for: $0) }
     }
 
     private var authoritativeSelection: String? {
@@ -125,12 +130,12 @@ struct TabView: View {
 
     @ViewBuilder
     private var tabContent: some View {
-        let tabs = tabNodes
-        if !tabs.isEmpty {
-            let _ = diagnoseDuplicateTabValues(in: tabs)
+        let entries = tabEntries
+        if !entries.isEmpty {
+            let _ = diagnoseDuplicateTabValues(in: tabNodes)
             SwiftUI.TabView(selection: selectionBinding) {
-                ForEach(FyreNode.disambiguatedChildren(tabs)) { item in
-                    makeTab(for: item.node)
+                ForEach(FyreNode.disambiguatedChildren(entries)) { item in
+                    makeTabEntry(for: item.node)
                 }
             }
         } else {
@@ -147,6 +152,42 @@ struct TabView: View {
                             .environment(\.fyreStackAxis, nil)
                             .tag(Self.tabValue(for: child))
                     }
+                }
+            }
+        }
+    }
+
+    @TabContentBuilder<String>
+    private func makeTabEntry(for entryNode: FyreNode) -> some TabContent<String> {
+        if entryNode.tagName == "TabSection" {
+            makeTabSection(for: entryNode)
+        } else {
+            makeTab(for: entryNode)
+        }
+    }
+
+    @TabContentBuilder<String>
+    private func makeTabSection(for sectionNode: FyreNode) -> some TabContent<String> {
+        let sectionTabs = Self.resolveSectionTabNodes(in: sectionNode)
+        if sectionNode.hasTemplate("header") {
+            SwiftUI.TabSection {
+                ForEach(FyreNode.disambiguatedChildren(sectionTabs)) { item in
+                    makeTab(for: item.node)
+                }
+            } header: {
+                sectionNode.childrenViews(in: "header")
+                    .environment(\.fyreStackAxis, nil)
+            }
+        } else if let headerTitle = Self.tabSectionHeader(for: sectionNode) {
+            SwiftUI.TabSection(headerTitle) {
+                ForEach(FyreNode.disambiguatedChildren(sectionTabs)) { item in
+                    makeTab(for: item.node)
+                }
+            }
+        } else {
+            SwiftUI.TabSection {
+                ForEach(FyreNode.disambiguatedChildren(sectionTabs)) { item in
+                    makeTab(for: item.node)
                 }
             }
         }
@@ -196,6 +237,11 @@ struct TabView: View {
                 tabNode.childrenViews(in: "content", default: true)
                     .modifier(FyreUnwrappedElementModifier(node: tabNode))
             }
+        } else if role != nil && title.isEmpty {
+            SwiftUI.Tab(value: value, role: role) {
+                tabNode.childrenViews(in: "content", default: true)
+                    .modifier(FyreUnwrappedElementModifier(node: tabNode))
+            }
         } else {
             SwiftUI.Tab(value: value, role: role) {
                 tabNode.childrenViews(in: "content", default: true)
@@ -229,8 +275,41 @@ struct TabView: View {
     // MARK: - Selection & Tab Value Helpers
 
     @MainActor
+    static func resolveTabEntries(in node: FyreNode) -> [FyreNode] {
+        node.nonTemplateChildren().filter {
+            $0.kind == .element && ($0.tagName == "Tab" || $0.tagName == "TabSection")
+        }
+    }
+
+    @MainActor
+    static func resolveSectionTabNodes(in sectionNode: FyreNode) -> [FyreNode] {
+        sectionNode.childNodes(in: "content", default: true).filter {
+            $0.kind == .element && $0.tagName == "Tab"
+        }
+    }
+
+    @MainActor
     static func resolveTabNodes(in node: FyreNode) -> [FyreNode] {
-        node.nonTemplateChildren().filter { $0.kind == .element && $0.tagName == "Tab" }
+        var tabs: [FyreNode] = []
+        for child in node.nonTemplateChildren() where child.kind == .element {
+            if child.tagName == "Tab" {
+                tabs.append(child)
+            } else if child.tagName == "TabSection" {
+                tabs.append(contentsOf: resolveSectionTabNodes(in: child))
+            }
+        }
+        return tabs
+    }
+
+    @MainActor
+    static func tabSectionHeader(for sectionNode: FyreNode) -> String? {
+        if let header = sectionNode.attributeValue(for: "header"), !header.isEmpty {
+            return header
+        }
+        if let title = sectionNode.attributeValue(for: "title"), !title.isEmpty {
+            return title
+        }
+        return nil
     }
 
     @MainActor
@@ -283,9 +362,9 @@ struct TabView: View {
     }
 
     @MainActor
-    private static func tabRole(for tabNode: FyreNode) -> TabRole? {
+    static func tabRole(for tabNode: FyreNode) -> TabRole? {
         guard let raw = tabNode.attributeValue(for: "role") else { return nil }
-        switch FyreContainerParsing.normalizeToken(raw) {
+        switch FyreContainerParsing.normalizeToken(raw).lowercased() {
         case "search":
             return .search
         default:

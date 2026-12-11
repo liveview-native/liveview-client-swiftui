@@ -4,11 +4,16 @@ import { fyreReconciler } from './hostConfig.js';
 /**
  * Creates a React root targeting a Fyre/Crane VML DOM container element.
  * Drop-in replacement for `react-dom/client`'s `createRoot`.
+ *
+ * Uses the bundled React 18 `fyreReconciler` by default, or accepts a custom
+ * `options.reconciler` (e.g. `createReactReconciler(Reconciler)` for React 19).
  */
 export function createRoot(container, options = {}) {
   if (!container || typeof container.appendChild !== 'function') {
     throw new TypeError('fyre-react-dom: createRoot(container) requires a valid DOM container element.');
   }
+
+  const reconciler = options.reconciler || fyreReconciler;
 
   const onRecoverableError =
     typeof options.onRecoverableError === 'function'
@@ -17,7 +22,7 @@ export function createRoot(container, options = {}) {
           console.error(error);
         };
 
-  const fiberRoot = fyreReconciler.createContainer(
+  const fiberRoot = reconciler.createContainer(
     container,
     ConcurrentRoot,
     null,
@@ -35,13 +40,13 @@ export function createRoot(container, options = {}) {
       if (isUnmounted) {
         throw new Error('fyre-react-dom: cannot render into an unmounted root.');
       }
-      fyreReconciler.updateContainer(element, fiberRoot, null, null);
+      reconciler.updateContainer(element, fiberRoot, null, null);
     },
 
     unmount() {
       if (isUnmounted) return;
       isUnmounted = true;
-      fyreReconciler.updateContainer(null, fiberRoot, null, null);
+      reconciler.updateContainer(null, fiberRoot, null, null);
     },
   };
 }

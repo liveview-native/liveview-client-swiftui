@@ -152,7 +152,7 @@ struct FyreElementRegistryTests {
             "Form", "LabeledContent",
             "ControlGroup", "DisclosureGroup", "Group", "GroupBox",
             "ScrollView", "Spacer", "Divider", "ViewThatFits",
-            "TabView", "Tab",
+            "TabView", "Tab", "TabSection", "GlassEffectContainer",
             "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu",
             "NavigationStack", "NavigationSplitView", "NavigationLink",
             "Color", "NamespaceContext",
@@ -315,6 +315,31 @@ struct FyreElementRegistryTests {
         #expect(registry.resolveViewModifier(named: "font", syntax: ModifierCall(name: "font")) == nil)
         #expect(registry.resolveViewModifier(named: "hidden", syntax: ModifierCall(name: "hidden")) != nil)
         #expect(registry.resolveViewModifier(named: "clipped", syntax: ModifierCall(name: "clipped")) != nil)
+        #expect(registry.resolveViewModifier(named: "glassEffect", syntax: ModifierCall(name: "glassEffect")) != nil)
+        #expect(
+            registry.resolveViewModifier(
+                named: "glassEffectID",
+                syntax: ModifierCall(
+                    name: "glassEffectID",
+                    arguments: [
+                        ModifierArgument(expression: .string("btn")),
+                        ModifierArgument(label: "in", expression: .identifier("ns")),
+                    ]
+                )
+            ) != nil
+        )
+        #expect(
+            registry.resolveViewModifier(
+                named: "glassEffectUnion",
+                syntax: ModifierCall(
+                    name: "glassEffectUnion",
+                    arguments: [
+                        ModifierArgument(label: "id", expression: .string("group")),
+                        ModifierArgument(label: "namespace", expression: .identifier("ns")),
+                    ]
+                )
+            ) != nil
+        )
 
         #expect(registry.resolveViewModifier(named: "nonExistentModifier", syntax: ModifierCall(name: "nonExistentModifier")) == nil)
         #expect(registry.resolveViewModifier(named: "Padding", syntax: ModifierCall(name: "Padding")) == nil)

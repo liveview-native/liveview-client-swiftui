@@ -5,10 +5,7 @@ public struct AnyTextEditorStyle: TextEditorStyle, @preconcurrency SyntaxConvert
     let style: any TextEditorStyle
 
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax
-        else { return nil }
-
-        if base == nil {
+        if let name = syntax.memberName(allowingBase: "TextEditorStyle") {
             switch name {
             case "automatic":
                 self.style = .automatic
@@ -17,10 +14,31 @@ public struct AnyTextEditorStyle: TextEditorStyle, @preconcurrency SyntaxConvert
             default:
                 return nil
             }
-        } else {
-            // FIXME: Handle base name
-            return nil
+            return
         }
+
+        if syntax.memberName(allowingBase: "AutomaticTextEditorStyle") == "automatic" {
+            self.style = .automatic
+            return
+        }
+
+        if syntax.memberName(allowingBase: "PlainTextEditorStyle") == "plain" {
+            self.style = .plain
+            return
+        }
+
+        if case .call(let call) = syntax, call.arguments.isEmpty {
+            if call.isInitializerCall(for: "AutomaticTextEditorStyle", allowImplicitInit: false) {
+                self.style = .automatic
+                return
+            }
+            if call.isInitializerCall(for: "PlainTextEditorStyle", allowImplicitInit: false) {
+                self.style = .plain
+                return
+            }
+        }
+
+        return nil
     }
 
     public func makeBody(configuration: Configuration) -> some View {

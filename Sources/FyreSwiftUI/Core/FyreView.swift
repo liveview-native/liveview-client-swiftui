@@ -76,6 +76,9 @@ public struct FyreView: View {
     private let initialURL: URL?
     private let externalSession: FyreTabSession?
     private let loadingIndicatorDelay: Duration
+    private let explicitReachability: FyreReachabilityMonitor?
+    private let deepLinkConfiguration: FyreDeepLinkConfiguration?
+    private let autoReloadOnReconnect: Bool
 
     @State private var ownedSessionBox = OwnedSessionBox()
     @State private var startupError: String?
@@ -85,6 +88,7 @@ public struct FyreView: View {
     @State private var retryNonce: UInt64 = 0
     @State private var lastAppliedInitialURL: URL?
     @State private var hasAppliedInitialURL: Bool = false
+    @State private var pendingDeepLinkURL: URL?
     @State private var lastViewportSize: CGSize = .zero
     @State private var lastSafeAreaInsets: EdgeInsets = EdgeInsets()
     @State private var keyboardInsetBottom: Double = 0
@@ -98,6 +102,7 @@ public struct FyreView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.fyreReachabilityMonitor) private var environmentReachability
 
     /// Creates a `FyreView` that opens and manages its own ``FyreTabSession`` on `engine`.
     ///
@@ -107,24 +112,42 @@ public struct FyreView: View {
     public init(
         url: URL?,
         engine: FyreEngine,
-        loadingIndicatorDelay: Duration = .milliseconds(150)
+        loadingIndicatorDelay: Duration = .milliseconds(150),
+        reachability: FyreReachabilityMonitor? = nil,
+        deepLinkConfiguration: FyreDeepLinkConfiguration? = nil,
+        autoReloadOnReconnect: Bool = true
     ) {
         self.engine = engine
         self.initialURL = url
         self.externalSession = nil
         self.loadingIndicatorDelay = loadingIndicatorDelay
+        self.explicitReachability = reachability
+        self.deepLinkConfiguration = deepLinkConfiguration
+        self.autoReloadOnReconnect = autoReloadOnReconnect
     }
 
     /// Creates a `FyreView` bound to an existing, caller-managed ``FyreTabSession``.
-    public init(session: FyreTabSession) {
+    public init(
+        session: FyreTabSession,
+        reachability: FyreReachabilityMonitor? = nil,
+        deepLinkConfiguration: FyreDeepLinkConfiguration? = nil,
+        autoReloadOnReconnect: Bool = true
+    ) {
         self.engine = session.engine
         self.initialURL = nil
         self.externalSession = session
         self.loadingIndicatorDelay = .milliseconds(150)
+        self.explicitReachability = reachability
+        self.deepLinkConfiguration = deepLinkConfiguration
+        self.autoReloadOnReconnect = autoReloadOnReconnect
     }
 
     private var activeSession: FyreTabSession? {
         externalSession ?? ownedSessionBox.session
+    }
+
+    private var activeReachability: FyreReachabilityMonitor? {
+        explicitReachability ?? environmentReachability
     }
 
     public var body: some View {
@@ -132,32 +155,30 @@ public struct FyreView: View {
             if let session = activeSession {
                 sessionContent(for: session)
                     .id(session.id)
-            } else if let startupError {
-                SwiftUI.ContentUnavailableView {
-                    SwiftUI.Label("Unable to Load Page", systemImage: "exclamationmark.triangle")
-                } description: {
-                    SwiftUI.Text(startupError)
-                } actions: {
-                    SwiftUI.Button("Retry") {
-                        retryNonce &+= 1
-                    }
-                    .accessibilityIdentifier("fyre.startup.retry")
-                    .disabled(activeOpenGeneration != nil)
-                    .background {
-                        SwiftUI.GeometryReader { proxy in
-                            SwiftUI.Color.clear.preference(
-                                key: FyreStartupRetryFramePreferenceKey.self,
-                                value: proxy.frame(in: .global)
-                            )
+            } else {
+                startupFallbackView
+                    .overlay(alignment: .top) {
+                        if let reachability = activeReachability {
+                            FyreStartupOfflineBannerView(
+                                reachability: reachability,
+                                hasStartupError: startupError != nil,
+                                autoReloadOnReconnect: autoReloadOnReconnect
+                            ) {
+                                retryNonce &+= 1
+                            }
                         }
                     }
-                }
-            } else if showLoadingIndicator {
-                SwiftUI.ProgressView()
-            } else {
-                SwiftUI.Color.clear
             }
         }
+        .modifier(
+            FyreOptionalDeepLinkModifier(
+                configuration: deepLinkConfiguration,
+                activeSession: activeSession,
+                onDeferredURL: { deferredURL in
+                    pendingDeepLinkURL = deferredURL
+                }
+            )
+        )
         .task(id: OpenTaskID(url: initialURL, retryNonce: retryNonce)) {
             guard externalSession == nil else { return }
             if let existing = ownedSessionBox.session {
@@ -175,14 +196,47 @@ public struct FyreView: View {
     }
 
     @ViewBuilder
+    private var startupFallbackView: some View {
+        if let startupError {
+            SwiftUI.ContentUnavailableView {
+                SwiftUI.Label("Unable to Load Page", systemImage: "exclamationmark.triangle")
+            } description: {
+                SwiftUI.Text(startupError)
+            } actions: {
+                SwiftUI.Button("Retry") {
+                    retryNonce &+= 1
+                }
+                .accessibilityIdentifier("fyre.startup.retry")
+                .disabled(activeOpenGeneration != nil)
+                .background {
+                    SwiftUI.GeometryReader { proxy in
+                        SwiftUI.Color.clear.preference(
+                            key: FyreStartupRetryFramePreferenceKey.self,
+                            value: proxy.frame(in: .global)
+                        )
+                    }
+                }
+            }
+        } else if showLoadingIndicator {
+            SwiftUI.ProgressView()
+        } else {
+            SwiftUI.Color.clear
+        }
+    }
+
+    @ViewBuilder
     private func sessionContent(for session: FyreTabSession) -> some View {
         FyreSessionModalHost(
             session: session,
             navigation: session.navigation,
             namespace: fyreNamespace
         ) {
-            FyreRootDocumentView(session: session)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            FyreRootDocumentView(
+                session: session,
+                reachability: activeReachability,
+                autoReloadOnReconnect: autoReloadOnReconnect
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .fyreSessionEnvironment(session, namespace: fyreNamespace)
         .modifier(FyreVoiceOverFocusSyncModifier(session: session, isContentVisible: isContentVisible))
@@ -321,6 +375,10 @@ public struct FyreView: View {
             hasAppliedInitialURL = true
             lastAppliedInitialURL = url
             startupError = nil
+            if let deferredURL = pendingDeepLinkURL {
+                pendingDeepLinkURL = nil
+                opened.navigate(to: deferredURL)
+            }
         } catch is CancellationError {
             return
         } catch {
@@ -535,18 +593,42 @@ private struct FyreVoiceOverFocusSyncModifier: ViewModifier {
     }
 }
 
+/// Conditionally attaches `.onOpenURL` deep-link routing only when a
+/// ``FyreDeepLinkConfiguration`` is supplied to ``FyreView``.
+@MainActor
+private struct FyreOptionalDeepLinkModifier: ViewModifier {
+    let configuration: FyreDeepLinkConfiguration?
+    let activeSession: FyreTabSession?
+    let onDeferredURL: @MainActor (URL) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let configuration {
+            content.fyreHandleDeepLinks(configuration: configuration) { resolvedURL in
+                if let activeSession {
+                    activeSession.navigate(to: resolvedURL)
+                } else {
+                    onDeferredURL(resolvedURL)
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// Renders the live document root (or empty-root navigation error view) without
 /// forcing `FyreView.body` to re-evaluate when the DOM root or navigation errors update.
 @MainActor
 private struct FyreRootDocumentView: View {
     let session: FyreTabSession
+    let reachability: FyreReachabilityMonitor?
+    let autoReloadOnReconnect: Bool
 
-    var body: some View {
+    @ViewBuilder
+    private var documentBody: some View {
         if let root = session.store.root {
             NodeView(node: root)
-                .overlay(alignment: .top) {
-                    FyreNavigationErrorOverlay(session: session)
-                }
         } else if let error = session.lastNavigationError {
             SwiftUI.ContentUnavailableView {
                 SwiftUI.Label("Unable to Load Page", systemImage: "wifi.exclamationmark")
@@ -554,11 +636,7 @@ private struct FyreRootDocumentView: View {
                 SwiftUI.Text(error)
             } actions: {
                 SwiftUI.Button("Retry") {
-                    if let failedURL = session.lastFailedNavigationURL {
-                        session.navigate(to: failedURL)
-                    } else {
-                        session.reload()
-                    }
+                    FyreReconnectPolicy.retry(session)
                 }
                 if !session.navigation.path.isEmpty {
                     SwiftUI.Button("Go Back") {
@@ -569,6 +647,24 @@ private struct FyreRootDocumentView: View {
         } else {
             SwiftUI.Color.clear
         }
+    }
+
+    var body: some View {
+        documentBody
+            .overlay(alignment: .top) {
+                SwiftUI.VStack(spacing: 0) {
+                    if let reachability {
+                        FyreOfflineBannerView(
+                            session: session,
+                            reachability: reachability,
+                            autoReloadOnReconnect: autoReloadOnReconnect
+                        )
+                    }
+                    if session.store.root != nil {
+                        FyreNavigationErrorOverlay(session: session)
+                    }
+                }
+            }
     }
 }
 

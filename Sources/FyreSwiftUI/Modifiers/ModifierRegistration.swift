@@ -110,6 +110,9 @@ extension FyreElementRegistry {
         registerViewModifier(GaugeStyleModifier.self)
         registerViewModifier(GeometryGroupModifier.self)
         registerViewModifier(GestureModifier.self)
+        registerViewModifier(GlassEffectIDModifier.self)
+        registerViewModifier(GlassEffectModifier.self)
+        registerViewModifier(GlassEffectUnionModifier.self)
         registerViewModifier(GrayscaleModifier.self)
         registerViewModifier(GridCellAnchorModifier.self)
         registerViewModifier(GridCellColumnsModifier.self)
@@ -411,10 +414,7 @@ extension FyreElementRegistry {
         }
         if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
             registerViewModifier(ContentToolbarModifier.self)
-            registerViewModifier(GlassEffectIDModifier.self)
-            registerViewModifier(GlassEffectModifier.self)
             registerViewModifier(GlassEffectTransitionModifier.self)
-            registerViewModifier(GlassEffectUnionModifier.self)
             registerViewModifier(ScrollEdgeEffectHiddenModifier.self)
             registerViewModifier(ScrollEdgeEffectStyleModifier.self)
         }

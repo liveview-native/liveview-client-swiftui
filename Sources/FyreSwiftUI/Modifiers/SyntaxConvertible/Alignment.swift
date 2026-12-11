@@ -2,10 +2,7 @@ import SwiftUI
 
 extension Alignment: SyntaxConvertible {
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax
-        else { return nil }
-
-        if base == nil {
+        if let name = syntax.memberName(allowingBase: "Alignment") {
             switch name {
             case "bottom":
                 self = .bottom
@@ -40,9 +37,41 @@ extension Alignment: SyntaxConvertible {
             default:
                 return nil
             }
-        } else {
-            // FIXME: Handle base name
-            return nil
+            return
         }
+
+        if let name = syntax.memberName(allowingBase: "HorizontalAlignment") {
+            switch name {
+            case "leading":
+                self = .leading
+            case "center":
+                self = .center
+            case "trailing":
+                self = .trailing
+            default:
+                return nil
+            }
+            return
+        }
+
+        if let name = syntax.memberName(allowingBase: "VerticalAlignment") {
+            switch name {
+            case "top":
+                self = .top
+            case "center":
+                self = .center
+            case "bottom":
+                self = .bottom
+            case "firstTextBaseline":
+                self = .centerFirstTextBaseline
+            case "lastTextBaseline":
+                self = .centerLastTextBaseline
+            default:
+                return nil
+            }
+            return
+        }
+
+        return nil
     }
 }

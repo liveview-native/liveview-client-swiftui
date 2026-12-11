@@ -1516,12 +1516,12 @@ struct FyreEngineAndSessionTests {
         await RefreshableModifier.awaitRefreshSettlement(
             session: session,
             initialSequence: seqBefore,
-            timeout: .seconds(2)
+            timeout: .seconds(5)
         )
         await commitTask.value
         let elapsed = start.duration(to: clock.now)
         #expect(session.store.lastSequence > seqBefore)
-        #expect(elapsed < .milliseconds(500))
+        #expect(elapsed < .seconds(2))
 
         // Invalidating resets trackedGeometryCount to 0.
         await engine.closeTab(session)

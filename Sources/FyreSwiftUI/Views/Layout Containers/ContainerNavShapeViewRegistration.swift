@@ -34,6 +34,8 @@ extension FyreElementRegistry {
         registerView("ViewThatFits") { ViewThatFits(node: $0) }
         registerView("TabView") { TabView(node: $0) }
         registerView("Tab") { _ in EmptyView() }
+        registerView("TabSection") { _ in EmptyView() }
+        registerView("GlassEffectContainer") { GlassEffectContainer(node: $0) }
         registerView("ToolbarItem") { _ in EmptyView() }
         registerView("ToolbarItemGroup") { _ in EmptyView() }
         registerView("ToolbarTitleMenu") { _ in EmptyView() }

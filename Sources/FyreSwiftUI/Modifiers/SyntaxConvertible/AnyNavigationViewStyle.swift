@@ -22,10 +22,7 @@ public struct AnyNavigationViewStyle: SyntaxConvertible, Sendable {
     let style: Style
 
     public init?(syntax: ModifierExpr) {
-        guard case .member(let base, let name) = syntax
-        else { return nil }
-
-        if base == nil {
+        if let name = syntax.memberName(allowingBase: "NavigationViewStyle") {
             switch name {
             case "automatic":
                 self.style = .automatic
@@ -40,10 +37,58 @@ public struct AnyNavigationViewStyle: SyntaxConvertible, Sendable {
             default:
                 return nil
             }
-        } else {
-            // FIXME: Handle base name (e.g., StackNavigationViewStyle())
-            return nil
+            return
         }
+
+        if syntax.memberName(allowingBases: ["AutomaticNavigationViewStyle", "DefaultNavigationViewStyle"]) == "automatic" {
+            self.style = .automatic
+            return
+        }
+
+        #if !os(macOS)
+        if syntax.memberName(allowingBase: "StackNavigationViewStyle") == "stack" {
+            self.style = .stack
+            return
+        }
+        #endif
+
+        #if os(iOS) || os(macOS) || os(visionOS)
+        if syntax.memberName(allowingBases: [
+            "ColumnsNavigationViewStyle",
+            "ColumnNavigationViewStyle",
+            "DoubleColumnNavigationViewStyle"
+        ]) == "columns" {
+            self.style = .columns
+            return
+        }
+        #endif
+
+        if case .call(let call) = syntax, call.arguments.isEmpty {
+            if call.isInitializerCall(
+                for: ["AutomaticNavigationViewStyle", "DefaultNavigationViewStyle"],
+                allowImplicitInit: false
+            ) {
+                self.style = .automatic
+                return
+            }
+            #if !os(macOS)
+            if call.isInitializerCall(for: "StackNavigationViewStyle", allowImplicitInit: false) {
+                self.style = .stack
+                return
+            }
+            #endif
+            #if os(iOS) || os(macOS) || os(visionOS)
+            if call.isInitializerCall(
+                for: ["ColumnsNavigationViewStyle", "ColumnNavigationViewStyle", "DoubleColumnNavigationViewStyle"],
+                allowImplicitInit: false
+            ) {
+                self.style = .columns
+                return
+            }
+            #endif
+        }
+
+        return nil
     }
 }
 
