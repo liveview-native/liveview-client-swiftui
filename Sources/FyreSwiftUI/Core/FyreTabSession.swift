@@ -159,6 +159,8 @@ public final class FyreTabSession: Identifiable {
 
     @ObservationIgnored
     private var pendingGeometryUpdates: [FyreNodeID: PendingGeometryUpdate] = [:]
+    @ObservationIgnored
+    private var triggeredFontFaceDescriptors: [FyreNodeID: FyreFontFaceDescriptor] = [:]
 
     @ObservationIgnored
     private var geometryFlushPending: Bool = false
@@ -289,6 +291,7 @@ public final class FyreTabSession: Identifiable {
         layoutUpdatePending = false
         geometryFlushPending = false
         pendingGeometryUpdates.removeAll(keepingCapacity: false)
+        triggeredFontFaceDescriptors.removeAll(keepingCapacity: false)
         if trackedGeometryCount != 0 {
             trackedGeometryCount = 0
         }
@@ -392,6 +395,7 @@ public final class FyreTabSession: Identifiable {
         case .applied:
             if isFreshReset {
                 pendingGeometryUpdates.removeAll(keepingCapacity: true)
+                triggeredFontFaceDescriptors.removeAll(keepingCapacity: true)
                 lastHoverStateByNode.removeAll(keepingCapacity: true)
                 if latestScrollCommand != nil {
                     latestScrollCommand = nil
@@ -429,7 +433,8 @@ public final class FyreTabSession: Identifiable {
                 }
             }
 
-            // Dispatch any programmatic scroll commands after structural mutations complete.
+            // Dispatch any programmatic scroll commands and declarative <FontFace> loads
+            // after structural mutations complete.
             for op in commit.ops {
                 switch op {
                 case let .scrollTo(nodeID, x, y, animated):
@@ -440,6 +445,7 @@ public final class FyreTabSession: Identifiable {
                     break
                 }
             }
+            processFontFaceDeclarations(from: commit)
 
         case .sequenceGap(let expected, let received):
             pendingOutgoingSnapshot = nil
@@ -481,7 +487,69 @@ public final class FyreTabSession: Identifiable {
         } else {
             navigation.handleNavigationEvent(event, currentRoot: store.root)
         }
+        if let root = store.root {
+            // Re-scan root for any relative-URL <FontFace src="/fonts/..."> declared before navigation committed.
+            processFontFaceSubtree(root, baseURL: event.url)
+        }
         scheduleNavigationWatchdogs(previousPathEntries: previousPathEntries)
+    }
+
+    private func processFontFaceDeclarations(from commit: RenderCommit) {
+        let baseURL = navigation.activeSheet?.url
+            ?? navigation.activeFullScreenCover?.url
+            ?? navigation.path.last?.url
+            ?? navigation.rootEntry?.url
+
+        for op in commit.ops {
+            switch op {
+            case .resetDocument:
+                if let root = store.root {
+                    processFontFaceSubtree(root, baseURL: baseURL)
+                }
+            case let .insertSubtree(_, _, subtree):
+                if let insertedNode = store.node(for: subtree.id) {
+                    processFontFaceSubtree(insertedNode, baseURL: baseURL)
+                }
+            case let .setAttribute(nodeID, _, _), let .removeAttribute(nodeID, _):
+                if let node = store.node(for: nodeID), node.tagName == "FontFace" {
+                    triggerFontFaceIfValid(node, baseURL: baseURL)
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private func processFontFaceSubtree(_ root: FyreNode, baseURL: URL?) {
+        var stack: [FyreNode] = [root]
+        while let current = stack.popLast() {
+            if current.kind == .element && current.tagName == "FontFace" {
+                triggerFontFaceIfValid(current, baseURL: baseURL)
+                continue
+            }
+            if !current.children.isEmpty {
+                for child in current.children.reversed() {
+                    stack.append(child)
+                }
+            }
+        }
+    }
+
+    private func triggerFontFaceIfValid(_ node: FyreNode, baseURL: URL?) {
+        guard let descriptor = FontFaceView.descriptor(for: node, baseURL: baseURL) else {
+            return
+        }
+        if triggeredFontFaceDescriptors[node.id] == descriptor {
+            return
+        }
+        triggeredFontFaceDescriptors[node.id] = descriptor
+        engine.loadDeclarativeFontFace(
+            descriptor,
+            nodeID: node.id,
+            session: self,
+            emitLoadEvent: node.attributeValue(for: "onload") != nil,
+            emitErrorEvent: node.attributeValue(for: "onerror") != nil
+        )
     }
 
     func receiveDialog(_ request: FyreDialogRequest) {

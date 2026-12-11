@@ -1,6 +1,8 @@
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
+import Observation
 import SwiftUI
 import Synchronization
 import Testing
@@ -10,6 +12,7 @@ import AppKit
 #endif
 @testable import FyreBridge
 @testable import FyreSwiftUI
+@testable import FyreShowcaseKit
 
 // MARK: - Synthetic PNG & Mock Fetcher Helpers
 
@@ -532,6 +535,385 @@ struct Phase2FontRegistryTests {
         #expect(registry.registeredFontCount == 0)
         #expect(registry.registeredFamilyNames.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: first.fileURL.path))
+    }
+
+    private final class MockFontFetcher: FyreFontResourceFetcher, Sendable {
+        private struct State: Sendable {
+            var responses: [URL: Result<FyreFontFetchResponse, any Error>] = [:]
+            var fetchCounts: [URL: Int] = [:]
+            var delay: Duration = .zero
+            var gate: CheckedContinuation<Void, Never>?
+            var gated: Bool = false
+        }
+
+        private let state = Mutex(State())
+
+        init(
+            responses: [URL: Result<FyreFontFetchResponse, any Error>] = [:],
+            delay: Duration = .zero,
+            gated: Bool = false
+        ) {
+            state.withLock {
+                $0.responses = responses
+                $0.delay = delay
+                $0.gated = gated
+            }
+        }
+
+        func fetchCount(for url: URL) -> Int {
+            state.withLock { $0.fetchCounts[url] ?? 0 }
+        }
+
+        func releaseGate() {
+            let cont: CheckedContinuation<Void, Never>? = state.withLock { state in
+                state.gated = false
+                let pending = state.gate
+                state.gate = nil
+                return pending
+            }
+            cont?.resume()
+        }
+
+        func fetchFontData(from url: URL, maxBytes: Int) async throws -> FyreFontFetchResponse {
+            let (delay, isGated, result): (Duration, Bool, Result<FyreFontFetchResponse, any Error>?) = state.withLock { state in
+                state.fetchCounts[url, default: 0] += 1
+                return (state.delay, state.gated, state.responses[url])
+            }
+            if isGated {
+                await withCheckedContinuation { continuation in
+                    let shouldResumeNow = state.withLock { state -> Bool in
+                        if !state.gated { return true }
+                        state.gate = continuation
+                        return false
+                    }
+                    if shouldResumeNow {
+                        continuation.resume()
+                    }
+                }
+            }
+            if delay > .zero {
+                try await Task.sleep(for: delay)
+            }
+            try Task.checkCancellation()
+            guard let result else {
+                throw FyreFontRegistrationError.invalidHTTPStatus(404)
+            }
+            let response = try result.get()
+            if response.data.count > maxBytes {
+                throw FyreFontRegistrationError.dataTooLarge(limitBytes: maxBytes)
+            }
+            return response
+        }
+    }
+
+    private static func loadSystemFontSample(candidates: [String]) -> Data? {
+        for name in candidates {
+            let ctFont = CTFontCreateWithName(name as CFString, 16, nil)
+            if let fontURL = CTFontCopyAttribute(ctFont, kCTFontURLAttribute) as? URL,
+               fontURL.isFileURL,
+               let data = try? Data(contentsOf: fontURL),
+               !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    @Test("Rejects WOFF and WOFF2 container bytes with explicit FYRE-FONT-002 diagnostic")
+    @MainActor
+    func rejectsWOFFAndWOFF2WithClearDiagnostic() async {
+        await TestGlobalStateGate.withDiagnosticsIsolation(minimumSeverity: .warning) {
+            var observed: [FyreDiagnosticEvent] = []
+            let token = FyreDiagnostics.addObserver { observed.append($0) }
+            defer { FyreDiagnostics.removeObserver(token) }
+
+            let registry = FyreFontRegistry()
+            let woff2Bytes = Data([0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00])
+            let woffBytes = Data([0x77, 0x4F, 0x46, 0x46, 0x00, 0x01, 0x00, 0x00])
+
+            #expect(throws: FyreFontRegistrationError.unsupportedFormat("WOFF2")) {
+                _ = try registry.registerFont(data: woff2Bytes, fileExtension: "woff2")
+            }
+            #expect(throws: FyreFontRegistrationError.unsupportedFormat("WOFF")) {
+                _ = try registry.registerFont(data: woffBytes, fileExtension: "woff")
+            }
+
+            let gotDiagnostics = await Phase2TestFixtures.waitUntil {
+                observed.filter { $0.code == "FYRE-FONT-002" }.count >= 2
+            }
+            #expect(gotDiagnostics == true)
+        }
+    }
+
+    @Test("Remote font downloads coalesce concurrent loads, persist to disk cache, and hit disk with zero network fetches on restart")
+    @MainActor
+    func remoteFontCoalescingAndPersistentDiskCache() async throws {
+        guard let ttfData = Self.loadSystemFontSample(candidates: ["Georgia", "Arial", "CourierNewPSMT", "Didot"]) else {
+            return
+        }
+
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fyre-font-cache-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let url = try #require(URL(string: "https://cdn.fyre.local/editorial-regular.ttf"))
+        let fetcher1 = MockFontFetcher(
+            responses: [url: .success(FyreFontFetchResponse(data: ttfData, mimeType: "font/ttf", statusCode: 200))],
+            delay: .milliseconds(25)
+        )
+        let config = FyreFontCacheConfiguration(cacheDirectory: cacheDir)
+        let registry1 = FyreFontRegistry(fetcher: fetcher1, cacheConfiguration: config)
+        defer { registry1.unregisterAll() }
+
+        let descriptor = FyreFontFaceDescriptor(
+            family: "FyreBrandDisplay",
+            sourceURL: url,
+            weight: .regular,
+            style: .normal,
+            display: .swap
+        )
+
+        // 3 concurrent loads coalesce into a single HTTP request.
+        async let r1 = registry1.loadFont(descriptor)
+        async let r2 = registry1.loadFont(descriptor)
+        async let r3 = registry1.loadFont(descriptor)
+        let (f1, f2, f3) = try await (r1, r2, r3)
+
+        #expect(fetcher1.fetchCount(for: url) == 1)
+        #expect(f1.fileURL == f2.fileURL)
+        #expect(f2.fileURL == f3.fileURL)
+        #expect(FileManager.default.fileExists(atPath: f1.fileURL.path))
+        #expect(registry1.isRegistered(familyName: "FyreBrandDisplay"))
+
+        // Second fresh registry sharing the same disk cache registers from disk with 0 network requests!
+        let fetcher2 = MockFontFetcher(
+            responses: [url: .success(FyreFontFetchResponse(data: ttfData, mimeType: "font/ttf", statusCode: 200))]
+        )
+        let registry2 = FyreFontRegistry(fetcher: fetcher2, cacheConfiguration: config)
+        defer { registry2.unregisterAll() }
+
+        let fromDisk = try await registry2.loadFont(descriptor)
+        #expect(fetcher2.fetchCount(for: url) == 0)
+        #expect(fromDisk.postScriptNames == f1.postScriptNames)
+        #expect(registry2.isRegistered(familyName: "FyreBrandDisplay"))
+    }
+
+    @Test("CSS @font-face family/weight/italic alias matching, surgical per-family @Observable invalidation, and font-display: block")
+    @MainActor
+    func cssAliasMatchingReactiveObservationAndBlockDisplay() async throws {
+        guard let regularData = Self.loadSystemFontSample(candidates: ["Georgia", "Baskerville", "TimesNewRomanPSMT"]),
+              let boldData = Self.loadSystemFontSample(candidates: ["Georgia-Bold", "Arial-BoldMT", "CourierNewPS-BoldMT"]),
+              let italicData = Self.loadSystemFontSample(candidates: ["Georgia-Italic", "Arial-ItalicMT", "CourierNewPS-ItalicMT"]) else {
+            return
+        }
+
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fyre-font-alias-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let blockURL = try #require(URL(string: "https://cdn.fyre.local/block-display.ttf"))
+        let gatedFetcher = MockFontFetcher(
+            responses: [blockURL: .success(FyreFontFetchResponse(data: regularData, mimeType: "font/ttf", statusCode: 200))],
+            gated: true
+        )
+        let registry = FyreFontRegistry(
+            fetcher: gatedFetcher,
+            cacheConfiguration: FyreFontCacheConfiguration(cacheDirectory: cacheDir, blockDisplayTimeout: .seconds(3))
+        )
+        defer { registry.unregisterAll() }
+
+        // 1. Surgical per-family observation: bumping "AlphaFamily" does NOT bump "BetaFamily".
+        let alphaBefore = registry.revision(for: "AlphaFamily")
+        let betaBefore = registry.revision(for: "BetaFamily")
+
+        let alphaObserved = Mutex(false)
+        _ = withObservationTracking {
+            registry.revision(for: "AlphaFamily")
+        } onChange: {
+            alphaObserved.withLock { $0 = true }
+        }
+
+        let betaObserved = Mutex(false)
+        _ = withObservationTracking {
+            registry.revision(for: "BetaFamily")
+        } onChange: {
+            betaObserved.withLock { $0 = true }
+        }
+
+        let regularRegistered = try await registry.registerFontFace(
+            FyreFontFacePayload(
+                descriptor: FyreFontFaceDescriptor(family: "AlphaFamily", weight: .regular, style: .normal),
+                data: regularData,
+                fileExtension: "ttf"
+            )
+        )
+        let boldRegistered = try await registry.registerFontFace(
+            FyreFontFacePayload(
+                descriptor: FyreFontFaceDescriptor(family: "AlphaFamily", weight: .bold, style: .normal),
+                data: boldData,
+                fileExtension: "ttf"
+            )
+        )
+        let italicRegistered = try await registry.registerFontFace(
+            FyreFontFacePayload(
+                descriptor: FyreFontFaceDescriptor(family: "AlphaFamily", weight: .regular, style: .italic),
+                data: italicData,
+                fileExtension: "ttf"
+            )
+        )
+
+        #expect(registry.revision(for: "AlphaFamily") > alphaBefore)
+        #expect(registry.revision(for: "BetaFamily") == betaBefore)
+        #expect(alphaObserved.withLock { $0 } == true)
+        #expect(betaObserved.withLock { $0 } == false)
+
+        // 2. CSS Fonts Level 4 weight/style alias matching (case-insensitive family lookup).
+        let resRegular = registry.resolveCustomFont(family: "alphafamily", weight: .regular, isItalic: false)
+        #expect(resRegular.matchedAlias == true)
+        #expect(resRegular.matchedWeight == true)
+        #expect(resRegular.coreTextName == regularRegistered.postScriptNames.first)
+
+        let resBold = registry.resolveCustomFont(family: "AlphaFamily", weight: .bold, isItalic: false)
+        #expect(resBold.matchedAlias == true)
+        #expect(resBold.matchedWeight == true)
+        #expect(resBold.coreTextName == boldRegistered.postScriptNames.first)
+
+        // CSS rule: weight 600 (>500) prefers heavier (700) before lighter (400).
+        let resSemibold = registry.resolveCustomFont(family: "AlphaFamily", weight: .semibold, isItalic: false)
+        #expect(resSemibold.matchedAlias == true)
+        #expect(resSemibold.coreTextName == boldRegistered.postScriptNames.first)
+
+        let resItalic = registry.resolveCustomFont(family: "AlphaFamily", weight: .regular, isItalic: true)
+        #expect(resItalic.matchedAlias == true)
+        #expect(resItalic.matchedItalic == true)
+        #expect(resItalic.coreTextName == italicRegistered.postScriptNames.first)
+
+        // 3. font-display: block hides fallback text while download is in-flight, then reveals on load.
+        let blockDescriptor = FyreFontFaceDescriptor(
+            family: "BlockedWebFont",
+            sourceURL: blockURL,
+            weight: .regular,
+            style: .normal,
+            display: .block
+        )
+        let loadTask = Task {
+            try await registry.loadFont(blockDescriptor)
+        }
+        let enteredBlock = await Phase2TestFixtures.waitUntil {
+            registry.resolveCustomFont(family: "BlockedWebFont").shouldHideForBlockDisplay
+        }
+        #expect(enteredBlock == true)
+
+        gatedFetcher.releaseGate()
+        _ = try await loadTask.value
+
+        let afterLoad = registry.resolveCustomFont(family: "BlockedWebFont")
+        #expect(afterLoad.shouldHideForBlockDisplay == false)
+        #expect(afterLoad.matchedAlias == true)
+    }
+
+    @Test("Host emitFontFace, declarative <FontFace> VML element, and Typography showcase remote font buttons work end-to-end")
+    @MainActor
+    func hostEmitFontFaceAndDeclarativeFontFaceElementWorkEndToEnd() async throws {
+        guard let sampleData = Self.loadSystemFontSample(candidates: ["Georgia", "Arial", "CourierNewPSMT"]) else {
+            return
+        }
+
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fyre-font-e2e-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let remoteURL = try #require(URL(string: "https://cdn.fyre.local/vml-element.ttf"))
+        let fetcher = MockFontFetcher(
+            responses: [remoteURL: .success(FyreFontFetchResponse(data: sampleData, mimeType: "font/ttf", statusCode: 200))]
+        )
+
+        let host = LocalVMLMockHost()
+        host.fontResourceFetcher = fetcher
+        let customRegistry = FyreFontRegistry(
+            fetcher: fetcher,
+            cacheConfiguration: FyreFontCacheConfiguration(cacheDirectory: cacheDir)
+        )
+        let engine = FyreEngine(host: host, registry: .standard(), fontRegistry: customRegistry)
+        try await engine.start()
+
+        // 1. Host-pushed @font-face (Crane delivery path) registers automatically on engine.fontRegistry.
+        host.emitFontFace(
+            FyreFontFacePayload(
+                descriptor: FyreFontFaceDescriptor(family: "CranePushedFont", weight: .bold, style: .normal),
+                data: sampleData,
+                fileExtension: "ttf"
+            )
+        )
+        let pushedRegistered = await Phase2TestFixtures.waitUntil {
+            engine.fontRegistry.isRegistered(familyName: "CranePushedFont")
+        }
+        #expect(pushedRegistered == true)
+        #expect(engine.fontRegistry.resolveCustomFont(family: "CranePushedFont", weight: .bold).matchedAlias == true)
+
+        // 2. Declarative <FontFace> VML element triggers remote load and reactive swap on <Text>.
+        let vml = """
+        <VStack>
+            <FontFace family="DeclarativeWebFont" src="https://cdn.fyre.local/vml-element.ttf" weight="regular" display="swap" />
+            <Text style="font(.custom(&quot;DeclarativeWebFont&quot;, size: 22)).underline()">Hello Remote Font</Text>
+        </VStack>
+        """
+        host.registerRoute("/remote-font", vml: vml)
+        let session = try await engine.openTab(url: URL(string: "https://fyre.local/remote-font")!)
+        #expect(await Phase2TestFixtures.waitUntil { session.store.root != nil } == true)
+
+        #if os(macOS)
+        await TestGlobalStateGate.withMainHostWindowIsolation {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            app.finishLaunching()
+            let window = NSWindow(
+                contentRect: NSRect(x: -2000, y: -2000, width: 420, height: 240),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            let hosting = NSHostingView(rootView: FyreView(session: session).frame(width: 420, height: 240))
+            hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 240)
+            window.contentView = hosting
+            window.makeKeyAndOrderFront(nil)
+            window.layoutIfNeeded()
+            hosting.layoutSubtreeIfNeeded()
+            defer {
+                window.contentView = nil
+                window.orderOut(nil)
+            }
+
+            let elementLoaded = await Phase2TestFixtures.waitUntil {
+                engine.fontRegistry.isRegistered(familyName: "DeclarativeWebFont")
+            }
+            #expect(elementLoaded == true)
+            #expect(fetcher.fetchCount(for: remoteURL) == 1)
+            #expect(session.debugDiagnostics.isEmpty)
+        }
+        #endif
+
+        await engine.shutdown()
+        customRegistry.unregisterAll()
+
+        // 3. Showcase Typography remote font buttons work end-to-end with zero diagnostics.
+        let controller = ShowcaseController()
+        controller.selectedRoute = .typography
+        await controller.ensureStartedAndOpenActive()
+        let typoSession = try #require(controller.sessionsByRoute[.typography])
+        let root = try #require(controller.host.currentRoot(for: typoSession.id))
+        let loadBtn = try #require(ShowcaseFixtures.findElement(withElementID: "btn-font-load-editorial", in: root))
+        typoSession.activate(loadBtn.id)
+
+        let editorialLoaded = await Phase2TestFixtures.waitUntil {
+            controller.engine.fontRegistry.isRegistered(familyName: "FyreEditorial")
+        }
+        #expect(editorialLoaded == true)
+        #expect(typoSession.debugDiagnostics.isEmpty)
+
+        controller.engine.fontRegistry.unregisterAll()
+        controller.engine.fontRegistry.clearDiskCache()
+        await controller.shutdown()
     }
 }
 

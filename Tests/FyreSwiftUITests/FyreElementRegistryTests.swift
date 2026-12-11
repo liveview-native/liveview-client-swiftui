@@ -182,7 +182,7 @@ struct FyreElementRegistryTests {
             "ColorPicker", "DatePicker", "MultiDatePicker", "Picker",
             "Slider", "Stepper", "Toggle",
             "Label", "SecureField", "TextEditor", "TextField",
-            "Text", "Image", "AsyncImage",
+            "Text", "FontFace", "Image", "AsyncImage",
             "Rectangle", "RoundedRectangle", "Circle", "Capsule", "Ellipse", "UnevenRoundedRectangle",
         ]
 

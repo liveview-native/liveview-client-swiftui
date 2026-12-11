@@ -696,6 +696,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         case dialog(FyreDialogRequest)
         case console(level: FyreConsoleLevel, message: String)
         case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+        case fontFace(FyreFontFacePayload)
 
         var tabID: FyreTabID? {
             switch self {
@@ -705,7 +706,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 return event.tabID
             case let .dialog(request):
                 return request.tabID
-            case .console:
+            case .console, .fontFace:
                 return nil
             case let .navigationFailure(tabID, _, _):
                 return tabID
@@ -1528,6 +1529,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
     private struct State: Sendable {
         weak var delegate: (any FyreHostDelegate)?
+        var customFontResourceFetcher: (any FyreFontResourceFetcher)?
         var isStarted: Bool = false
         var isShutdown: Bool = false
         var nextTabID: FyreTabID = 1
@@ -1677,6 +1679,17 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
     }
 
+    /// Emits a CSS `@font-face` declaration/payload to the attached renderer delegate.
+    public func emitFontFace(_ payload: FyreFontFacePayload) {
+        let shouldDrain = state.withLock { state -> Bool in
+            guard !state.isShutdown else { return false }
+            return Self.enqueueDelivery(.fontFace(payload), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
+    }
+
     /// Reserves `count` unique non-zero `FyreNodeID`s from `tabID`'s monotonic node ID cursor,
     /// returning the first ID of the reserved contiguous range (or `nil` if shut down / unknown tab).
     public func allocateNodeIDs(count: UInt64 = 1, in tabID: FyreTabID) -> FyreNodeID? {
@@ -1704,6 +1717,20 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         }
         set {
             state.withLock { $0.delegate = newValue }
+        }
+    }
+
+    public var fontResourceFetcher: (any FyreFontResourceFetcher)? {
+        get {
+            state.withLock { $0.customFontResourceFetcher }
+        }
+        set {
+            let evicted: (any FyreFontResourceFetcher)? = state.withLock { state in
+                let old = state.customFontResourceFetcher
+                state.customFontResourceFetcher = newValue
+                return old
+            }
+            withExtendedLifetime(evicted) {}
         }
     }
 
@@ -2496,6 +2523,8 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 currentDelegate.hostDidEmitConsole(level: level, message: message)
             case let .navigationFailure(tabID, url, errorDescription):
                 currentDelegate.hostDidFailNavigation(tabID: tabID, url: url, errorDescription: errorDescription)
+            case let .fontFace(payload):
+                currentDelegate.hostDidDeclareFontFace(payload)
             }
         }
     }

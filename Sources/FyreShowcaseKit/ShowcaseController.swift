@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import Observation
 import os
@@ -5,6 +6,65 @@ import SwiftUI
 import Synchronization
 import FyreBridge
 import FyreSwiftUI
+
+/// Showcase resource fetcher serving real CoreText-readable SFNT bytes for deterministic
+/// `https://fonts.fyre.local/*` demos while delegating arbitrary `http`/`https` URLs to
+/// `FyreDefaultFontFetcher` for live remote `.ttf`/`.otf` downloads.
+private final class ShowcaseFontResourceFetcher: FyreFontResourceFetcher, Sendable {
+    private let fallback = FyreDefaultFontFetcher()
+
+    func fetchFontData(from url: URL, maxBytes: Int) async throws -> FyreFontFetchResponse {
+        if url.host?.lowercased() == "fonts.fyre.local" {
+            let candidates: [String]
+            switch url.path.lowercased() {
+            case "/editorial.ttf":
+                candidates = ["Didot", "Georgia", "Baskerville", "Palatino-Roman", "TimesNewRomanPSMT"]
+            case "/editorial-italic.ttf":
+                candidates = ["Didot-Italic", "Georgia-Italic", "Baskerville-Italic", "Palatino-Italic", "TimesNewRomanPS-ItalicMT"]
+            case "/typewriter.ttf":
+                candidates = ["AmericanTypewriter", "Chalkduster", "CourierNewPSMT", "Menlo-Regular"]
+            default:
+                throw FyreFontRegistrationError.invalidHTTPStatus(404)
+            }
+            guard let loaded = Self.loadInstalledFontBytes(candidates: candidates) else {
+                throw FyreFontRegistrationError.invalidFontData
+            }
+            if loaded.data.count > maxBytes {
+                throw FyreFontRegistrationError.dataTooLarge(limitBytes: maxBytes)
+            }
+            return FyreFontFetchResponse(
+                data: loaded.data,
+                mimeType: loaded.mimeType,
+                statusCode: 200
+            )
+        }
+        return try await fallback.fetchFontData(from: url, maxBytes: maxBytes)
+    }
+
+    private static func loadInstalledFontBytes(candidates: [String]) -> (data: Data, mimeType: String)? {
+        for name in candidates {
+            let ctFont = CTFontCreateWithName(name as CFString, 16, nil)
+            let resolvedPS = CTFontCopyPostScriptName(ctFont) as String
+            guard resolvedPS.lowercased().contains(name.prefix(5).lowercased()) else {
+                continue
+            }
+            guard let fontURL = CTFontCopyAttribute(ctFont, kCTFontURLAttribute) as? URL,
+                  fontURL.isFileURL,
+                  let data = try? Data(contentsOf: fontURL),
+                  !data.isEmpty else {
+                continue
+            }
+            let mime: String
+            switch fontURL.pathExtension.lowercased() {
+            case "otf": mime = "font/otf"
+            case "ttc": mime = "font/collection"
+            default: mime = "font/ttf"
+            }
+            return (data, mime)
+        }
+        return nil
+    }
+}
 
 /// Deliberate view builder error thrown by `<SimulatedCrashView>` in the Resiliency & Diagnostics Lab.
 private struct SimulatedShowcaseViewError: LocalizedError {
@@ -224,6 +284,9 @@ public final class ShowcaseController {
     @ObservationIgnored private var mediaVarPercent: Double = 65
     @ObservationIgnored private var asyncImageLoaded: Bool = false
 
+    // Typography Remote Font state
+    @ObservationIgnored private var customFontURLText: String = ""
+
     // Device Native (Accept-negotiated) state
     @ObservationIgnored private let deviceNativeStateBox = DeviceNativeStateBox()
     @ObservationIgnored private var lastRenderedDeviceNativeProfile: FyreClientProfile?
@@ -253,6 +316,7 @@ public final class ShowcaseController {
 
     public init() {
         let localHost = LocalVMLMockHost()
+        localHost.fontResourceFetcher = ShowcaseFontResourceFetcher()
         ShowcaseFixtures.registerAllRoutes(on: localHost)
 
         let stateBox = self.deviceNativeStateBox
@@ -613,7 +677,11 @@ public final class ShowcaseController {
         case .deviceNative:
             deviceNativeStateBox.mutate { $0 = DeviceNativeShowcaseState() }
             lastRenderedDeviceNativeProfile = nil
-        case .typography, .forms, .layoutAndGrids, .resiliencyLab:
+        case .typography:
+            customFontURLText = ""
+            engine.fontRegistry.unregisterAll()
+            engine.fontRegistry.clearDiskCache()
+        case .forms, .layoutAndGrids, .resiliencyLab:
             break
         }
 
@@ -863,6 +931,84 @@ public final class ShowcaseController {
             counterInteractionCount = 0
             counterHistoryEntries = ["0"]
             await emitCounterUpdate(tabID: tabID, session: session)
+
+        // MARK: Screen 2 — Typography Remote @font-face
+        case "btn-font-load-editorial":
+            await loadShowcaseRemoteFonts(
+                descriptors: [
+                    FyreFontFaceDescriptor(
+                        family: "FyreEditorial",
+                        sourceURL: URL(string: "https://fonts.fyre.local/editorial.ttf"),
+                        weight: .regular,
+                        style: .normal,
+                        display: .swap
+                    ),
+                    FyreFontFaceDescriptor(
+                        family: "FyreEditorial",
+                        sourceURL: URL(string: "https://fonts.fyre.local/editorial-italic.ttf"),
+                        weight: .regular,
+                        style: .italic,
+                        display: .swap
+                    ),
+                ],
+                label: "FyreEditorial",
+                tabID: tabID,
+                session: session
+            )
+
+        case "btn-font-load-typewriter":
+            await loadShowcaseRemoteFonts(
+                descriptors: [
+                    FyreFontFaceDescriptor(
+                        family: "FyreTypewriter",
+                        sourceURL: URL(string: "https://fonts.fyre.local/typewriter.ttf"),
+                        weight: .regular,
+                        style: .normal,
+                        display: .swap
+                    ),
+                ],
+                label: "FyreTypewriter",
+                tabID: tabID,
+                session: session
+            )
+
+        case "btn-font-load-url":
+            let raw = customFontURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                await updateRemoteFontStatus(
+                    badge: "invalid url",
+                    status: "Enter a valid http:// or https:// URL pointing to a raw .ttf, .otf, or .ttc file.",
+                    tabID: tabID,
+                    session: session
+                )
+                break
+            }
+            await loadShowcaseRemoteFonts(
+                descriptors: [
+                    FyreFontFaceDescriptor(
+                        family: "FyreRemoteCustom",
+                        sourceURL: url,
+                        weight: .regular,
+                        style: .normal,
+                        display: .swap
+                    ),
+                ],
+                label: "FyreRemoteCustom",
+                tabID: tabID,
+                session: session
+            )
+
+        case "btn-font-reset":
+            engine.fontRegistry.unregisterAll()
+            engine.fontRegistry.clearDiskCache()
+            await updateRemoteFontStatus(
+                badge: "fallback",
+                status: "Unregistered custom fonts & cleared disk cache — views swapped back to system fallback.",
+                tabID: tabID,
+                session: session
+            )
 
         // MARK: Screen 3 — Buttons, Menus & Links
         case "btn-demo-automatic":
@@ -1346,6 +1492,10 @@ public final class ShowcaseController {
                 ops.append(statusOp)
             }
 
+        // MARK: Screen 2 — Typography Remote Font URL Input
+        case ("font-custom-url", .text(let value, _, _)):
+            customFontURLText = value
+
         // MARK: Screen 4 — Form Controls
         case ("form-textfield", .text(let value, _, _)):
             let display = value.isEmpty ? "(empty)" : value
@@ -1603,6 +1753,59 @@ public final class ShowcaseController {
         }
         if let hostOp = attributeUpdateOp(elementID: "dn-watch-crown-host", name: "crownValue", value: "\(intVal)", tabID: tabID, session: session) {
             ops.append(hostOp)
+        }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    // MARK: - Typography Remote Font Helpers
+
+    private func loadShowcaseRemoteFonts(
+        descriptors: [FyreFontFaceDescriptor],
+        label: String,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) async {
+        let startNanos = DispatchTime.now().uptimeNanoseconds
+        var loadedNames: [String] = []
+
+        do {
+            for descriptor in descriptors {
+                let registered = try await engine.fontRegistry.loadFont(descriptor)
+                if let psName = registered.postScriptNames.first ?? registered.familyNames.first {
+                    loadedNames.append(psName)
+                }
+            }
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
+            let facesSummary = loadedNames.isEmpty ? label : loadedNames.joined(separator: ", ")
+            await updateRemoteFontStatus(
+                badge: "loaded",
+                status: String(format: "Registered %@ -> [%@] in %.2f ms (swapped live).", label, facesSummary, elapsedMs),
+                tabID: tabID,
+                session: session
+            )
+        } catch {
+            await updateRemoteFontStatus(
+                badge: "error",
+                status: "Failed to load \(label): \(error.localizedDescription)",
+                tabID: tabID,
+                session: session
+            )
+        }
+    }
+
+    private func updateRemoteFontStatus(
+        badge: String,
+        status: String,
+        tabID: FyreTabID,
+        session: FyreTabSession
+    ) async {
+        var ops: [RenderOp] = []
+        if let badgeOp = textUpdateOp(elementID: "font-remote-badge", text: badge, tabID: tabID, session: session) {
+            ops.append(badgeOp)
+        }
+        if let statusOp = textUpdateOp(elementID: "font-remote-status", text: status, tabID: tabID, session: session) {
+            ops.append(statusOp)
         }
         guard !ops.isEmpty else { return }
         _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)

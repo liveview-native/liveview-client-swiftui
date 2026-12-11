@@ -31,6 +31,7 @@ struct TextView: View {
     }
 
     @Environment(ModifierParser.self) private var modifierParser: ModifierParser?
+    @Environment(FyreEngine.self) private var engine: FyreEngine?
     @Environment(FyreTabSession.self) private var session: FyreTabSession?
     @Environment(\.fyreContext) private var fyreContext
     @Environment(\.fyreIsFrozenSnapshot) private var isFrozenSnapshot
@@ -56,6 +57,10 @@ struct TextView: View {
 
     private var activeSession: FyreTabSession? {
         session ?? fyreContext.session
+    }
+
+    private var activeFontRegistry: FyreFontRegistry? {
+        engine?.fontRegistry ?? fyreContext.engine?.fontRegistry ?? activeSession?.engine.fontRegistry
     }
 
     private var content: String? {
@@ -111,20 +116,22 @@ struct TextView: View {
     var body: some View {
         let parser = activeModifierParser
         let resolvedSession = activeSession
-        let resolved = buildText(using: parser, session: resolvedSession)
-        let (styledText, viewModifiers): (SwiftUI.Text, ModifierCollection) = {
+        let fontRegistry = activeFontRegistry
+        let resolved = buildText(using: parser, session: resolvedSession, fontRegistry: fontRegistry)
+        let (styledText, viewModifiers, shouldHideForBlockDisplay): (SwiftUI.Text, ModifierCollection, Bool) = {
             if let style = node.style, !style.isEmpty {
                 let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
                 FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: resolvedSession)
-                return parsed.applyToText(resolved.text)
+                return parsed.applyToTextWithFontDisplay(resolved.text, fontRegistry: fontRegistry)
             } else {
-                return (resolved.text, .empty)
+                return (resolved.text, .empty, false)
             }
         }()
 
         let frozen = isFrozenSnapshot || fyreContext.isFrozenSnapshot
 
         styledText
+            .opacity(shouldHideForBlockDisplay ? 0 : 1)
             .modifier(viewModifiers)
             .environment(\.openURL, OpenURLAction { url in
                 guard !frozen else {
@@ -169,16 +176,24 @@ struct TextView: View {
         textContent(using: nil, session: nil)
     }
 
-    func textContent(using parser: ModifierParser?, session: FyreTabSession? = nil) -> SwiftUI.Text {
-        textResult(using: parser, session: session).text
+    func textContent(
+        using parser: ModifierParser?,
+        session: FyreTabSession? = nil,
+        fontRegistry: FyreFontRegistry? = nil
+    ) -> SwiftUI.Text {
+        textResult(using: parser, session: session, fontRegistry: fontRegistry).text
     }
 
-    private func textResult(using parser: ModifierParser?, session: FyreTabSession? = nil) -> ResolvedTextResult {
-        let baseResult = buildText(using: parser, session: session)
+    private func textResult(
+        using parser: ModifierParser?,
+        session: FyreTabSession? = nil,
+        fontRegistry: FyreFontRegistry? = nil
+    ) -> ResolvedTextResult {
+        let baseResult = buildText(using: parser, session: session, fontRegistry: fontRegistry)
         if let style = node.style, !style.isEmpty {
             let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
-            FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
-            let (modifiedText, _) = parsed.applyToText(baseResult.text)
+            FyreDiagnostics.reportModifierIssues(parsed, style: style, on: session.map { _ in node } ?? node, session: session)
+            let (modifiedText, _) = parsed.applyToText(baseResult.text, fontRegistry: fontRegistry)
             return ResolvedTextResult(
                 text: modifiedText,
                 plainText: baseResult.plainText,
@@ -239,7 +254,11 @@ struct TextView: View {
         return nil
     }
 
-    private func buildText(using parser: ModifierParser?, session: FyreTabSession?) -> ResolvedTextResult {
+    private func buildText(
+        using parser: ModifierParser?,
+        session: FyreTabSession?,
+        fontRegistry: FyreFontRegistry? = nil
+    ) -> ResolvedTextResult {
         if let content {
             return ResolvedTextResult(text: SwiftUI.Text(content), plainText: content, externalLinkURLs: [])
         } else if let verbatim {
@@ -398,7 +417,7 @@ struct TextView: View {
                     case "Text":
                         if depth < Self.maxNestingDepth {
                             let nested = TextView(node: child, isNested: true, depth: depth + 1)
-                                .textResult(using: parser, session: session)
+                                .textResult(using: parser, session: session, fontRegistry: fontRegistry)
                             parts.append(nested.text)
                             plainText.append(nested.plainText)
                             externalLinkURLs.formUnion(nested.externalLinkURLs)
@@ -429,7 +448,7 @@ struct TextView: View {
                         if let linkStyle = child.style, !linkStyle.isEmpty {
                             let parsed = parser?.parse(linkStyle) ?? ModifierParser.parseStatic(linkStyle)
                             FyreDiagnostics.reportModifierIssues(parsed, style: linkStyle, on: child, session: session)
-                            let (modifiedText, _) = parsed.applyToText(linkText)
+                            let (modifiedText, _) = parsed.applyToText(linkText, fontRegistry: fontRegistry)
                             linkText = modifiedText
                         }
                         parts.append(linkText)

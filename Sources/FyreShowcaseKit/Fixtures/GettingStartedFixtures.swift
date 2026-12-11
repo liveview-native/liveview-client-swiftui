@@ -78,7 +78,56 @@ extension ShowcaseFixtures {
         <VStack spacing="20" style="padding(20).frame(maxWidth: 640).frame(maxWidth: .infinity)">
             <VStack alignment="leading" spacing="6" style="frame(maxWidth: .infinity, alignment: .leading)">
                 <Text style="font(.title).bold()">Typography &amp; Text</Text>
-                <Text style="font(.subheadline).foregroundStyle(.secondary)">Dynamic Type scale, weights, designs, inline composed Text spans, Markdown rendering, formatters, live dates, and text layout modifiers.</Text>
+                <Text style="font(.subheadline).foregroundStyle(.secondary)">Remote @font-face web fonts, Dynamic Type scale, weights, designs, inline composed Text spans, Markdown rendering, formatters, live dates, and text layout modifiers.</Text>
+            </VStack>
+
+            <VStack alignment="leading" spacing="14" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">
+                <HStack>
+                    <Label systemImage="arrow.down.circle.fill" style="font(.headline).foregroundStyle(.indigo)">
+                        <Text>Remote Web Fonts (@font-face)</Text>
+                    </Label>
+                    <Spacer />
+                    <Text id="font-remote-badge" style="font(.caption2).monospaced().bold().foregroundStyle(.secondary).padding(.horizontal, 8).padding(.vertical, 4).background(.quinary, in: .capsule)">fallback</Text>
+                </HStack>
+
+                <Text style="font(.caption).foregroundStyle(.secondary)">Fetches raw SFNT (.ttf/.otf/.ttc) bytes via FyreFontResourceFetcher, persists them in Library/Caches, registers with CoreText, maps CSS family + weight/italic aliases, and swaps live with zero manual redraw.</Text>
+
+                <VStack alignment="leading" spacing="8" style="padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.indigo.opacity(0.08), in: .rect(cornerRadius: 12, style: .continuous))">
+                    <Text id="font-editorial-sample" style="font(.custom(&quot;FyreEditorial&quot;, size: 26))">The quick brown fox jumps over the lazy dog.</Text>
+                    <Text id="font-editorial-italic-sample" style="font(.custom(&quot;FyreEditorial&quot;, size: 17).italic()).foregroundStyle(.secondary)">Italic CSS alias resolved to its registered CoreText face.</Text>
+                    <Text id="font-typewriter-sample" style="font(.custom(&quot;FyreTypewriter&quot;, size: 18)).foregroundStyle(.indigo)">let swap = FyreFontRegistry.loadFont(.swap)</Text>
+                    <Text style="font(.callout).foregroundStyle(.secondary)">
+                        Inline spans swap too: <Text style="font(.custom(&quot;FyreEditorial&quot;, size: 18)).foregroundStyle(.primary)">FyreEditorial</Text> + <Text style="font(.custom(&quot;FyreTypewriter&quot;, size: 16)).foregroundStyle(.indigo)">FyreTypewriter</Text>.
+                    </Text>
+                </VStack>
+
+                <HStack spacing="10">
+                    <Button id="btn-font-load-editorial" style="buttonStyle(.borderedProminent).controlSize(.small)">
+                        <Text>Fetch Editorial</Text>
+                    </Button>
+                    <Button id="btn-font-load-typewriter" style="buttonStyle(.bordered).controlSize(.small)">
+                        <Text>Fetch Typewriter</Text>
+                    </Button>
+                    <Spacer />
+                    <Button id="btn-font-reset" style="buttonStyle(.bordered).controlSize(.small)">
+                        <Text>Reset</Text>
+                    </Button>
+                </HStack>
+
+                <Divider />
+
+                <VStack alignment="leading" spacing="8" style="frame(maxWidth: .infinity, alignment: .leading)">
+                    <Text style="font(.caption).foregroundStyle(.secondary)">Fetch any HTTPS .ttf or .otf URL live (alias: FyreRemoteCustom)</Text>
+                    <HStack spacing="8">
+                        <TextField id="font-custom-url" placeholder="https://.../Font-Regular.ttf" value="" style="textFieldStyle(.roundedBorder)" />
+                        <Button id="btn-font-load-url" style="buttonStyle(.borderedProminent).controlSize(.small)">
+                            <Text>Fetch URL</Text>
+                        </Button>
+                    </HStack>
+                    <Text id="font-custom-url-sample" style="font(.custom(&quot;FyreRemoteCustom&quot;, size: 22))">Custom remote font preview — 0123456789</Text>
+                </VStack>
+
+                <Text id="font-remote-status" style="font(.caption).monospaced().foregroundStyle(.secondary)">Ready — tap Fetch Editorial or Fetch Typewriter to test live CoreText registration &amp; swap.</Text>
             </VStack>
 
             <VStack alignment="leading" spacing="12" style="padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: .rect(cornerRadius: 16, style: .continuous)).shadow(color: Color(white: 0, opacity: 0.08), radius: 14, x: 0, y: 4)">

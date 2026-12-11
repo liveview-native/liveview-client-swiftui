@@ -523,10 +523,23 @@ public struct ParsedModifierCollection: @unchecked Sendable {
     /// Applies text-specific modifiers until a view-only modifier is encountered,
     /// then returns the modified `Text` and remaining modifiers as `ViewModifier`s.
     @MainActor
-    public func applyToText(_ text: SwiftUI.Text) -> (text: SwiftUI.Text, viewModifiers: ModifierCollection) {
+    public func applyToText(
+        _ text: SwiftUI.Text,
+        fontRegistry: FyreFontRegistry? = nil
+    ) -> (text: SwiftUI.Text, viewModifiers: ModifierCollection) {
+        let applied = applyToTextWithFontDisplay(text, fontRegistry: fontRegistry)
+        return (applied.text, applied.viewModifiers)
+    }
+
+    @MainActor
+    func applyToTextWithFontDisplay(
+        _ text: SwiftUI.Text,
+        fontRegistry: FyreFontRegistry? = nil
+    ) -> (text: SwiftUI.Text, viewModifiers: ModifierCollection, shouldHideForBlockDisplay: Bool) {
         var result = text
         var remainingViewModifiers: [AnyRuntimeViewModifier] = []
         var barrierReached = false
+        var shouldHideForBlockDisplay = false
 
         for modifier in modifiers {
             if barrierReached {
@@ -554,7 +567,11 @@ public struct ParsedModifierCollection: @unchecked Sendable {
                     )
                 }
             } else if let textMod = modifier.textModifier, textMod.supportsDirectTextApplication {
-                result = textMod.textBody(content: result)
+                let outcome = textMod.textBody(content: result, fontRegistry: fontRegistry)
+                result = outcome.text
+                if outcome.shouldHideForBlockDisplay {
+                    shouldHideForBlockDisplay = true
+                }
             } else if let viewMod = modifier.viewModifier {
                 barrierReached = true
                 remainingViewModifiers.append(viewMod)
@@ -571,7 +588,7 @@ public struct ParsedModifierCollection: @unchecked Sendable {
             }
         }
 
-        return (result, ModifierCollection(modifiers: remainingViewModifiers))
+        return (result, ModifierCollection(modifiers: remainingViewModifiers), shouldHideForBlockDisplay)
     }
 
     // MARK: - Image Application

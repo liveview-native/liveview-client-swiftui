@@ -99,11 +99,14 @@ public final class FyreEngine {
     @ObservationIgnored
     private let memoryPressureMonitor = FyreMemoryPressureMonitor()
 
+    @ObservationIgnored
+    private var fontLoadTasks: [UUID: Task<Void, Never>] = [:]
+
     public init(
         host: any FyreEngineHost,
         registry: FyreElementRegistry = .standard(),
         imageLoader: FyreImageLoader? = nil,
-        fontRegistry: FyreFontRegistry = FyreFontRegistry(),
+        fontRegistry: FyreFontRegistry? = nil,
         filePickerCoordinator: FyreFilePickerCoordinator = FyreFilePickerCoordinator()
     ) {
         self.host = host
@@ -112,7 +115,9 @@ public final class FyreEngine {
         self.imageLoader = imageLoader ?? FyreImageLoader(
             fetcher: host.imageResourceFetcher ?? FyreDefaultImageFetcher()
         )
-        self.fontRegistry = fontRegistry
+        self.fontRegistry = fontRegistry ?? FyreFontRegistry(
+            fetcher: host.fontResourceFetcher ?? FyreDefaultFontFetcher()
+        )
         self.filePickerCoordinator = filePickerCoordinator
         FyreClientProfile.warmTargetPlatformCache()
 
@@ -363,6 +368,12 @@ public final class FyreEngine {
         let inFlightStart = startTask
         inFlightStart?.cancel()
         startTask = nil
+
+        let pendingFontTasks = Array(fontLoadTasks.values)
+        fontLoadTasks.removeAll()
+        for fontTask in pendingFontTasks {
+            fontTask.cancel()
+        }
 
         let pendingMaintenance = maintenanceTask
         maintenanceTask = nil
@@ -623,7 +634,70 @@ public final class FyreEngine {
 
         case .console(let level, let message):
             logConsoleMessage(level: level, message: message)
+
+        case .fontFace(let payload):
+            handleHostFontFace(payload)
         }
+    }
+
+    private func handleHostFontFace(_ payload: FyreFontFacePayload) {
+        let taskID = UUID()
+        let registry = self.fontRegistry
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.fontLoadTasks.removeValue(forKey: taskID)
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                _ = try await registry.registerFontFace(payload)
+            } catch is CancellationError {
+                return
+            } catch {
+                FyreLoggers.media.warning(
+                    "Host @font-face '\(payload.descriptor.family, privacy: .public)' failed: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        fontLoadTasks[taskID] = task
+    }
+
+    func loadDeclarativeFontFace(
+        _ descriptor: FyreFontFaceDescriptor,
+        nodeID: FyreNodeID,
+        session: FyreTabSession,
+        emitLoadEvent: Bool,
+        emitErrorEvent: Bool
+    ) {
+        let taskID = UUID()
+        let registry = self.fontRegistry
+        let task = Task { @MainActor [weak self, weak session] in
+            defer {
+                self?.fontLoadTasks.removeValue(forKey: taskID)
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let registered = try await registry.loadFont(descriptor)
+                guard !Task.isCancelled, emitLoadEvent, let session else { return }
+                let psName = registered.postScriptNames.first ?? ""
+                if let jsonData = try? JSONSerialization.data(withJSONObject: [
+                    "family": descriptor.family,
+                    "postScriptName": psName,
+                ]), let json = String(data: jsonData, encoding: .utf8) {
+                    session.dispatchCustomEvent(nodeID, name: "load", detailJSON: json)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard emitErrorEvent, let session else { return }
+                if let jsonData = try? JSONSerialization.data(withJSONObject: [
+                    "family": descriptor.family,
+                    "message": error.localizedDescription,
+                ]), let json = String(data: jsonData, encoding: .utf8) {
+                    session.dispatchCustomEvent(nodeID, name: "error", detailJSON: json)
+                }
+            }
+        }
+        fontLoadTasks[taskID] = task
     }
 
     private func routeTabEvent(_ event: FyreHostQueuedEvent, tabID: FyreTabID) {
@@ -660,7 +734,7 @@ public final class FyreEngine {
             session.receiveDialog(request)
         case .navigationFailure(_, let url, let errorDescription):
             session.receiveNavigationFailure(url: url, errorDescription: errorDescription)
-        case .console:
+        case .console, .fontFace:
             break
         }
     }
@@ -708,6 +782,7 @@ private enum FyreHostQueuedEvent: Sendable {
     case dialog(FyreDialogRequest)
     case console(level: FyreConsoleLevel, message: String)
     case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+    case fontFace(FyreFontFacePayload)
 }
 
 private struct WeakFyreEngineBox: @unchecked Sendable {
@@ -746,6 +821,10 @@ private final class FyreHostDelegateBridge: FyreHostDelegate, Sendable {
 
     func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String) {
         enqueue(.navigationFailure(tabID: tabID, url: url, errorDescription: errorDescription))
+    }
+
+    func hostDidDeclareFontFace(_ payload: FyreFontFacePayload) {
+        enqueue(.fontFace(payload))
     }
 
     func takePendingBatch() -> [FyreHostQueuedEvent] {

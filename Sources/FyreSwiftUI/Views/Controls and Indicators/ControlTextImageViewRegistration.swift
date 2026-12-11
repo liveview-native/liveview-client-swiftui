@@ -30,6 +30,7 @@ extension FyreElementRegistry {
         registerView("TextEditor") { TextEditor(node: $0) }
         registerView("TextField") { TextField(node: $0) }
         registerView("Text", contextSpecificModifiers: true) { TextView(node: $0) }
+        registerView("FontFace") { FontFaceView(node: $0) }
         registerView("Image", contextSpecificModifiers: true) { ImageView(node: $0) }
         registerView("AsyncImage", contextSpecificModifiers: true) { AsyncImage(node: $0) }
     }

@@ -443,3 +443,138 @@ public struct FyreScrollMetrics: Sendable, Equatable {
         self.viewportHeight = viewportHeight
     }
 }
+
+// MARK: - Remote & CSS @font-face Types
+
+/// CSS Fonts Level 4 numeric font weight (`100`–`900`).
+public enum FyreFontWeight: Int, Sendable, Equatable, Hashable, Comparable, CaseIterable {
+    case ultraLight = 100
+    case thin = 200
+    case light = 300
+    case regular = 400
+    case medium = 500
+    case semibold = 600
+    case bold = 700
+    case heavy = 800
+    case black = 900
+
+    public static func < (lhs: FyreFontWeight, rhs: FyreFontWeight) -> Bool {
+        lhs.rawValue < rhs.rawValue
+    }
+
+    /// Parses CSS numeric (`"100"`–`"900"`) or keyword (`"normal"`, `"bold"`, `"semibold"`, etc.) weights.
+    public init?(cssValue: String) {
+        let token = cssValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let numeric = Int(token) {
+            let clamped = min(max(numeric, 100), 900)
+            let snapped = ((clamped + 50) / 100) * 100
+            self.init(rawValue: min(max(snapped, 100), 900))
+            return
+        }
+        switch token {
+        case "ultralight", "ultra-light", "extralight", "extra-light":
+            self = .ultraLight
+        case "thin":
+            self = .thin
+        case "light":
+            self = .light
+        case "normal", "regular", "book":
+            self = .regular
+        case "medium":
+            self = .medium
+        case "semibold", "semi-bold", "demibold", "demi-bold":
+            self = .semibold
+        case "bold":
+            self = .bold
+        case "heavy", "extrabold", "extra-bold":
+            self = .heavy
+        case "black", "ultrabold", "ultra-bold":
+            self = .black
+        default:
+            return nil
+        }
+    }
+}
+
+/// CSS `font-style` classification for `@font-face` matching.
+public enum FyreFontStyle: String, Sendable, Equatable, Hashable, CaseIterable {
+    case normal
+    case italic
+    case oblique
+
+    public var isSlanted: Bool {
+        self == .italic || self == .oblique
+    }
+
+    public init?(cssValue: String) {
+        let token = cssValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch token {
+        case "normal", "upright":
+            self = .normal
+        case "italic":
+            self = .italic
+        case "oblique":
+            self = .oblique
+        default:
+            return nil
+        }
+    }
+}
+
+/// CSS `font-display` loading behavior for remote web fonts.
+public enum FyreFontDisplay: String, Sendable, Equatable, Hashable, CaseIterable {
+    case auto
+    case block
+    case swap
+    case fallback
+    case optional
+
+    public init?(cssValue: String) {
+        self.init(rawValue: cssValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+}
+
+/// Declarative CSS `@font-face` descriptor pairing an author-chosen CSS family alias
+/// with its weight, style, `font-display` policy, and optional remote source URL.
+public struct FyreFontFaceDescriptor: Sendable, Equatable, Hashable {
+    public let family: String
+    public let sourceURL: URL?
+    public let weight: FyreFontWeight
+    public let style: FyreFontStyle
+    public let display: FyreFontDisplay
+
+    public init(
+        family: String,
+        sourceURL: URL? = nil,
+        weight: FyreFontWeight = .regular,
+        style: FyreFontStyle = .normal,
+        display: FyreFontDisplay = .swap
+    ) {
+        self.family = family
+        self.sourceURL = sourceURL
+        self.weight = weight
+        self.style = style
+        self.display = display
+    }
+}
+
+/// Font face declaration emitted by Crane (or a mock host) to the native renderer.
+///
+/// When ``data`` is provided (e.g. pre-fetched and WOFF/WOFF2-decompressed SFNT bytes from Crane),
+/// the renderer registers those bytes immediately; when ``data`` is `nil`, the renderer fetches
+/// ``descriptor/sourceURL`` via its configured ``FyreFontResourceFetcher``.
+public struct FyreFontFacePayload: Sendable, Equatable {
+    public let descriptor: FyreFontFaceDescriptor
+    public let data: Data?
+    public let fileExtension: String?
+
+    public init(
+        descriptor: FyreFontFaceDescriptor,
+        data: Data? = nil,
+        fileExtension: String? = nil
+    ) {
+        self.descriptor = descriptor
+        self.data = data
+        self.fileExtension = fileExtension
+    }
+}

@@ -18,26 +18,47 @@ public protocol RuntimeTextModifier {
 
     /// Apply the modifier to `Text` content.
     func textBody(content: SwiftUI.Text) -> SwiftUI.Text
+
+    /// Context-aware variant receiving `fontRegistry` so custom fonts can observe
+    /// per-family remote font revisions and resolve CSS `@font-face` aliases.
+    func textBody(
+        content: SwiftUI.Text,
+        fontRegistry: FyreFontRegistry?
+    ) -> (text: SwiftUI.Text, shouldHideForBlockDisplay: Bool)
 }
 
 public extension RuntimeTextModifier {
     var supportsDirectTextApplication: Bool { true }
+
+    func textBody(
+        content: SwiftUI.Text,
+        fontRegistry: FyreFontRegistry?
+    ) -> (text: SwiftUI.Text, shouldHideForBlockDisplay: Bool) {
+        (textBody(content: content), false)
+    }
 }
 
 /// Type-erased wrapper for `RuntimeTextModifier`.
 @MainActor
 public struct AnyRuntimeTextModifier: @unchecked Sendable {
     public let supportsDirectTextApplication: Bool
-    private let _textBody: @MainActor (SwiftUI.Text) -> SwiftUI.Text
+    private let _textBody: @MainActor (SwiftUI.Text, FyreFontRegistry?) -> (text: SwiftUI.Text, shouldHideForBlockDisplay: Bool)
 
     public init<M: RuntimeTextModifier>(_ modifier: M) {
         self.supportsDirectTextApplication = modifier.supportsDirectTextApplication
-        self._textBody = { @MainActor text in
-            modifier.textBody(content: text)
+        self._textBody = { @MainActor text, fontRegistry in
+            modifier.textBody(content: text, fontRegistry: fontRegistry)
         }
     }
 
     public func textBody(content: SwiftUI.Text) -> SwiftUI.Text {
-        _textBody(content)
+        _textBody(content, nil).text
+    }
+
+    public func textBody(
+        content: SwiftUI.Text,
+        fontRegistry: FyreFontRegistry?
+    ) -> (text: SwiftUI.Text, shouldHideForBlockDisplay: Bool) {
+        _textBody(content, fontRegistry)
     }
 }

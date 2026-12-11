@@ -61,6 +61,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         case dialog(FyreDialogRequest)
         case console(level: FyreConsoleLevel, message: String)
         case navigationFailure(tabID: FyreTabID, url: URL, errorDescription: String)
+        case fontFace(FyreFontFacePayload)
 
         var tabID: FyreTabID? {
             switch self {
@@ -70,7 +71,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
                 return event.tabID
             case let .dialog(request):
                 return request.tabID
-            case .console:
+            case .console, .fontFace:
                 return nil
             case let .navigationFailure(tabID, _, _):
                 return tabID
@@ -184,6 +185,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
     private struct State: Sendable {
         weak var delegate: (any FyreHostDelegate)?
         var customImageResourceFetcher: (any FyreImageResourceFetcher)?
+        var customFontResourceFetcher: (any FyreFontResourceFetcher)?
         var stubDevToolsInfo: FyreDevToolsInfo?
         var stubDevToolsStartError: (any Error)?
         var isStarted: Bool = false
@@ -238,7 +240,26 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.withLock { $0.customImageResourceFetcher }
         }
         set {
-            state.withLock { $0.customImageResourceFetcher = newValue }
+            let evicted: (any FyreImageResourceFetcher)? = state.withLock { state in
+                let old = state.customImageResourceFetcher
+                state.customImageResourceFetcher = newValue
+                return old
+            }
+            withExtendedLifetime(evicted) {}
+        }
+    }
+
+    public var fontResourceFetcher: (any FyreFontResourceFetcher)? {
+        get {
+            state.withLock { $0.customFontResourceFetcher }
+        }
+        set {
+            let evicted: (any FyreFontResourceFetcher)? = state.withLock { state in
+                let old = state.customFontResourceFetcher
+                state.customFontResourceFetcher = newValue
+                return old
+            }
+            withExtendedLifetime(evicted) {}
         }
     }
 
@@ -704,6 +725,16 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         return false
     }
 
+    public func emitFontFace(_ payload: FyreFontFacePayload) {
+        let shouldDrain = state.withLock { state -> Bool in
+            guard !state.isShutdown else { return false }
+            return Self.enqueueDelivery(.fontFace(payload), in: &state)
+        }
+        if shouldDrain {
+            drainDeliveriesLoop()
+        }
+    }
+
     private func drainDeliveriesLoop() {
         while true {
             let next: (DeliveryEvent, (any FyreHostDelegate)?)? = state.withLock { state in
@@ -732,6 +763,8 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
                 currentDelegate.hostDidEmitConsole(level: level, message: message)
             case let .navigationFailure(tabID, url, errorDescription):
                 currentDelegate.hostDidFailNavigation(tabID: tabID, url: url, errorDescription: errorDescription)
+            case let .fontFace(payload):
+                currentDelegate.hostDidDeclareFontFace(payload)
             }
         }
     }

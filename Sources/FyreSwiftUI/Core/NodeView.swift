@@ -41,7 +41,7 @@ public struct NodeView: View {
     private static let structuralContainerTags: Set<String> = [
         "Section", "Group", "GridRow",
         "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu",
-        "TableRow", "TableColumn", "NamespaceContext",
+        "TableRow", "TableColumn", "NamespaceContext", "FontFace",
     ]
 
     public let node: FyreNode

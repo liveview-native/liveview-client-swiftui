@@ -143,6 +143,30 @@ public protocol FyreImageResourceFetcher: Sendable {
     func fetchImageData(from url: URL, maxBytes: Int) async throws -> FyreImageFetchResponse
 }
 
+/// Raw font payload fetched by a ``FyreFontResourceFetcher``.
+public struct FyreFontFetchResponse: Sendable, Equatable {
+    public let data: Data
+    public let mimeType: String?
+    public let statusCode: Int?
+    public let eTag: String?
+
+    public init(data: Data, mimeType: String? = nil, statusCode: Int? = nil, eTag: String? = nil) {
+        self.data = data
+        self.mimeType = mimeType
+        self.statusCode = statusCode
+        self.eTag = eTag
+    }
+}
+
+/// Fetches raw font bytes (`.ttf`, `.otf`, `.ttc`) for remote `@font-face` / `<FontFace>` declarations.
+///
+/// Hosts backed by Crane can supply an implementation wired to the browser profile's authenticated
+/// HTTP stack (and WOFF/WOFF2 decoder); otherwise `FyreSwiftUI` falls back to its built-in
+/// `URLSession` streaming fetcher.
+public protocol FyreFontResourceFetcher: Sendable {
+    func fetchFontData(from url: URL, maxBytes: Int) async throws -> FyreFontFetchResponse
+}
+
 /// Configuration for starting an embedded DevTools / MCP server in development builds.
 public struct FyreDevToolsOptions: Sendable, Equatable {
     public var enabled: Bool
@@ -189,13 +213,18 @@ public struct FyreDevToolsInfo: Sendable, Equatable {
     }
 }
 
-/// Receives asynchronous render, navigation, dialog, and console events from a ``FyreEngineHost``.
+/// Receives asynchronous render, navigation, dialog, console, and font-face events from a ``FyreEngineHost``.
 public protocol FyreHostDelegate: AnyObject, Sendable {
     func hostDidEmitCommit(_ commit: RenderCommit)
     func hostDidEmitNavigation(_ event: FyreNavigationEvent)
     func hostDidRequestDialog(_ request: FyreDialogRequest)
     func hostDidEmitConsole(level: FyreConsoleLevel, message: String)
     func hostDidFailNavigation(tabID: FyreTabID, url: URL, errorDescription: String)
+    func hostDidDeclareFontFace(_ payload: FyreFontFacePayload)
+}
+
+public extension FyreHostDelegate {
+    func hostDidDeclareFontFace(_ payload: FyreFontFacePayload) {}
 }
 
 /// Primary engine host abstraction bridging native UI sessions to either a real engine or mock host.
@@ -204,6 +233,9 @@ public protocol FyreEngineHost: AnyObject, Sendable {
 
     /// Optional host-supplied image resource fetcher (e.g. Crane's cookie-aware network stack).
     var imageResourceFetcher: (any FyreImageResourceFetcher)? { get }
+
+    /// Optional host-supplied remote font fetcher (e.g. Crane's cookie-aware network stack + WOFF2 decoder).
+    var fontResourceFetcher: (any FyreFontResourceFetcher)? { get }
 
     func start() async throws
     func shutdown() async
@@ -244,6 +276,7 @@ public protocol FyreEngineHost: AnyObject, Sendable {
 
 public extension FyreEngineHost {
     var imageResourceFetcher: (any FyreImageResourceFetcher)? { nil }
+    var fontResourceFetcher: (any FyreFontResourceFetcher)? { nil }
 
     func startDevTools(_ options: FyreDevToolsOptions) async throws -> FyreDevToolsInfo? { nil }
 
