@@ -155,11 +155,12 @@ public struct ShowcaseRootView: View {
             }
             #else
             await controller.ensureStartedAndOpenActive()
-            await controller.preopenRemainingRoutes()
             #endif
         }
         .onChange(of: controller.selectedRoute) { _, newRoute in
-            if controller.sessionsByRoute[newRoute] == nil {
+            if controller.sessionsByRoute[newRoute] != nil {
+                controller.syncDisplayedRouteIfReady(for: newRoute)
+            } else {
                 Task {
                     await controller.ensureStartedAndOpen(newRoute)
                 }
@@ -231,7 +232,7 @@ public struct ShowcaseRootView: View {
             get: { controller.selectedRoute },
             set: { newRoute in
                 if let newRoute {
-                    controller.selectedRoute = newRoute
+                    controller.selectRoute(newRoute)
                 }
             }
         )
@@ -359,7 +360,7 @@ public struct ShowcaseRootView: View {
                     ForEach(group.routes) { route in
                         let isSelected = route == controller.selectedRoute
                         Button {
-                            controller.selectedRoute = route
+                            controller.selectRoute(route)
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: route.systemImage)
@@ -585,7 +586,10 @@ public struct ShowcaseRootView: View {
     #if os(tvOS)
     private var tvShell: some View {
         let route = controller.selectedRoute
-        let session = controller.sessionsByRoute[route]
+        let session = controller.displayedSession
+        let statusRoute = controller.sessionsByRoute[route] != nil
+            ? route
+            : (controller.displayedRoute ?? route)
 
         return HStack(spacing: 0) {
             // Persistent frosted-glass sidebar rail kept inside tvOS overscan safe areas
@@ -616,7 +620,7 @@ public struct ShowcaseRootView: View {
                             Section(section.rawValue) {
                                 ForEach(section.routes) { item in
                                     Button {
-                                        controller.selectedRoute = item
+                                        controller.selectRoute(item)
                                     } label: {
                                         HStack(spacing: 16) {
                                             Image(systemName: item.systemImage)
@@ -722,7 +726,7 @@ public struct ShowcaseRootView: View {
                 }
 
                 if let session {
-                    TVTelemetryPill(route: route, session: session, controller: controller)
+                    TVTelemetryPill(route: statusRoute, session: session, controller: controller)
                         .padding(.top, 16)
                         .padding(.trailing, 24)
                         .allowsHitTesting(false)
@@ -963,7 +967,11 @@ private struct ShowcaseRouteDetailView: View {
     let includeNavigationToolbar: Bool
 
     var body: some View {
-        let session = controller.sessionsByRoute[route]
+        let routeSession = controller.sessionsByRoute[route]
+        let session = routeSession ?? controller.displayedSession
+        let statusRoute = routeSession != nil
+            ? route
+            : (controller.displayedRoute ?? route)
 
         let base = VStack(spacing: 0) {
             contentArea(session: session)
@@ -975,7 +983,7 @@ private struct ShowcaseRouteDetailView: View {
             Divider()
 
             LiveStatusBar(
-                route: route,
+                route: statusRoute,
                 session: session,
                 controller: controller
             )
@@ -985,27 +993,27 @@ private struct ShowcaseRouteDetailView: View {
             base
                 .navigationTitle(route.title)
                 #if os(macOS)
-                .navigationSubtitle(session?.navigation.path.last?.url.path ?? route.rawValue)
+                .navigationSubtitle(routeSession?.navigation.path.last?.url.path ?? route.rawValue)
                 #endif
                 .toolbar {
                     ToolbarItem(placement: .automatic) {
-                        if let session, session.navigation.path.count > 0 {
+                        if let routeSession, routeSession.navigation.path.count > 0 {
                             Button {
-                                session.goBack()
+                                routeSession.goBack()
                             } label: {
                                 Label("Back", systemImage: "chevron.backward")
                             }
                         }
                     }
 
-                    if route == .benchmark, let session {
+                    if route == .benchmark, let routeSession {
                         ToolbarItem(placement: .automatic) {
                             Button {
                                 Task {
                                     await controller.runBenchmarkBursts(
                                         count: 1,
-                                        tabID: session.id,
-                                        session: session
+                                        tabID: routeSession.id,
+                                        session: routeSession
                                     )
                                 }
                             } label: {
@@ -1021,7 +1029,7 @@ private struct ShowcaseRouteDetailView: View {
                         } label: {
                             Label("Reload", systemImage: "arrow.clockwise")
                         }
-                        .disabled(session == nil)
+                        .disabled(routeSession == nil)
                     }
 
                     ToolbarItem(placement: .automatic) {
@@ -1528,7 +1536,7 @@ private struct WatchNavigationModalDemoView: View {
                         description: Text(error)
                     )
                 } else {
-                    ProgressView()
+                    DelayedLoadingPlaceholder(label: "", isTV: false)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

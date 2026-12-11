@@ -145,6 +145,10 @@ public final class ShowcaseController {
     public let engine: FyreEngine
 
     public var selectedRoute: ShowcaseRoute = .counter
+    /// The most recently ready route whose session is safe to keep on screen while
+    /// a newly selected route finishes its ~1-4ms async `openTab` (avoids tearing down
+    /// the current screen for a spinner flash without pre-opening unvisited tabs).
+    public private(set) var displayedRoute: ShowcaseRoute?
     public var showVMLInspector: Bool = false
     public var sessionsByRoute: [ShowcaseRoute: FyreTabSession] = [:]
     public var startupError: String?
@@ -233,7 +237,6 @@ public final class ShowcaseController {
 
     // Per-tab O(1) element ID index avoiding full-tree host materialization on slider ticks and inputs
     @ObservationIgnored private var elementIndexByTab: [FyreTabID: TabElementIndex] = [:]
-    @ObservationIgnored private var prewarmedRoutes: Set<ShowcaseRoute> = []
 
     // Lifecycle & concurrency coalescing
     @ObservationIgnored private var hasRegisteredHostHandlers: Bool = false
@@ -307,6 +310,38 @@ public final class ShowcaseController {
 
     public var activeSession: FyreTabSession? {
         sessionsByRoute[selectedRoute]
+    }
+
+    /// Session to render for `selectedRoute`: uses the selected route's session once open,
+    /// or retains the previously displayed session during the ~1-4ms async tab open so
+    /// switching demos transitions directly from screen A to screen B with zero spinner flash.
+    public var displayedSession: FyreTabSession? {
+        if let active = sessionsByRoute[selectedRoute] {
+            return active
+        }
+        if let displayedRoute, let fallback = sessionsByRoute[displayedRoute] {
+            return fallback
+        }
+        return nil
+    }
+
+    /// Updates `selectedRoute` and immediately begins opening its session on demand if needed.
+    public func selectRoute(_ route: ShowcaseRoute) {
+        selectedRoute = route
+        if sessionsByRoute[route] != nil {
+            displayedRoute = route
+            return
+        }
+        Task { @MainActor [weak self] in
+            await self?.ensureStartedAndOpen(route)
+        }
+    }
+
+    /// Synchronizes `displayedRoute` when `selectedRoute` is mutated directly (e.g. bindings/tests).
+    public func syncDisplayedRouteIfReady(for route: ShowcaseRoute) {
+        if sessionsByRoute[route] != nil {
+            displayedRoute = route
+        }
     }
 
     /// Returns the live VML source displayed by the VML Source Inspector for `route`.
@@ -452,29 +487,14 @@ public final class ShowcaseController {
         _ = await ensureEngineStarted()
     }
 
-    /// Starts the engine and opens only the currently selected route on demand
-    /// (prewarming its modifier styles before opening so frame 1 paints warm).
+    /// Starts the engine and opens only the currently selected route on demand.
     public func ensureStartedAndOpenActive() async {
         guard await ensureEngineStarted() else { return }
         guard !Task.isCancelled else { return }
         await ensureSession(for: selectedRoute)
     }
 
-    /// Quietly opens and prewarms all remaining unopened showcase routes after frame 1
-    /// has painted so switching demos is instant with zero loading spinner.
-    public func preopenRemainingRoutes() async {
-        guard engine.isStarted else { return }
-        await Task.yield()
-        for route in ShowcaseRoute.allCases {
-            guard !Task.isCancelled, engine.isStarted else { return }
-            if sessionsByRoute[route] != nil { continue }
-            await ensureSession(for: route)
-            await Task.yield()
-        }
-    }
-
-    /// Starts the engine and opens all 12 showcase routes (prewarming each route's
-    /// modifier cache before opening its tab).
+    /// Starts the engine and opens all showcase routes (used by full-suite rendering tests).
     public func ensureStartedAndOpenAll() async {
         guard await ensureEngineStarted() else { return }
         guard !Task.isCancelled else { return }
@@ -488,19 +508,6 @@ public final class ShowcaseController {
         }
     }
 
-    private func prewarmModifierCache(for route: ShowcaseRoute) {
-        guard engine.isStarted else { return }
-        if engine.modifierParser.cacheCount == 0 {
-            prewarmedRoutes.removeAll()
-        }
-        guard prewarmedRoutes.insert(route).inserted else { return }
-
-        let vml = ShowcaseFixtures.vmlSource(for: route.url, fallback: route)
-        for style in ShowcaseFixtures.extractStyleStrings(from: vml) {
-            _ = engine.modifierParser.parse(style)
-        }
-    }
-
     public func ensureStartedAndOpen(_ route: ShowcaseRoute) async {
         guard await ensureEngineStarted() else { return }
         guard !Task.isCancelled else { return }
@@ -509,16 +516,19 @@ public final class ShowcaseController {
 
     public func ensureSession(for route: ShowcaseRoute) async {
         if sessionsByRoute[route] != nil {
+            if selectedRoute == route || displayedRoute == nil {
+                displayedRoute = route
+            }
             return
         }
         if let existingTask = inFlightSessions[route] {
             _ = await existingTask.value
+            if sessionsByRoute[route] != nil, selectedRoute == route || displayedRoute == nil {
+                displayedRoute = route
+            }
             return
         }
         guard engine.isStarted else { return }
-
-        // Prewarm the route's modifiers BEFORE opening the tab so SwiftUI frame 1 hits warm LRU entries.
-        prewarmModifierCache(for: route)
 
         let task = Task<FyreTabSession?, Never> { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.engine.isStarted else { return nil }
@@ -532,6 +542,9 @@ public final class ShowcaseController {
                 }
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNanos) / 1_000_000.0
                 self.sessionsByRoute[route] = session
+                if self.selectedRoute == route || self.displayedRoute == nil {
+                    self.displayedRoute = route
+                }
                 self.latestCommitLatencyMs = elapsedMs
                 self.startupError = nil
                 return session
@@ -647,10 +660,10 @@ public final class ShowcaseController {
 
             self.hasRegisteredHostHandlers = false
             self.elementIndexByTab.removeAll()
-            self.prewarmedRoutes.removeAll()
             self.pendingDialogTabs.removeAll()
             self.liveVMLOverrides.removeAll()
             self.sessionsByRoute.removeAll()
+            self.displayedRoute = nil
 
             await self.engine.shutdown()
             self.hasRegisteredHostHandlers = false

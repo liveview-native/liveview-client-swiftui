@@ -773,13 +773,20 @@ struct ShowcaseFixturesTests {
                 let activeSession = try #require(controller.activeSession)
                 #expect(controller.startupError == nil)
                 #expect(activeSession.store.root != nil)
+                // Only the active route opens at startup — never eagerly pre-open unvisited routes.
+                #expect(controller.sessionsByRoute.count == 1)
+                #expect(controller.displayedRoute == .counter)
+                #expect(controller.displayedSession === activeSession)
                 #expect(
                     activeSession.debugDiagnostics.isEmpty,
                     "ShowcaseRootView emitted diagnostics: \(activeSession.debugDiagnostics.map(\.message))"
                 )
 
-                // Switch active route and verify ShowcaseRootView opens it cleanly.
-                controller.selectedRoute = .typography
+                // Switch active route on demand: displayedSession retains the previous session
+                // synchronously (zero blank/spinner frame) until the new route commits.
+                controller.selectRoute(.typography)
+                #expect(controller.selectedRoute == .typography)
+                #expect(controller.displayedSession === activeSession)
                 #if os(macOS)
                 for _ in 0..<12 {
                     pumpMainRunLoop(seconds: 0.015)
@@ -789,6 +796,9 @@ struct ShowcaseFixturesTests {
                 try await waitUntil {
                     controller.sessionsByRoute[.typography]?.store.root != nil
                 }
+                #expect(controller.sessionsByRoute.count == 2)
+                #expect(controller.displayedRoute == .typography)
+                #expect(controller.displayedSession === controller.sessionsByRoute[.typography])
                 #expect(controller.sessionsByRoute[.typography]?.debugDiagnostics.isEmpty == true)
 
                 #if os(macOS)
