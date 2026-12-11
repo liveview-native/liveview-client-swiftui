@@ -460,6 +460,19 @@ public final class ShowcaseController {
         await ensureSession(for: selectedRoute)
     }
 
+    /// Quietly opens and prewarms all remaining unopened showcase routes after frame 1
+    /// has painted so switching demos is instant with zero loading spinner.
+    public func preopenRemainingRoutes() async {
+        guard engine.isStarted else { return }
+        await Task.yield()
+        for route in ShowcaseRoute.allCases {
+            guard !Task.isCancelled, engine.isStarted else { return }
+            if sessionsByRoute[route] != nil { continue }
+            await ensureSession(for: route)
+            await Task.yield()
+        }
+    }
+
     /// Starts the engine and opens all 12 showcase routes (prewarming each route's
     /// modifier cache before opening its tab).
     public func ensureStartedAndOpenAll() async {

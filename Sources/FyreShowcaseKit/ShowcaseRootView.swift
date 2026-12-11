@@ -155,6 +155,7 @@ public struct ShowcaseRootView: View {
             }
             #else
             await controller.ensureStartedAndOpenActive()
+            await controller.preopenRemainingRoutes()
             #endif
         }
         .onChange(of: controller.selectedRoute) { _, newRoute in
@@ -716,13 +717,8 @@ public struct ShowcaseRootView: View {
                         description: Text(error)
                     )
                 } else {
-                    VStack(spacing: 18) {
-                        ProgressView()
-                        Text("Loading \(route.title)…")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    DelayedLoadingPlaceholder(label: "Loading \(route.title)…", isTV: true)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
                 if let session {
@@ -1056,12 +1052,7 @@ private struct ShowcaseRouteDetailView: View {
                 description: Text(error)
             )
         } else {
-            VStack(spacing: 10) {
-                ProgressView()
-                Text("Loading \(route.rawValue)…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            DelayedLoadingPlaceholder(label: "Loading \(route.rawValue)…", isTV: false)
         }
     }
 }
@@ -1241,6 +1232,40 @@ private struct LiveStatusBar: View {
 }
 #endif
 
+// MARK: - Delayed Loading Placeholder
+
+/// Suppresses transient spinner flashes for sub-180ms local tab opens while still surfacing
+/// a loading indicator if an asynchronous route genuinely takes noticeable time.
+private struct DelayedLoadingPlaceholder: View {
+    let label: String
+    let isTV: Bool
+
+    @State private var showSpinner: Bool = false
+
+    var body: some View {
+        Group {
+            if showSpinner {
+                VStack(spacing: isTV ? 18 : 10) {
+                    ProgressView()
+                    if !label.isEmpty {
+                        Text(label)
+                            .font(isTV ? .callout : .caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .task(id: label) {
+            showSpinner = false
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            showSpinner = true
+        }
+    }
+}
+
 // MARK: - VML Source Inspector
 
 #if !os(watchOS)
@@ -1249,14 +1274,21 @@ private struct VMLSourceInspectorView: View {
 
     private struct SourceChunk: Identifiable, Equatable {
         let id: Int
-        let text: String
+        let lineNumbers: String
+        let attributedText: AttributedString
+    }
+
+    private struct HighlightCacheKey: Equatable {
+        let source: String
+        let colorScheme: ColorScheme
     }
 
     let route: ShowcaseRoute
     let controller: ShowcaseController
     let onDismiss: (() -> Void)?
 
-    @State private var cachedSource: String = ""
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var cachedKey: HighlightCacheKey?
     @State private var cachedChunks: [SourceChunk] = []
 
     private var activePath: String {
@@ -1271,22 +1303,37 @@ private struct VMLSourceInspectorView: View {
         controller.vmlSource(for: route)
     }
 
-    private static func chunkSource(_ text: String) -> [SourceChunk] {
+    private static func chunkAndHighlight(_ text: String, colorScheme: ColorScheme) -> [SourceChunk] {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         guard !lines.isEmpty else { return [] }
+        let lineWidth = max(2, String(lines.count).count)
         var chunks: [SourceChunk] = []
         chunks.reserveCapacity((lines.count + linesPerChunk - 1) / linesPerChunk)
         var index = 0
         while index < lines.count {
             let end = min(index + linesPerChunk, lines.count)
-            chunks.append(SourceChunk(id: index, text: lines[index..<end].joined(separator: "\n")))
+            let sliceText = lines[index..<end].joined(separator: "\n")
+            let numbers = ((index + 1)...end)
+                .map { num in
+                    let raw = String(num)
+                    let pad = max(0, lineWidth - raw.count)
+                    return String(repeating: " ", count: pad) + raw
+                }
+                .joined(separator: "\n")
+            chunks.append(
+                SourceChunk(
+                    id: index,
+                    lineNumbers: numbers,
+                    attributedText: VMLSyntaxHighlighter.highlight(sliceText, colorScheme: colorScheme)
+                )
+            )
             index = end
         }
         return chunks
     }
 
     var body: some View {
-        let currentSource = sourceText
+        let currentKey = HighlightCacheKey(source: sourceText, colorScheme: colorScheme)
 
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1322,34 +1369,47 @@ private struct VMLSourceInspectorView: View {
 
             #if os(tvOS)
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(cachedChunks) { chunk in
-                        Text(chunk.text)
-                            .font(.system(size: sourceFontSize, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
-                            .focusable(true)
+                        HStack(alignment: .top, spacing: 14) {
+                            Text(chunk.lineNumbers)
+                                .font(.system(size: sourceFontSize, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.trailing)
+                            Text(chunk.attributedText)
+                                .font(.system(size: sourceFontSize, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 2)
+                        .focusable(true)
                     }
                 }
                 .padding(tvHorizontalPadding)
             }
             #else
             ScrollView([.vertical, .horizontal]) {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(cachedChunks) { chunk in
-                        Text(chunk.text)
-                            .font(.system(size: sourceFontSize, design: .monospaced))
-                            .textSelection(.enabled)
+                        HStack(alignment: .top, spacing: 12) {
+                            Text(chunk.lineNumbers)
+                                .font(.system(size: sourceFontSize, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .multilineTextAlignment(.trailing)
+                                .accessibilityHidden(true)
+                            Text(chunk.attributedText)
+                                .font(.system(size: sourceFontSize, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
                     }
                 }
                 .padding(tvHorizontalPadding)
             }
             #endif
         }
-        .onChange(of: currentSource, initial: true) { _, newSource in
-            guard newSource != cachedSource else { return }
-            cachedSource = newSource
-            cachedChunks = Self.chunkSource(newSource)
+        .onChange(of: currentKey, initial: true) { _, newKey in
+            guard newKey != cachedKey else { return }
+            cachedKey = newKey
+            cachedChunks = Self.chunkAndHighlight(newKey.source, colorScheme: newKey.colorScheme)
         }
     }
 
@@ -1401,7 +1461,7 @@ private struct WatchDemoDetailView: View {
                     description: Text(error)
                 )
             } else {
-                ProgressView()
+                DelayedLoadingPlaceholder(label: "", isTV: false)
             }
         }
         .navigationTitle(route.watchTitle)

@@ -162,4 +162,28 @@ struct AnimationModifiersTests {
 
         await controller.shutdown()
     }
+
+    @Test("VMLSyntaxHighlighter preserves exact characters and produces multi-color runs for VML and embedded SwiftUI styles")
+    func vmlSyntaxHighlighterPreservesTextAndTokenizesMarkupAndStyles() {
+        let sample = """
+        <!-- Spatial hero card -->
+        <VStack id="hero" spacing="12" style='padding(16).background(.blue.opacity(0.2)).matchedGeometryEffect(id: "pill", in: animHero).keyframeAnimator(.jellyBounce, trigger: tick)'>
+          <Text>Fyre &amp; SwiftUI &lt;3</Text>
+          <Button id="go" disabled="false" style="animation(.spring(duration: 0.45, bounce: 0.3).delay(0.1), value: $step)" />
+        </VStack>
+        """
+
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let attributed = VMLSyntaxHighlighter.highlight(sample, colorScheme: scheme)
+            #expect(String(attributed.characters) == sample)
+            #expect(attributed.runs.count > 25)
+            let distinctColors = Set(attributed.runs.compactMap { $0.foregroundColor?.description })
+            #expect(distinctColors.count >= 6)
+        }
+
+        // Malformed / unclosed input never crashes and preserves exact text.
+        let malformed = "<VStack id=\"unclosed style='padding(16) <!-- unterminated"
+        let highlightedMalformed = VMLSyntaxHighlighter.highlight(malformed, colorScheme: .dark)
+        #expect(String(highlightedMalformed.characters) == malformed)
+    }
 }
