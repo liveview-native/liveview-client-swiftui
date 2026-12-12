@@ -816,7 +816,7 @@ Because Part I (VML Core) is dialect-agnostic, Crane parses Jetpack Compose VML 
 
 # Appendix B: Current `FyreSwiftUI` Conformance Matrix
 
-As of commit `f45400bb`, here is the exact alignment of `liveview-client-swiftui` against VML 2.0:
+Exact alignment of `liveview-client-swiftui` against VML 2.0:
 
 | VML 2.0 Requirement | Status | Notes |
 |---|---|---|
@@ -829,10 +829,10 @@ As of commit `f45400bb`, here is the exact alignment of `liveview-client-swiftui
 | Dot-chaining & `;` style separators, `$binding`, `keyPath`, ranges | **Implemented** | `ModifierSyntaxParser` |
 | WAI-ARIA bridge, focus sync, scroll & geometry backchannel | **Implemented** | `FyreAccessibilityBridge`, `GeometrySnapshot` |
 | Modern OS 26 SwiftUI views (`GlassEffectContainer`, `TabSection`, rich `TextEditor`, declarative animations) | **Implemented** | Verified 0 warnings across all 5 Apple SDKs |
-| `:slotName` symbol syntax in `style="..."` | **Pending** | Currently accepts bare identifier `slotName`; add `:slotName` alias |
-| `attr(name [type(<t>)][, fallback])` in `style="..."` | **Pending** | Currently uses `$attrName` for two-way bindings; add `attr(...)` evaluator |
-| Single-quoted strings, `#hex`/`rgb()`/`hsl()`, `45deg`, `.mix()` inside `style="..."` | **Pending** | Supported on `<Color name="#hex">`; add to `ModifierSyntaxParser` / `Color` / `Angle` |
-| `<Slider in="0...1">`, `<Gauge in="0...1">`, `<ScrollView axis="...">` | **Pending** | Currently `min`/`max`/`lowerBound`/`upperBound` and `axes=` |
-| `environment(\.locale, ...)` | **Pending** | `EnvironmentModifier` currently implements `colorScheme`, `layoutDirection`, `isEnabled` |
+| `:slotName` symbol syntax in `style="..."` | **Implemented** | `ModifierSyntaxParser`, `ViewReference` (accepts both `:slotName` and bare `slotName`) |
+| `attr(name [type(<t>)][, fallback])` in `style="..."` | **Implemented** | `ModifierParser.parse(_:resolvingAttributesOf:)` + `NodeBinding` legacy alias |
+| Single-quoted strings, `#hex`/`rgb()`/`hsl()`, `45deg`, `.mix()` inside `style="..."` | **Implemented** | `ModifierSyntaxParser`, `Color`, `Angle` |
+| `<Slider in="0...1">`, `<Gauge in="0...1">`, `<ScrollView axis="...">` | **Implemented** | `FyreNumberParsing.parseNumericRange`, `Slider`, `Gauge`, `ScrollView` |
+| `environment(\.locale, ...)` | **Implemented** | `EnvironmentModifier` (`Locale(identifier:)`, `Locale(...)`, `.current`, `.autoupdatingCurrent`, string shorthand) |
 | External `<Style url="..."/>` (VSS) | **Deferred** | Extracted into `session.headStyleURLs`; awaits VSS specification |
 | Live `<script>`, Service Workers, Cache API, CDP/in-process bridge | **Blocked on Crane** | Tracked in `#1585`–`#1589`, `#1592`, `#1593` |

@@ -126,7 +126,8 @@ struct AsyncImage: View {
         guard let style = node.style, !style.isEmpty else {
             return nil
         }
-        let parsed = activeModifierParser?.parse(style) ?? ModifierParser.parseStatic(style)
+        let parsed = activeModifierParser?.parse(style, resolvingAttributesOf: node)
+            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
         FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
         return parsed
     }

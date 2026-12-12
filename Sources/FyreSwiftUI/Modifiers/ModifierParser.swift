@@ -70,6 +70,27 @@ public final class ModifierParser {
         return parser.parse(input)
     }
 
+    /// Static parsing method that resolves `attr(...)` expressions against `node` when present.
+    /// Fast-paths directly through the static LRU cache when `node == nil` or `!input.contains("attr(")`.
+    public static func parseStatic(
+        _ input: String,
+        resolvingAttributesOf node: FyreNode?,
+        registry: FyreElementRegistry? = nil
+    ) -> ParsedModifierCollection {
+        guard let node, input.contains("attr(") else {
+            return parseStatic(input, registry: registry)
+        }
+        let activeRegistry: FyreElementRegistry
+        if let registry {
+            activeRegistry = registry
+        } else {
+            let standard = defaultStaticRegistry ?? FyreElementRegistry.standard()
+            defaultStaticRegistry = standard
+            activeRegistry = standard
+        }
+        return parseUncached(input, resolvingAttributesOf: node, registry: activeRegistry)
+    }
+
     /// Parses an input modifier syntax string into a collection of modifiers,
     /// returning a cached result when available.
     public func parse(_ input: String) -> ParsedModifierCollection {
@@ -90,6 +111,20 @@ public final class ModifierParser {
         let result = Self.parseUncached(input, registry: registry)
         cache.set(result, forKey: input)
         return result
+    }
+
+    /// Parses an input modifier syntax string into a collection of modifiers, resolving
+    /// dynamic `attr(...)` expressions against `node` when present.
+    ///
+    /// Fast-paths directly through the LRU cache when `node == nil` or `!input.contains("attr(")`.
+    public func parse(
+        _ input: String,
+        resolvingAttributesOf node: FyreNode?
+    ) -> ParsedModifierCollection {
+        guard let node, input.contains("attr(") else {
+            return parse(input)
+        }
+        return Self.parseUncached(input, resolvingAttributesOf: node, registry: registry)
     }
 
     private static func makeOversizedResult(input: String, byteCount: Int) -> ParsedModifierCollection {
@@ -142,6 +177,380 @@ public final class ModifierParser {
             ParsedModifier($0, registry: registry)
         }
         return ParsedModifierCollection(modifiers: modifiers, parseIssues: parseIssues)
+    }
+
+    private static func parseUncached(
+        _ input: String,
+        resolvingAttributesOf node: FyreNode,
+        registry: FyreElementRegistry
+    ) -> ParsedModifierCollection {
+        let signpost = FyreSignposts.beginInterval("ModifierParse")
+        defer { FyreSignposts.endInterval("ModifierParse", signpost) }
+
+        let byteCount = input.utf8.count
+        if byteCount > maxInputBytes {
+            return makeOversizedResult(input: input, byteCount: byteCount)
+        }
+
+        let parsed = ModifierSyntaxParser.parseChains(from: input, maxModifiers: maxModifiersPerStyle)
+
+        var parseIssues = parsed.issues
+        if parsed.wasTruncated {
+            let issue = ModifierResolutionIssue(
+                code: "FYRE-MOD-004",
+                name: "style",
+                rawSyntax: String(input.prefix(80)),
+                message: "Modifier style string exceeded maximum of \(maxModifiersPerStyle) modifiers — truncated.",
+                hint: "Limit chained modifiers in a single style attribute to at most \(maxModifiersPerStyle)."
+            )
+            if parseIssues.count < ModifierSyntaxParser.maxParseIssues {
+                parseIssues.append(issue)
+            } else if !parseIssues.isEmpty {
+                parseIssues[parseIssues.count - 1] = issue
+            }
+        }
+
+        var modifiers: [ParsedModifier] = []
+        modifiers.reserveCapacity(parsed.calls.count)
+        for call in parsed.calls {
+            modifiers.append(
+                resolveModifierCall(
+                    call,
+                    on: node,
+                    registry: registry,
+                    issues: &parseIssues
+                )
+            )
+        }
+
+        for issue in parseIssues {
+            modifierLogger.warning("\(issue.message, privacy: .public)")
+        }
+
+        return ParsedModifierCollection(modifiers: modifiers, parseIssues: parseIssues)
+    }
+
+    private static func resolveModifierCall(
+        _ call: ModifierCall,
+        on node: FyreNode,
+        registry: FyreElementRegistry,
+        issues: inout [ModifierResolutionIssue]
+    ) -> ParsedModifier {
+        var pass1Issues: [ModifierResolutionIssue] = []
+        let pass1Call = substituteCall(
+            call,
+            keepingRawArgIndices: [],
+            on: node,
+            issues: &pass1Issues
+        )
+        let pass1Modifier = ParsedModifier(pass1Call, registry: registry, logIssues: false)
+        if pass1Modifier.didResolve {
+            appendBoundedIssues(pass1Issues, into: &issues)
+            return pass1Modifier
+        }
+
+        // Legacy two-way binding compatibility (e.g. `sheet(isPresented: attr(showSheet), content: :sheet)`,
+        // `alert(attr(alertTitle), isPresented: attr(showAlert), actions: :actions)`):
+        // retry keeping top-level untyped `.attr(...)` arguments intact so `NodeBinding(syntax:)` binds
+        // reactively while still substituting all other `.attr(...)` arguments.
+        if registry.hasAnyModifier(named: call.name) {
+            let bindingCandidateIndices = call.arguments.indices.filter { idx in
+                if case .attr(_, typeHint: nil, _) = call.arguments[idx].expression {
+                    return true
+                }
+                return false
+            }
+
+            if !bindingCandidateIndices.isEmpty {
+                let subsets = nonEmptySubsets(of: bindingCandidateIndices)
+                for keepRawIndices in subsets {
+                    var attemptIssues: [ModifierResolutionIssue] = []
+                    let candidateCall = substituteCall(
+                        call,
+                        keepingRawArgIndices: keepRawIndices,
+                        on: node,
+                        issues: &attemptIssues
+                    )
+                    let candidateModifier = ParsedModifier(candidateCall, registry: registry, logIssues: false)
+                    if candidateModifier.didResolve {
+                        appendBoundedIssues(attemptIssues, into: &issues)
+                        return candidateModifier
+                    }
+                }
+            }
+        }
+
+        appendBoundedIssues(pass1Issues, into: &issues)
+        if let issue = pass1Modifier.issue {
+            modifierLogger.warning("\(issue.message, privacy: .public)")
+        }
+        return pass1Modifier
+    }
+
+    private static func nonEmptySubsets(of indices: [Int]) -> [Set<Int>] {
+        guard !indices.isEmpty else { return [] }
+        guard indices.count <= 4 else {
+            return [Set(indices)]
+        }
+
+        var result: [Set<Int>] = []
+        let count = indices.count
+        let totalMasks = 1 << count
+        for targetSize in 1...count {
+            for mask in 1..<totalMasks where mask.nonzeroBitCount == targetSize {
+                var subset: Set<Int> = []
+                subset.reserveCapacity(targetSize)
+                for bit in 0..<count where (mask & (1 << bit)) != 0 {
+                    subset.insert(indices[bit])
+                }
+                result.append(subset)
+            }
+        }
+        return result
+    }
+
+    private static func appendBoundedIssues(
+        _ source: [ModifierResolutionIssue],
+        into destination: inout [ModifierResolutionIssue]
+    ) {
+        for issue in source where destination.count < ModifierSyntaxParser.maxParseIssues {
+            destination.append(issue)
+        }
+    }
+
+    private static func substituteCall(
+        _ call: ModifierCall,
+        keepingRawArgIndices: Set<Int>,
+        on node: FyreNode,
+        issues: inout [ModifierResolutionIssue]
+    ) -> ModifierCall {
+        let resolvedCallee = resolveExpr(call.callee, on: node, issues: &issues, depth: 0)
+        var resolvedArgs: [ModifierArgument] = []
+        resolvedArgs.reserveCapacity(call.arguments.count)
+        for (index, arg) in call.arguments.enumerated() {
+            if keepingRawArgIndices.contains(index) {
+                resolvedArgs.append(arg)
+            } else {
+                resolvedArgs.append(
+                    ModifierArgument(
+                        label: arg.label,
+                        expression: resolveExpr(arg.expression, on: node, issues: &issues, depth: 0)
+                    )
+                )
+            }
+        }
+        return ModifierCall(callee: resolvedCallee, arguments: resolvedArgs, rawSource: call.rawSource)
+    }
+
+    private static func resolveExpr(
+        _ expr: ModifierExpr,
+        on node: FyreNode,
+        issues: inout [ModifierResolutionIssue],
+        depth: Int
+    ) -> ModifierExpr {
+        guard depth < ModifierSyntaxParser.maxNestingDepth else {
+            return expr
+        }
+
+        switch expr {
+        case .attr(let name, let typeHint, let fallback):
+            // Reading `node.attributes[name]` on `@MainActor` establishes `@Observable` tracking
+            // so views re-render reactively when referenced attributes mutate.
+            if let rawValue = node.attributes[name] {
+                if let converted = convertAttributeValue(rawValue, typeHint: typeHint) {
+                    return converted
+                }
+                if let fallback {
+                    return resolveExpr(fallback, on: node, issues: &issues, depth: depth + 1)
+                }
+                if issues.count < ModifierSyntaxParser.maxParseIssues {
+                    let expectedType = typeHint?.rawValue ?? "value"
+                    issues.append(ModifierResolutionIssue(
+                        code: "FYRE-MOD-002",
+                        name: "attr",
+                        rawSyntax: expr.boundedDescription(),
+                        message: "Invalid value '\(rawValue)' for attribute '\(name)' on <\(node.tagName)> in \(expr.boundedDescription()) (expected <\(expectedType)>).",
+                        hint: "Provide a valid <\(expectedType)> value for '\(name)' or specify a fallback in attr(\(name), <fallback>)."
+                    ))
+                }
+                return .nil
+            } else if let fallback {
+                return resolveExpr(fallback, on: node, issues: &issues, depth: depth + 1)
+            } else {
+                if issues.count < ModifierSyntaxParser.maxParseIssues {
+                    issues.append(ModifierResolutionIssue(
+                        code: "FYRE-MOD-002",
+                        name: "attr",
+                        rawSyntax: expr.boundedDescription(),
+                        message: "Attribute '\(name)' not found on <\(node.tagName)> for attr(\(name)).",
+                        hint: "Set attribute '\(name)' on <\(node.tagName)> or provide a fallback in attr(\(name), <fallback>)."
+                    ))
+                }
+                return .nil
+            }
+
+        case .member(let base, let name):
+            guard let base else { return expr }
+            return .member(
+                base: resolveExpr(base, on: node, issues: &issues, depth: depth + 1),
+                name: name
+            )
+
+        case .call(let call):
+            let resolvedCallee = resolveExpr(call.callee, on: node, issues: &issues, depth: depth + 1)
+            let resolvedArgs = call.arguments.map { arg in
+                ModifierArgument(
+                    label: arg.label,
+                    expression: resolveExpr(arg.expression, on: node, issues: &issues, depth: depth + 1)
+                )
+            }
+            return .call(ModifierCall(callee: resolvedCallee, arguments: resolvedArgs, rawSource: call.rawSource))
+
+        case .prefix(let op, let operand):
+            return .prefix(
+                op: op,
+                operand: resolveExpr(operand, on: node, issues: &issues, depth: depth + 1)
+            )
+
+        case .postfix(let operand, let op):
+            return .postfix(
+                operand: resolveExpr(operand, on: node, issues: &issues, depth: depth + 1),
+                op: op
+            )
+
+        case .infix(let lhs, let op, let rhs):
+            return .infix(
+                lhs: resolveExpr(lhs, on: node, issues: &issues, depth: depth + 1),
+                op: op,
+                rhs: resolveExpr(rhs, on: node, issues: &issues, depth: depth + 1)
+            )
+
+        case .array(let elements):
+            return .array(
+                elements.map { resolveExpr($0, on: node, issues: &issues, depth: depth + 1) }
+            )
+
+        case .tuple(let elements):
+            return .tuple(
+                elements.map { arg in
+                    ModifierArgument(
+                        label: arg.label,
+                        expression: resolveExpr(arg.expression, on: node, issues: &issues, depth: depth + 1)
+                    )
+                }
+            )
+
+        case .identifier, .integer, .float, .string, .interpolatedString,
+             .bool, .nil, .keyPath, .slot, .cssColor, .angleDegrees:
+            return expr
+        }
+    }
+
+    private static func convertAttributeValue(
+        _ rawValue: String,
+        typeHint: ModifierAttrType?
+    ) -> ModifierExpr? {
+        switch typeHint {
+        case .string, .url:
+            return .string(rawValue)
+
+        case .boolean:
+            switch rawValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "true", "1":
+                return .bool(true)
+            case "false", "0":
+                return .bool(false)
+            default:
+                return nil
+            }
+
+        case .integer:
+            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let intValue = Int(trimmed) else {
+                return nil
+            }
+            return .integer(intValue)
+
+        case .number:
+            guard let doubleValue = FyreNumberParsing.parseDouble(rawValue) else {
+                return nil
+            }
+            return .float(doubleValue)
+
+        case .length:
+            var trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = trimmed.lowercased()
+            if lower.hasSuffix("pt") || lower.hasSuffix("px") {
+                trimmed = String(trimmed.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard let doubleValue = FyreNumberParsing.parseDouble(trimmed) else {
+                return nil
+            }
+            return .float(doubleValue)
+
+        case .angle:
+            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.lowercased().hasSuffix("deg") {
+                let numPart = String(trimmed.dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let deg = FyreNumberParsing.parseDouble(numPart) else {
+                    return nil
+                }
+                return .angleDegrees(deg, raw: trimmed)
+            }
+            if trimmed.hasPrefix(".") || trimmed.hasPrefix("Angle") {
+                return ModifierSyntaxParser.parseExpression(trimmed)
+            }
+            if let deg = FyreNumberParsing.parseDouble(trimmed) {
+                return .angleDegrees(deg, raw: "\(trimmed)deg")
+            }
+            return nil
+
+        case .color:
+            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.hasPrefix("#") {
+                guard FyreCSSColor.parseHex(String(trimmed.dropFirst())) != nil else {
+                    return nil
+                }
+                return .cssColor(trimmed)
+            }
+            let lower = trimmed.lowercased()
+            if lower.hasPrefix("rgb(")
+                || lower.hasPrefix("rgba(")
+                || lower.hasPrefix("hsl(")
+                || lower.hasPrefix("hsla(")
+                || trimmed.hasPrefix(".")
+                || trimmed.hasPrefix("Color")
+            {
+                return ModifierSyntaxParser.parseExpression(trimmed)
+            }
+            return .member(name: trimmed)
+
+        case nil:
+            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch trimmed {
+            case "true":
+                return .bool(true)
+            case "false":
+                return .bool(false)
+            default:
+                break
+            }
+            if !trimmed.isEmpty, let intValue = Int(trimmed) {
+                return .integer(intValue)
+            }
+            if let doubleValue = FyreNumberParsing.parseDouble(trimmed) {
+                return .float(doubleValue)
+            }
+            if trimmed.hasPrefix("#"), FyreCSSColor.parseHex(String(trimmed.dropFirst())) != nil {
+                return .cssColor(trimmed)
+            }
+            if trimmed.hasPrefix("."), let parsed = ModifierSyntaxParser.parseExpression(trimmed) {
+                return parsed
+            }
+            return .string(rawValue)
+        }
     }
 
     /// Doubly-linked O(1) LRU cache for parsed modifier collections.
@@ -367,8 +776,17 @@ public struct ParsedModifier: @unchecked Sendable {
     public let viewModifier: AnyRuntimeViewModifier?
     public let issue: ModifierResolutionIssue?
 
+    var didResolve: Bool {
+        textModifier != nil || imageModifier != nil || shapeModifier != nil || viewModifier != nil
+    }
+
     @MainActor
     public init(_ node: ModifierCall, registry: FyreElementRegistry) {
+        self.init(node, registry: registry, logIssues: true)
+    }
+
+    @MainActor
+    internal init(_ node: ModifierCall, registry: FyreElementRegistry, logIssues: Bool) {
         let modifierName = node.name
         self.name = modifierName
         let rawCallText: String
@@ -420,7 +838,9 @@ public struct ParsedModifier: @unchecked Sendable {
                 )
             }
             self.issue = resolvedIssue
-            modifierLogger.warning("\(resolvedIssue.message, privacy: .public)")
+            if logIssues {
+                modifierLogger.warning("\(resolvedIssue.message, privacy: .public)")
+            }
         } else {
             self.issue = nil
         }

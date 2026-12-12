@@ -333,7 +333,8 @@ struct FyreUnwrappedElementModifier: ViewModifier {
         guard let style = node.style, !style.isEmpty else {
             return .empty
         }
-        let parsed = activeModifierParser?.parse(style) ?? ModifierParser.parseStatic(style)
+        let parsed = activeModifierParser?.parse(style, resolvingAttributesOf: node)
+            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
         FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
         return parsed.allAsViewModifiers
     }
@@ -786,12 +787,35 @@ enum FyreCSSColor {
             a = 1.0
         }
 
+        let rgba = hslToRGBA(
+            hueDegrees: hueDegrees,
+            saturation: saturation,
+            lightness: lightness,
+            alpha: Double(a)
+        )
+        return (
+            CGFloat(rgba.r),
+            CGFloat(rgba.g),
+            CGFloat(rgba.b),
+            CGFloat(rgba.a)
+        )
+    }
+
+    /// Converts CSS HSL components (`hueDegrees` in degrees, `saturation` and `lightness` in `0...1`,
+    /// `alpha` in `0...1`) into clamped sRGB RGBA components in `0...1`.
+    static func hslToRGBA(
+        hueDegrees: Double,
+        saturation: Double,
+        lightness: Double,
+        alpha: Double
+    ) -> (r: Double, g: Double, b: Double, a: Double) {
         var h = hueDegrees.truncatingRemainder(dividingBy: 360.0)
         if h < 0 {
             h += 360.0
         }
-        let s = saturation
-        let l = lightness
+        let s = min(max(saturation.isFinite ? saturation : 0.0, 0.0), 1.0)
+        let l = min(max(lightness.isFinite ? lightness : 0.0, 0.0), 1.0)
+        let a = min(max(alpha.isFinite ? alpha : 0.0, 0.0), 1.0)
 
         let c = (1.0 - abs(2.0 * l - 1.0)) * s
         let x = c * (1.0 - abs((h / 60.0).truncatingRemainder(dividingBy: 2.0) - 1.0))
@@ -814,9 +838,9 @@ enum FyreCSSColor {
         }
 
         return (
-            clampDoubleToUnit(r1 + m),
-            clampDoubleToUnit(g1 + m),
-            clampDoubleToUnit(b1 + m),
+            Double(clampDoubleToUnit(r1 + m)),
+            Double(clampDoubleToUnit(g1 + m)),
+            Double(clampDoubleToUnit(b1 + m)),
             a
         )
     }

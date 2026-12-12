@@ -10,6 +10,7 @@ import FyreBridge
 ///
 /// ## Attributes
 /// * `value`
+/// * `in` (`"0...1"` or `"0..<100"`)
 /// * `lowerBound` / `min`
 /// * `upperBound` / `max`
 ///
@@ -28,56 +29,70 @@ struct Gauge: View {
         session ?? fyreContext.session
     }
 
-    private func resolveLowerBound() -> Double {
-        if case let .numeric(_, minVal?, _, _) = node.controlState {
-            if minVal.isFinite {
-                return minVal
+    @MainActor
+    static func resolveBounds(for node: FyreNode, session: FyreTabSession?) -> ClosedRange<Double> {
+        var cachedInRange: (lower: Double, upper: Double)?? = nil
+        func resolvedInRange() -> (lower: Double, upper: Double)? {
+            if let cached = cachedInRange {
+                return cached
             }
-            FyreDiagnostics.emit(
-                severity: .warning,
-                category: .attribute,
-                code: "FYRE-ATTR-001",
-                message: "Ignored non-finite Gauge lowerBound control state (\(minVal)) — fell back to 0.0.",
-                hint: "Provide a finite number for Gauge minimum bound.",
-                node: node,
-                session: activeSession,
-                dedupeKey: "gauge-min-state:\(node.id)",
-                deferSessionRecord: true
-            )
-            return 0.0
-        }
-        return FyreNumberParsing.parseFiniteDouble(node: node, attribute: "lowerBound", session: activeSession)
-            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "min", session: activeSession)
-            ?? 0.0
-    }
-
-    private func resolveUpperBound(lowerBound: Double) -> Double {
-        if case let .numeric(_, _, maxVal?, _) = node.controlState {
-            if maxVal.isFinite {
-                return maxVal
-            }
-            FyreDiagnostics.emit(
-                severity: .warning,
-                category: .attribute,
-                code: "FYRE-ATTR-001",
-                message: "Ignored non-finite Gauge upperBound control state (\(maxVal)).",
-                hint: "Provide a finite number for Gauge maximum bound.",
-                node: node,
-                session: activeSession,
-                dedupeKey: "gauge-max-state:\(node.id)",
-                deferSessionRecord: true
-            )
-        } else if let parsed = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "upperBound", session: activeSession)
-            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "max", session: activeSession) {
+            let parsed = FyreNumberParsing.parseNumericRange(node: node, attribute: "in", session: session)
+            cachedInRange = .some(parsed)
             return parsed
         }
-        let defaultUpper = max(lowerBound + 1.0, 1.0)
-        return defaultUpper.isFinite ? defaultUpper : 1.0
-    }
 
-    private func computeSafeBounds() -> ClosedRange<Double> {
-        let rawLower = resolveLowerBound()
-        let rawUpper = resolveUpperBound(lowerBound: rawLower)
+        let rawLower: Double
+        if case let .numeric(_, minVal?, _, _) = node.controlState {
+            if minVal.isFinite {
+                rawLower = minVal
+            } else {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Ignored non-finite Gauge lowerBound control state (\(minVal)) — fell back to 0.0.",
+                    hint: "Provide a finite number for Gauge minimum bound.",
+                    node: node,
+                    session: session,
+                    dedupeKey: "gauge-min-state:\(node.id)",
+                    deferSessionRecord: true
+                )
+                rawLower = 0.0
+            }
+        } else {
+            rawLower = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "lowerBound", session: session)
+                ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "min", session: session)
+                ?? resolvedInRange()?.lower
+                ?? 0.0
+        }
+
+        let rawUpper: Double
+        if case let .numeric(_, _, maxVal?, _) = node.controlState {
+            if maxVal.isFinite {
+                rawUpper = maxVal
+            } else {
+                FyreDiagnostics.emit(
+                    severity: .warning,
+                    category: .attribute,
+                    code: "FYRE-ATTR-001",
+                    message: "Ignored non-finite Gauge upperBound control state (\(maxVal)).",
+                    hint: "Provide a finite number for Gauge maximum bound.",
+                    node: node,
+                    session: session,
+                    dedupeKey: "gauge-max-state:\(node.id)",
+                    deferSessionRecord: true
+                )
+                let defaultUpper = max(rawLower + 1.0, 1.0)
+                rawUpper = defaultUpper.isFinite ? defaultUpper : 1.0
+            }
+        } else if let parsed = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "upperBound", session: session)
+            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "max", session: session)
+            ?? resolvedInRange()?.upper {
+            rawUpper = parsed
+        } else {
+            let defaultUpper = max(rawLower + 1.0, 1.0)
+            rawUpper = defaultUpper.isFinite ? defaultUpper : 1.0
+        }
 
         if rawLower > rawUpper {
             FyreDiagnostics.emit(
@@ -87,7 +102,7 @@ struct Gauge: View {
                 message: "Normalized inverted Gauge range (\(rawLower)...\(rawUpper)) to \(rawUpper)...\(rawLower).",
                 hint: "Ensure 'lowerBound'/'min' is less than 'upperBound'/'max' on <Gauge>.",
                 node: node,
-                session: activeSession,
+                session: session,
                 dedupeKey: "gauge-inv:\(node.id):\(rawLower):\(rawUpper)",
                 deferSessionRecord: true
             )
@@ -109,7 +124,7 @@ struct Gauge: View {
             message: "Widened degenerate or non-finite Gauge range (\(low)...\(high)).",
             hint: "Ensure 'lowerBound' is strictly less than 'upperBound' with a finite span on <Gauge>.",
             node: node,
-            session: activeSession,
+            session: session,
             dedupeKey: "gauge-span:\(node.id):\(low):\(high)",
             deferSessionRecord: true
         )
@@ -118,6 +133,10 @@ struct Gauge: View {
             return low...widenedHigh
         }
         return 0.0...1.0
+    }
+
+    private func computeSafeBounds() -> ClosedRange<Double> {
+        Self.resolveBounds(for: node, session: activeSession)
     }
 
     private func resolveValue(in bounds: ClosedRange<Double>) -> Double {

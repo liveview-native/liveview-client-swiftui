@@ -82,7 +82,8 @@ struct ImageView: View {
                     guard let style = node.style, !style.isEmpty else {
                         return (baseImage, .empty)
                     }
-                    let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+                    let parsed = parser?.parse(style, resolvingAttributesOf: node)
+                        ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
                     FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
                     return parsed.applyToImage(baseImage)
                 }()
@@ -102,7 +103,8 @@ struct ImageView: View {
         guard var result = resolvedImage(using: parser) else { return nil }
         if case let .node(node) = source,
            let style = node.style, !style.isEmpty {
-            let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+            let parsed = parser?.parse(style, resolvingAttributesOf: node)
+                ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
             FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
             let (modifiedImage, _) = parsed.applyToImage(result)
             result = modifiedImage

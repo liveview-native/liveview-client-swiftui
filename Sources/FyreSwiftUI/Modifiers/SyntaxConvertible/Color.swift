@@ -1,34 +1,110 @@
 import SwiftUI
 
 extension Color: SyntaxConvertible {
+    private enum ColorTransform {
+        case opacity(Double)
+        case mix(with: Color, by: Double, in: Gradient.ColorSpace)
+    }
+
     public init?(syntax: ModifierExpr) {
-        // Iteratively peel chained `.opacity(Double)` calls (e.g., `Color.red.opacity(0.5)`, `.blue.opacity(0.2)`).
-        var opacities: [Double] = []
+        // Iteratively peel chained `.opacity(Double)` and `.mix(with:by:in:)` calls
+        // (e.g., `Color.red.opacity(0.5)`, `.blue.mix(with: .red, by: 0.5)`).
+        var transforms: [ColorTransform] = []
         var current: ModifierExpr = syntax
 
-        while case .call(let call) = current,
-              case .member(let base?, "opacity") = call.callee {
-            guard call.arguments.count == 1,
-                  let firstArg = call.unlabeledArgument(at: 0),
-                  let opacity = Double(finiteSyntax: firstArg.expression) else {
-                return nil
+        peelLoop: while case .call(let call) = current,
+                        case .member(let base?, let methodName) = call.callee {
+            switch methodName {
+            case "opacity":
+                guard call.arguments.count == 1,
+                      let firstArg = call.unlabeledArgument(at: 0),
+                      let opacity = Double(finiteSyntax: firstArg.expression) else {
+                    return nil
+                }
+                transforms.append(.opacity(opacity))
+                current = base
+            case "mix":
+                guard let mixTransform = Self.parseMixTransform(call) else {
+                    return nil
+                }
+                transforms.append(mixTransform)
+                current = base
+            default:
+                break peelLoop
             }
-            opacities.append(opacity)
-            current = base
         }
 
         guard var color = Self.parseBaseColor(current) else {
             return nil
         }
 
-        for opacity in opacities.reversed() {
-            color = color.opacity(opacity)
+        for transform in transforms.reversed() {
+            switch transform {
+            case .opacity(let opacity):
+                color = color.opacity(opacity)
+            case .mix(let other, let fraction, let colorSpace):
+                color = color.mix(with: other, by: fraction, in: colorSpace)
+            }
         }
 
         self = color
     }
 
+    private static func parseMixTransform(_ call: ModifierCall) -> ColorTransform? {
+        var withColor: Color?
+        var fraction: Double?
+        var colorSpace: Gradient.ColorSpace?
+
+        for arg in call.arguments {
+            guard let label = arg.label else { return nil }
+            switch label {
+            case "with":
+                guard withColor == nil, let parsed = Color(syntax: arg.expression) else { return nil }
+                withColor = parsed
+            case "by":
+                guard fraction == nil, let parsed = Double(finiteSyntax: arg.expression) else { return nil }
+                fraction = parsed
+            case "in":
+                guard colorSpace == nil,
+                      let spaceName = arg.expression.memberName(allowingBases: ["Gradient.ColorSpace", "ColorSpace"]) else {
+                    return nil
+                }
+                switch spaceName {
+                case "perceptual":
+                    colorSpace = .perceptual
+                case "device":
+                    colorSpace = .device
+                default:
+                    return nil
+                }
+            default:
+                return nil
+            }
+        }
+
+        guard let withColor, let fraction else { return nil }
+        return .mix(with: withColor, by: fraction, in: colorSpace ?? .perceptual)
+    }
+
     private static func parseBaseColor(_ syntax: ModifierExpr) -> Color? {
+        // Handle CSS hex color literals (#RGB, #RGBA, #RRGGBB, #RRGGBBAA)
+        if case .cssColor(let hex) = syntax {
+            return Color(fromNamedOrCSSHex: hex)
+        }
+
+        // Handle CSS functional color calls (rgb(...), rgba(...), hsl(...), hsla(...))
+        if case .call(let functionCall) = syntax,
+           case .identifier(let functionName) = functionCall.callee {
+            switch functionName.lowercased() {
+            case "rgb", "rgba":
+                return parseCSSRGBCall(functionCall)
+            case "hsl", "hsla":
+                return parseCSSHSLCall(functionCall)
+            default:
+                break
+            }
+        }
+
         // Handle member access expressions (e.g., Color.red, .blue, SwiftUI.Color.secondary)
         if let name = syntax.memberName(allowingBase: "Color") {
             switch name {
@@ -160,5 +236,107 @@ extension Color: SyntaxConvertible {
         }
 
         return nil
+    }
+
+    // MARK: - CSS Color Function Parsing
+
+    private static func parseCSSRGBCall(_ call: ModifierCall) -> Color? {
+        let args = call.arguments
+        guard args.count == 3 || args.count == 4,
+              args.allSatisfy({ $0.label == nil }) else {
+            return nil
+        }
+        guard let r = parseCSSRGBChannel(args[0].expression),
+              let g = parseCSSRGBChannel(args[1].expression),
+              let b = parseCSSRGBChannel(args[2].expression) else {
+            return nil
+        }
+        let a: Double
+        if args.count == 4 {
+            guard let parsedAlpha = parseCSSAlpha(args[3].expression) else { return nil }
+            a = parsedAlpha
+        } else {
+            a = 1.0
+        }
+        return Color(red: r, green: g, blue: b, opacity: a)
+    }
+
+    private static func parseCSSHSLCall(_ call: ModifierCall) -> Color? {
+        let args = call.arguments
+        guard args.count == 3 || args.count == 4,
+              args.allSatisfy({ $0.label == nil }) else {
+            return nil
+        }
+        guard let hueDegrees = parseCSSHueDegrees(args[0].expression),
+              let saturation = parseCSSHSLComponent(args[1].expression),
+              let lightness = parseCSSHSLComponent(args[2].expression) else {
+            return nil
+        }
+        let alpha: Double
+        if args.count == 4 {
+            guard let parsedAlpha = parseCSSAlpha(args[3].expression) else { return nil }
+            alpha = parsedAlpha
+        } else {
+            alpha = 1.0
+        }
+
+        let rgba = FyreCSSColor.hslToRGBA(
+            hueDegrees: hueDegrees,
+            saturation: saturation,
+            lightness: lightness,
+            alpha: alpha
+        )
+        return Color(red: rgba.r, green: rgba.g, blue: rgba.b, opacity: rgba.a)
+    }
+
+    private static func parsePercentageValue(_ expr: ModifierExpr) -> Double? {
+        switch expr {
+        case .postfix(let operand, "%"):
+            return Double(finiteSyntax: operand)
+        case .prefix(let op, .postfix(let operand, "%")) where op == "-" || op == "+":
+            guard let value = Double(finiteSyntax: operand) else { return nil }
+            return op == "-" ? -value : value
+        default:
+            return nil
+        }
+    }
+
+    private static func parseCSSRGBChannel(_ expr: ModifierExpr) -> Double? {
+        if let pct = parsePercentageValue(expr) {
+            return min(max(pct / 100.0, 0.0), 1.0)
+        }
+        guard let num = Double(finiteSyntax: expr) else { return nil }
+        return min(max(num / 255.0, 0.0), 1.0)
+    }
+
+    private static func parseCSSAlpha(_ expr: ModifierExpr) -> Double? {
+        if let pct = parsePercentageValue(expr) {
+            return min(max(pct / 100.0, 0.0), 1.0)
+        }
+        guard let num = Double(finiteSyntax: expr) else { return nil }
+        return min(max(num, 0.0), 1.0)
+    }
+
+    private static func parseCSSHueDegrees(_ expr: ModifierExpr) -> Double? {
+        if case .angleDegrees(let deg, _) = expr, deg.isFinite {
+            return deg
+        }
+        if case .prefix(let op, .angleDegrees(let deg, _)) = expr,
+           (op == "-" || op == "+"),
+           deg.isFinite {
+            return op == "-" ? -deg : deg
+        }
+        return Double(finiteSyntax: expr)
+    }
+
+    private static func parseCSSHSLComponent(_ expr: ModifierExpr) -> Double? {
+        if let pct = parsePercentageValue(expr) {
+            return min(max(pct / 100.0, 0.0), 1.0)
+        }
+        guard let num = Double(finiteSyntax: expr) else { return nil }
+        if num > 1.0 {
+            return min(max(num / 100.0, 0.0), 1.0)
+        }
+        return min(max(num, 0.0), 1.0)
     }
 }

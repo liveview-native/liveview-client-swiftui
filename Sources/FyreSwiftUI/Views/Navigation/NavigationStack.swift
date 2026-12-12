@@ -154,7 +154,8 @@ private struct StyledNavigationStackContent: View {
         guard let style = node.style, !style.isEmpty else {
             return .empty
         }
-        let parsed = activeParser?.parse(style) ?? ModifierParser.parseStatic(style)
+        let parsed = activeParser?.parse(style, resolvingAttributesOf: node)
+            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
         FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
         return parsed.allAsViewModifiers
     }

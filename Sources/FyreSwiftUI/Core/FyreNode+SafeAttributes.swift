@@ -444,3 +444,124 @@ extension FyreNode {
         safeURL(for: name, relativeTo: baseURL, allowedSchemes: Self.remoteImageAllowedURLSchemes, session: session)
     }
 }
+
+// MARK: - Numeric Range Parsing
+
+extension FyreNumberParsing {
+    /// Parses a numeric range attribute of the form `"lower...upper"` (closed) or
+    /// `"lower..<upper"` (half-open) into `(lower: Double, upper: Double)`.
+    ///
+    /// - Returns `nil` silently when the attribute is absent or whitespace-only.
+    /// - Emits a `FYRE-ATTR-001` warning and returns `nil` when the range operator is missing or
+    ///   duplicated, either bound is non-numeric / hex-float / `NaN` / non-finite, or a half-open
+    ///   range is empty or inverted (`upper <= lower`).
+    /// - For closed ranges (`a...b`), returns `(lower: a, upper: b)` so callers normalize inverted
+    ///   (`a > b`) or degenerate (`a == b`) ranges with their existing diagnostics.
+    /// - For half-open ranges (`a..<b` with `b > a`), returns `(lower: a, upper: b.nextDown)`.
+    @MainActor
+    public static func parseNumericRange(
+        node: FyreNode,
+        attribute: String = "in",
+        session: FyreTabSession? = nil
+    ) -> (lower: Double, upper: Double)? {
+        guard let raw = node.attributeValue(for: attribute) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        func emitInvalid(_ message: String, hint: String) {
+            FyreDiagnostics.emit(
+                severity: .warning,
+                category: .attribute,
+                code: "FYRE-ATTR-001",
+                message: message,
+                hint: hint,
+                node: node,
+                session: session,
+                dedupeKey: "attr-range:\(node.id):\(attribute):\(trimmed)",
+                deferSessionRecord: true
+            )
+        }
+
+        let closedMatch = trimmed.range(of: "...")
+        let halfOpenMatch = trimmed.range(of: "..<")
+
+        let operatorRange: Range<String.Index>
+        let isHalfOpen: Bool
+
+        switch (closedMatch, halfOpenMatch) {
+        case (let range?, nil):
+            guard !trimmed[range.upperBound...].contains("...") else {
+                emitInvalid(
+                    "Ignored invalid numeric range attribute \(attribute)=\"\(trimmed)\" (multiple range operators).",
+                    hint: "Provide a single numeric range such as '0...100' or '0..<100' for '\(attribute)'."
+                )
+                return nil
+            }
+            operatorRange = range
+            isHalfOpen = false
+
+        case (nil, let range?):
+            guard !trimmed[range.upperBound...].contains("..<") else {
+                emitInvalid(
+                    "Ignored invalid numeric range attribute \(attribute)=\"\(trimmed)\" (multiple range operators).",
+                    hint: "Provide a single numeric range such as '0...100' or '0..<100' for '\(attribute)'."
+                )
+                return nil
+            }
+            operatorRange = range
+            isHalfOpen = true
+
+        case (nil, nil):
+            emitInvalid(
+                "Ignored invalid numeric range attribute \(attribute)=\"\(trimmed)\" (missing '...' or '..<' range operator).",
+                hint: "Provide a numeric range using '...' or '..<' for '\(attribute)' (e.g. '0...100')."
+            )
+            return nil
+
+        case (_?, _?):
+            emitInvalid(
+                "Ignored invalid numeric range attribute \(attribute)=\"\(trimmed)\" (multiple or ambiguous range operators).",
+                hint: "Provide a single numeric range such as '0...100' or '0..<100' for '\(attribute)'."
+            )
+            return nil
+        }
+
+        let lhsSlice = trimmed[..<operatorRange.lowerBound]
+        let rhsSlice = trimmed[operatorRange.upperBound...]
+
+        guard !lhsSlice.hasSuffix("."), !rhsSlice.hasPrefix(".") else {
+            emitInvalid(
+                "Ignored invalid numeric range attribute \(attribute)=\"\(trimmed)\" (malformed range operator).",
+                hint: "Provide a numeric range using '...' or '..<' for '\(attribute)' (e.g. '0...100')."
+            )
+            return nil
+        }
+
+        guard let parsedLower = parseDouble(String(lhsSlice)),
+              let parsedUpper = parseDouble(String(rhsSlice))
+        else {
+            emitInvalid(
+                "Ignored invalid numeric range attribute \(attribute)=\"\(trimmed)\" (expected finite decimal bounds).",
+                hint: "Provide finite decimal numbers on both sides of '\(isHalfOpen ? "..<" : "...")' for '\(attribute)'."
+            )
+            return nil
+        }
+
+        let lower = parsedLower == 0 ? 0.0 : parsedLower
+        let upper = parsedUpper == 0 ? 0.0 : parsedUpper
+
+        if isHalfOpen {
+            guard upper > lower else {
+                emitInvalid(
+                    "Invalid empty or inverted half-open range \(attribute)=\"\(trimmed)\" (upper bound must be strictly greater than lower bound).",
+                    hint: "Ensure the lower bound is strictly less than the upper bound for '\(attribute)' (e.g. '0..<100')."
+                )
+                return nil
+            }
+            let adjustedUpper = upper.nextDown
+            return (lower: lower, upper: adjustedUpper == 0 ? 0.0 : adjustedUpper)
+        }
+
+        return (lower: lower, upper: upper)
+    }
+}

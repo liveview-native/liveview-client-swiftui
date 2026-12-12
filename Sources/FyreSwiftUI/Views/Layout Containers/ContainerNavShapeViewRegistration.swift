@@ -117,7 +117,8 @@ extension FyreNode {
     @MainActor
     func hasExplicitStyleTag(using parser: ModifierParser? = nil) -> Bool {
         guard let style, !style.isEmpty, style.contains("tag(") else { return false }
-        let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+        let parsed = parser?.parse(style, resolvingAttributesOf: self)
+            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: self)
         return parsed.modifiers.contains { $0.viewModifier?.modifier is TagModifier }
     }
 
@@ -125,7 +126,8 @@ extension FyreNode {
     @MainActor
     func explicitStyleStringTag(using parser: ModifierParser? = nil) -> String? {
         guard let style, !style.isEmpty, style.contains("tag(") else { return nil }
-        let parsed = parser?.parse(style) ?? ModifierParser.parseStatic(style)
+        let parsed = parser?.parse(style, resolvingAttributesOf: self)
+            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: self)
         var resolved: String?
         for entry in parsed.modifiers {
             if case .tag(let value, _) = entry.viewModifier?.modifier as? TagModifier {

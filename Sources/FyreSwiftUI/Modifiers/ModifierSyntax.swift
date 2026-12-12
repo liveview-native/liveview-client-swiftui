@@ -1,5 +1,17 @@
 import Foundation
 
+/// Supported CSS-style type hints for `attr(name type(<type>))` expressions inside `style="..."`.
+public enum ModifierAttrType: String, Sendable, Equatable, Hashable, CaseIterable {
+    case string
+    case number
+    case integer
+    case length
+    case angle
+    case color
+    case url
+    case boolean
+}
+
 /// A single parsed expression inside a Fyre `style="..."` modifier chain.
 ///
 /// Replaces `SwiftSyntax` with a lightweight, zero-dependency, `Sendable` AST
@@ -54,6 +66,18 @@ public indirect enum ModifierExpr: Sendable, Equatable {
     /// A key path expression (e.g. `\.colorScheme`, `\EnvironmentValues.colorScheme`).
     case keyPath(root: String?, components: [String])
 
+    /// A template slot symbol reference (e.g. `:badge`, `:sheet`).
+    case slot(String)
+
+    /// A dynamic attribute lookup expression (e.g. `attr(padding type(<length>), 16)`).
+    case attr(name: String, typeHint: ModifierAttrType?, fallback: ModifierExpr?)
+
+    /// A CSS hex color literal (e.g. `#f00`, `#ff0000`, `#ff000080`).
+    case cssColor(String)
+
+    /// A degree-suffixed angle literal (e.g. `45deg`, `12.5deg`).
+    case angleDegrees(Double, raw: String)
+
     // MARK: - Convenience Constructors
 
     /// Creates a leading-dot implicit member expression (`.name`).
@@ -69,6 +93,11 @@ public indirect enum ModifierExpr: Sendable, Equatable {
     /// Creates a floating-point literal expression from a `Double`.
     public static func float(_ value: Double) -> ModifierExpr {
         .float(value, raw: String(value))
+    }
+
+    /// Creates a degree-suffixed angle literal expression from a `Double`.
+    public static func angleDegrees(_ value: Double) -> ModifierExpr {
+        .angleDegrees(value, raw: "\(value)deg")
     }
 
     /// Creates a string literal expression from a decoded `String`, properly escaping
@@ -659,6 +688,26 @@ private enum ModifierSyntaxFormatter {
                     } else {
                         appendPiece("\\\(prefix).\(components.joined(separator: "."))")
                     }
+
+                case .slot(let name):
+                    appendPiece(":\(name)")
+
+                case .attr(let name, let typeHint, let fallback):
+                    stack.append(.text(")"))
+                    if let fallback {
+                        stack.append(.expr(fallback))
+                        stack.append(.text(", "))
+                    }
+                    if let typeHint {
+                        stack.append(.text(" type(<\(typeHint.rawValue)>)"))
+                    }
+                    stack.append(.text("attr(\(name)"))
+
+                case .cssColor(let hex):
+                    appendPiece(hex)
+
+                case .angleDegrees(_, let raw):
+                    appendPiece(raw)
                 }
             }
         }

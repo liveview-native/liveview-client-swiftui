@@ -113,16 +113,22 @@ public struct NodeBinding<Value>: @unchecked Sendable, SyntaxConvertible {
     }
 
     public init?(syntax: ModifierExpr) {
-        // Parse $identifier syntax (e.g., $showAlert).
-        // In ModifierExpr, $showAlert is represented as `.identifier("$showAlert")`.
-        if case .identifier(let name) = syntax, name.hasPrefix("$") {
+        switch syntax {
+        case .identifier(let name) where name.hasPrefix("$"):
+            // Parse $identifier syntax (e.g., $showAlert).
+            // In ModifierExpr, $showAlert is represented as `.identifier("$showAlert")`.
             let baseName = String(name.dropFirst())
             guard !baseName.isEmpty else { return nil }
             self.attributeName = baseName
             self.eventName = "\(baseName)Changed"
-            return
+        case .attr(let attrName, _, _):
+            // Accept legacy two-way attr(showSheet) binding alias (e.g., sheet(isPresented: attr(showSheet), content: :sheet)).
+            guard !attrName.isEmpty else { return nil }
+            self.attributeName = attrName
+            self.eventName = "\(attrName)Changed"
+        default:
+            return nil
         }
-        return nil
     }
 
     /// Creates a SwiftUI `Binding<Bool>` connected to `node`'s attribute and `session`.

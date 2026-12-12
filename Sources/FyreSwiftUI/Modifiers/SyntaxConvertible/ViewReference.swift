@@ -11,12 +11,15 @@ public struct ViewReference: View, @preconcurrency SyntaxConvertible {
     }
 
     public init?(syntax: ModifierExpr) {
-        guard case .identifier(let name) = syntax,
-              !name.isEmpty,
-              !name.hasPrefix("$") else {
+        switch syntax {
+        case .slot(let name), .identifier(let name):
+            guard !name.isEmpty, !name.hasPrefix("$") else {
+                return nil
+            }
+            self.reference = name
+        default:
             return nil
         }
-        self.reference = name
     }
 
     public var body: some View {

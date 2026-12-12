@@ -153,12 +153,12 @@ public struct NodeView: View {
             guard style.contains("zIndex") else {
                 return (.empty, parentZOrder)
             }
-            let parsed = parser.parse(style)
+            let parsed = parser.parse(style, resolvingAttributesOf: node)
             let zOffset = Self.explicitZIndex(in: parsed).map(Self.zIndexOffset(from:)) ?? 0
             return (.empty, Self.saturatingAdd(parentZOrder, zOffset))
         }
 
-        let parsed = parser.parse(style)
+        let parsed = parser.parse(style, resolvingAttributesOf: node)
         reportModifierIssuesIfNeeded(parsed, style: style)
         let zOffset = Self.explicitZIndex(in: parsed).map(Self.zIndexOffset(from:)) ?? 0
         return (parsed.allAsViewModifiers, Self.saturatingAdd(parentZOrder, zOffset))

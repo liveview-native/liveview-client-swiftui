@@ -23,8 +23,16 @@ struct ScrollView: View {
         session ?? fyreContext.session
     }
 
+    @MainActor
+    static func resolveAxes(for node: FyreNode) -> Axis.Set {
+        let strategy = AxisSetParseStrategy()
+        return node.attributeValue(for: "axes", strategy: strategy)
+            ?? node.attributeValue(for: "axis", strategy: strategy)
+            ?? .vertical
+    }
+
     private var axes: Axis.Set {
-        node.attributeValue(for: "axes", strategy: AxisSetParseStrategy()) ?? .vertical
+        Self.resolveAxes(for: node)
     }
 
     private var showsIndicators: Bool {

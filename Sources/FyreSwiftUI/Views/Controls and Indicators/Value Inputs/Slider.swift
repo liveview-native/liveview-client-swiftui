@@ -10,6 +10,7 @@ import FyreBridge
 ///
 /// ## Attributes
 /// * `value`
+/// * `in` (`"0...1"` or `"0..<100"`)
 /// * `lowerBound` / `min`
 /// * `upperBound` / `max`
 /// * `step`
@@ -39,6 +40,16 @@ struct Slider: View {
 
     @MainActor
     static func resolveBounds(for node: FyreNode, session: FyreTabSession?) -> ClosedRange<Double> {
+        var cachedInRange: (lower: Double, upper: Double)?? = nil
+        func resolvedInRange() -> (lower: Double, upper: Double)? {
+            if let cached = cachedInRange {
+                return cached
+            }
+            let parsed = FyreNumberParsing.parseNumericRange(node: node, attribute: "in", session: session)
+            cachedInRange = .some(parsed)
+            return parsed
+        }
+
         let rawLower: Double
         if case let .numeric(_, minVal?, _, _) = node.controlState {
             if minVal.isFinite {
@@ -60,6 +71,7 @@ struct Slider: View {
         } else {
             rawLower = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "lowerBound", session: session)
                 ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "min", session: session)
+                ?? resolvedInRange()?.lower
                 ?? 0.0
         }
 
@@ -83,7 +95,8 @@ struct Slider: View {
                 rawUpper = fallback.isFinite ? fallback : 1.0
             }
         } else if let parsedUpper = FyreNumberParsing.parseFiniteDouble(node: node, attribute: "upperBound", session: session)
-            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "max", session: session) {
+            ?? FyreNumberParsing.parseFiniteDouble(node: node, attribute: "max", session: session)
+            ?? resolvedInRange()?.upper {
             rawUpper = parsedUpper
         } else {
             let fallback = max(rawLower + 1.0, 1.0)

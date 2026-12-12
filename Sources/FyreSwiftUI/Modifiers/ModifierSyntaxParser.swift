@@ -100,6 +100,8 @@ public enum ModifierSyntaxParser {
             case identifier(String, escaped: Bool)
             case integer(Int?, raw: String)
             case float(Double?, raw: String)
+            case angleDegrees(Double, raw: String)
+            case cssHexColor(String)
             case string(String, raw: String)
             case interpolatedString(raw: String)
             case unknown(String)
@@ -217,6 +219,8 @@ public enum ModifierSyntaxParser {
                 return .dot
             case 0x22: // '"'
                 return lexStringLiteral(hashCount: 0, start: start)
+            case 0x27: // "'"
+                return lexSingleQuotedStringLiteral(start: start)
             case 0x23: // '#'
                 return lexHashOrRawString(start: start)
             case 0x60: // '`'
@@ -655,19 +659,50 @@ public enum ModifierSyntaxParser {
                 }
             }
 
-            let raw = sliceString(start..<cursor)
-            let cleaned = Self.stripUnderscores(raw)
-            if isFloat {
-                return .float(Double(cleaned), raw: raw)
+            let numberRaw = sliceString(start..<cursor)
+            let cleaned = Self.stripUnderscores(numberRaw)
+
+            // Check for VML/CSS `deg` angle suffix (e.g. `45deg`, `12.5deg`), only when
+            // `deg` is not immediately followed by an identifier continuation character.
+            if cursor < end,
+               utf8[cursor] == 0x64, // 'd'
+               peekByte(offset: 1) == 0x65, // 'e'
+               peekByte(offset: 2) == 0x67  // 'g'
+            {
+                let continuesIdentifier: Bool
+                var afterDegIdx = cursor
+                for _ in 0..<3 {
+                    afterDegIdx = utf8.index(after: afterDegIdx)
+                }
+                if afterDegIdx < end {
+                    let afterByte = utf8[afterDegIdx]
+                    if afterByte < 0x80 {
+                        continuesIdentifier = Self.isASCIIIdentifierContinue(afterByte)
+                    } else {
+                        continuesIdentifier = scalars[afterDegIdx].properties.isXIDContinue
+                    }
+                } else {
+                    continuesIdentifier = false
+                }
+
+                if !continuesIdentifier, let parsedDouble = Double(cleaned), parsedDouble.isFinite {
+                    advanceASCIIBytes(3)
+                    return .angleDegrees(parsedDouble, raw: sliceString(start..<cursor))
+                }
             }
-            return .integer(Int(cleaned), raw: raw)
+
+            if isFloat {
+                return .float(Double(cleaned), raw: numberRaw)
+            }
+            return .integer(Int(cleaned), raw: numberRaw)
         }
 
         // MARK: - String & Raw String Literals
 
         /// Consumes a run of `#` bytes in a single O(n) pass. If followed by `"`,
-        /// lexes an extended-delimiter raw string; otherwise emits ONE `.unknown` token
-        /// spanning the entire `#` run (preventing quadratic backtracking).
+        /// lexes an extended-delimiter raw string; if a single `#` is followed by 3, 4, 6, or 8
+        /// ASCII hex digits not continuing an identifier, lexes a CSS hex color literal;
+        /// otherwise emits ONE `.unknown` token spanning the `#` run (preventing quadratic backtracking).
         private mutating func lexHashOrRawString(start: String.Index) -> Token.Kind {
             var hashCount = 0
             while cursor < end && utf8[cursor] == 0x23 { // '#'
@@ -677,7 +712,96 @@ public enum ModifierSyntaxParser {
             if cursor < end && utf8[cursor] == 0x22 { // '"'
                 return lexStringLiteral(hashCount: hashCount, start: start)
             }
+            if hashCount == 1 && cursor < end && Self.isASCIIHexDigit(utf8[cursor]) {
+                var scan = cursor
+                var hexCount = 0
+                while scan < end && hexCount < 9 && Self.isASCIIHexDigit(utf8[scan]) {
+                    scan = utf8.index(after: scan)
+                    hexCount += 1
+                }
+                let validLength = (hexCount == 3 || hexCount == 4 || hexCount == 6 || hexCount == 8)
+                let followedByIdentContinue: Bool
+                if scan < end {
+                    let nextByte = utf8[scan]
+                    if nextByte < 0x80 {
+                        followedByIdentContinue = Self.isASCIIIdentifierContinue(nextByte)
+                    } else {
+                        followedByIdentContinue = scalars[scan].properties.isXIDContinue
+                    }
+                } else {
+                    followedByIdentContinue = false
+                }
+                if validLength && !followedByIdentContinue {
+                    cursor = scan
+                    return .cssHexColor(sliceString(start..<cursor))
+                }
+            }
             return .unknown(sliceString(start..<cursor))
+        }
+
+        private mutating func lexSingleQuotedStringLiteral(start: String.Index) -> Token.Kind {
+            advanceByte() // opening '\''
+            var decoded = ""
+            var sawInvalidEscape = false
+            var closed = false
+
+            while cursor < end {
+                let byte = utf8[cursor]
+                if byte == 0x27 { // '\''
+                    advanceByte()
+                    closed = true
+                    break
+                }
+                if byte == 0x0A || byte == 0x0D {
+                    // Unterminated single-quoted string stops before newline so subsequent lines recover cleanly.
+                    break
+                }
+                if byte == 0x5C { // '\'
+                    advanceByte()
+                    guard cursor < end else {
+                        sawInvalidEscape = true
+                        break
+                    }
+                    let esc = utf8[cursor]
+                    if esc == 0x0A || esc == 0x0D {
+                        // Never swallow a newline after a trailing '\' in a single-line string.
+                        sawInvalidEscape = true
+                        break
+                    }
+                    if !decodeEscapeSequence(into: &decoded) {
+                        sawInvalidEscape = true
+                    }
+                    continue
+                }
+
+                // Fast-scan plain content scalars until single quote, backslash, or newline.
+                let segStart = cursor
+                advanceScalar()
+                while cursor < end {
+                    let b = utf8[cursor]
+                    if b == 0x27 || b == 0x5C || b == 0x0A || b == 0x0D {
+                        break
+                    }
+                    advanceScalar()
+                }
+                decoded.unicodeScalars.append(contentsOf: scalars[segStart..<cursor])
+            }
+
+            let raw = sliceString(start..<cursor)
+            if !closed {
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: String(raw.prefix(80)),
+                    message: "Unterminated string literal in modifier chain.",
+                    hint: "Close every string literal with a matching quote."
+                ))
+                return .interpolatedString(raw: raw)
+            }
+            if sawInvalidEscape {
+                return .interpolatedString(raw: raw)
+            }
+            return .string(decoded, raw: raw)
         }
 
         private struct MultilineLine {
@@ -1478,8 +1602,8 @@ public enum ModifierSyntaxParser {
 
         private func canStartUnaryExpression(_ kind: Token.Kind) -> Bool {
             switch kind {
-            case .dot, .identifier, .integer, .float, .string, .interpolatedString,
-                 .leftParen, .leftBracket, .backslash:
+            case .dot, .colon, .identifier, .integer, .float, .angleDegrees, .cssHexColor,
+                 .string, .interpolatedString, .leftParen, .leftBracket, .backslash:
                 return true
             case .op("+"), .op("-"):
                 return true
@@ -1575,7 +1699,30 @@ public enum ModifierSyntaxParser {
                 }
             }
 
+            // Support CSS percentage suffix on numeric literals (e.g. `80%`, `12.5%` in `hsl(210, 80%, 50%)`).
+            if case .op("%") = current.kind,
+               !current.precededByNewline,
+               Self.isNumericLiteralExpr(currentExpr.expr)
+            {
+                advance()
+                let nextHeight = currentExpr.height + 1
+                guard checkHeight(nextHeight), consumeASTNode() else { return nil }
+                currentExpr = ParsedExpr(
+                    expr: .postfix(operand: currentExpr.expr, op: "%"),
+                    height: nextHeight
+                )
+            }
+
             return didReportNodeBudgetExceeded ? nil : currentExpr
+        }
+
+        private static func isNumericLiteralExpr(_ expr: ModifierExpr) -> Bool {
+            switch expr {
+            case .integer, .float:
+                return true
+            default:
+                return false
+            }
         }
 
         private mutating func parsePrimaryExpression() -> ParsedExpr? {
@@ -1589,7 +1736,29 @@ public enum ModifierSyntaxParser {
                 guard consumeASTNode() else { return nil }
                 return ParsedExpr(expr: .member(base: nil, name: memberName), height: 1)
 
+            case .colon:
+                let nextTok = peek()
+                guard case .identifier(let slotName, _) = nextTok.kind,
+                      !slotName.isEmpty,
+                      !slotName.hasPrefix("$"),
+                      !nextTok.precededByNewline,
+                      current.end == nextTok.start
+                else {
+                    return nil
+                }
+                advance() // ':'
+                advance() // slot identifier
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .slot(slotName), height: 1)
+
             case .identifier(let text, let escaped):
+                if !escaped,
+                   text == "attr",
+                   peek().kind == .leftParen,
+                   !peek().precededByNewline
+                {
+                    return parseAttrExpression()
+                }
                 advance()
                 guard consumeASTNode() else { return nil }
                 if !escaped {
@@ -1616,6 +1785,16 @@ public enum ModifierSyntaxParser {
                 guard consumeASTNode() else { return nil }
                 return ParsedExpr(expr: .float(value, raw: raw), height: 1)
 
+            case .angleDegrees(let value, let raw):
+                advance()
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .angleDegrees(value, raw: raw), height: 1)
+
+            case .cssHexColor(let hex):
+                advance()
+                guard consumeASTNode() else { return nil }
+                return ParsedExpr(expr: .cssColor(hex), height: 1)
+
             case .string(let value, let raw):
                 advance()
                 guard consumeASTNode() else { return nil }
@@ -1638,6 +1817,217 @@ public enum ModifierSyntaxParser {
             default:
                 return nil
             }
+        }
+
+        private mutating func parseAttrExpression() -> ParsedExpr? {
+            let attrStart = current.start
+            advance() // 'attr'
+            guard current.kind == .leftParen else { return nil }
+            advance() // '('
+
+            guard nestingDepth < ModifierSyntaxParser.maxNestingDepth else {
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: "attr(...)",
+                    message: "attr() expression exceeded maximum nesting depth of \(ModifierSyntaxParser.maxNestingDepth) — skipped.",
+                    hint: "Simplify deeply nested attr() expressions in style=\"...\"."
+                ))
+                skipToClosingParen()
+                return nil
+            }
+            guard consumeASTNode() else {
+                skipToClosingParen()
+                return nil
+            }
+            nestingDepth += 1
+            defer { nestingDepth -= 1 }
+
+            guard case .identifier(let firstPart, _) = current.kind,
+                  !firstPart.isEmpty,
+                  !firstPart.hasPrefix("$")
+            else {
+                let bad = snippetAtCurrent()
+                skipToClosingParen()
+                let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: snippet.isEmpty ? bad : snippet,
+                    message: "Expected attribute name in '\(snippet.isEmpty ? "attr(...)" : snippet)' — skipped.",
+                    hint: "Provide a valid attribute name as the first argument to attr(...)."
+                ))
+                return nil
+            }
+
+            var attrName = firstPart
+            var lastEnd = current.end
+            advance()
+
+            // Support hyphenated attribute names (e.g. `font-size`, `aria-label`, `data-item-2`)
+            // when `-` and the next segment are contiguous without whitespace.
+            segmentLoop: while current.kind == .op("-"),
+                               current.start == lastEnd,
+                               !current.precededByNewline
+            {
+                let nextTok = peek()
+                guard nextTok.start == current.end, !nextTok.precededByNewline else {
+                    break segmentLoop
+                }
+                switch nextTok.kind {
+                case .identifier(let seg, _) where !seg.isEmpty && !seg.hasPrefix("$"):
+                    advance() // '-'
+                    lastEnd = nextTok.end
+                    advance() // segment
+                    attrName.append("-")
+                    attrName.append(seg)
+                case .integer(_, let raw) where !raw.isEmpty:
+                    advance() // '-'
+                    lastEnd = nextTok.end
+                    advance() // segment
+                    attrName.append("-")
+                    attrName.append(raw)
+                default:
+                    break segmentLoop
+                }
+            }
+
+            // Optional `type(<attrType>)`
+            var typeHint: ModifierAttrType?
+            if case .identifier("type", escaped: false) = current.kind,
+               peek().kind == .leftParen,
+               !peek().precededByNewline
+            {
+                advance() // 'type'
+                advance() // '('
+
+                guard case .op("<") = current.kind else {
+                    let bad = snippetAtCurrent()
+                    skipToClosingParen() // close type(
+                    skipToClosingParen() // close attr(
+                    let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet.isEmpty ? bad : snippet,
+                        message: "Invalid type() syntax in '\(snippet.isEmpty ? "attr(...)" : snippet)' — expected '<type>'.",
+                        hint: "Use type(<string>), type(<number>), type(<integer>), type(<length>), type(<angle>), type(<color>), type(<url>), or type(<boolean>)."
+                    ))
+                    return nil
+                }
+                advance() // '<'
+
+                guard case .identifier(let rawType, _) = current.kind else {
+                    let bad = snippetAtCurrent()
+                    skipToClosingParen() // close type(
+                    skipToClosingParen() // close attr(
+                    let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet.isEmpty ? bad : snippet,
+                        message: "Expected type name inside type(<...>) in '\(snippet.isEmpty ? "attr(...)" : snippet)' — skipped.",
+                        hint: "Use type(<string>), type(<number>), type(<integer>), type(<length>), type(<angle>), type(<color>), type(<url>), or type(<boolean>)."
+                    ))
+                    return nil
+                }
+                advance() // rawType
+
+                guard case .op(">") = current.kind else {
+                    let bad = snippetAtCurrent()
+                    skipToClosingParen() // close type(
+                    skipToClosingParen() // close attr(
+                    let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet.isEmpty ? bad : snippet,
+                        message: "Missing '>' in type(<\(rawType)>) inside '\(snippet.isEmpty ? "attr(...)" : snippet)' — skipped.",
+                        hint: "Close the type hint with '>' (e.g., type(<length>))."
+                    ))
+                    return nil
+                }
+                advance() // '>'
+
+                guard current.kind == .rightParen else {
+                    let bad = snippetAtCurrent()
+                    skipToClosingParen() // close type(
+                    skipToClosingParen() // close attr(
+                    let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet.isEmpty ? bad : snippet,
+                        message: "Expected ')' after type(<\(rawType)>) in '\(snippet.isEmpty ? "attr(...)" : snippet)' — skipped.",
+                        hint: "Close type(<...>) with ')'."
+                    ))
+                    return nil
+                }
+                advance() // ')' of type(...)
+
+                guard let parsedType = ModifierAttrType(rawValue: rawType) else {
+                    skipToClosingParen() // close attr(
+                    let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                    appendIssue(ModifierResolutionIssue(
+                        code: "FYRE-MOD-004",
+                        name: "style",
+                        rawSyntax: snippet.isEmpty ? rawType : snippet,
+                        message: "Unsupported attr() type hint '<\(rawType)>' in '\(snippet.isEmpty ? "attr(...)" : snippet)' — skipped.",
+                        hint: "Supported attr() types are: string, number, integer, length, angle, color, url, boolean."
+                    ))
+                    return nil
+                }
+                typeHint = parsedType
+            }
+
+            // Optional `, <fallbackExpr>`
+            var fallbackExpr: ModifierExpr?
+            var fallbackHeight = 0
+            if current.kind == .comma {
+                advance() // ','
+                let issuesBefore = issues.count + suppressedIssueCount
+                guard let parsedFallback = parseExpression() else {
+                    if issues.count + suppressedIssueCount == issuesBefore {
+                        let bad = snippetAtCurrent()
+                        skipToClosingParen()
+                        let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                        appendIssue(ModifierResolutionIssue(
+                            code: "FYRE-MOD-004",
+                            name: "style",
+                            rawSyntax: snippet.isEmpty ? bad : snippet,
+                            message: "Malformed fallback expression in '\(snippet.isEmpty ? "attr(...)" : snippet)' — skipped.",
+                            hint: "Provide a valid fallback expression after ',' in attr(\(attrName), <fallback>)."
+                        ))
+                    } else {
+                        skipToClosingParen()
+                    }
+                    return nil
+                }
+                fallbackExpr = parsedFallback.expr
+                fallbackHeight = parsedFallback.height
+            }
+
+            guard current.kind == .rightParen else {
+                let unexpected = snippetAtCurrent()
+                skipToClosingParen()
+                let snippet = String(sliceText(from: attrStart, to: previousEndIndex).prefix(80))
+                appendIssue(ModifierResolutionIssue(
+                    code: "FYRE-MOD-004",
+                    name: "style",
+                    rawSyntax: snippet.isEmpty ? unexpected : snippet,
+                    message: "Unexpected token '\(unexpected)' in '\(snippet.isEmpty ? "attr(...)" : snippet)' — expected ')'.",
+                    hint: "Close attr(...) with ')'."
+                ))
+                return nil
+            }
+            advance() // ')'
+
+            let height = fallbackHeight + 1
+            guard checkHeight(height) else { return nil }
+            return ParsedExpr(
+                expr: .attr(name: attrName, typeHint: typeHint, fallback: fallbackExpr),
+                height: height
+            )
         }
 
         private mutating func parseKeyPathExpression() -> ParsedExpr? {
