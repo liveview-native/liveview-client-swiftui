@@ -203,8 +203,15 @@ public final class ShowcaseController {
 
     public let host: LocalVMLMockHost
     public let engine: FyreEngine
+    public let reachability = FyreReachabilityMonitor()
 
-    public var selectedRoute: ShowcaseRoute = .counter
+    public var selectedRoute: ShowcaseRoute = .counter {
+        didSet {
+            if selectedRoute != .lifecycleAndPWA && isLifecycleOfflineSimulated {
+                setLifecycleOffline(false)
+            }
+        }
+    }
     /// The most recently ready route whose session is safe to keep on screen while
     /// a newly selected route finishes its ~1-4ms async `openTab` (avoids tearing down
     /// the current screen for a spinner flash without pre-opening unvisited tabs).
@@ -212,6 +219,8 @@ public final class ShowcaseController {
     public var showVMLInspector: Bool = false
     public var sessionsByRoute: [ShowcaseRoute: FyreTabSession] = [:]
     public var startupError: String?
+    /// Whether simulated offline mode is currently active for the Lifecycle & PWA showcase.
+    public private(set) var isLifecycleOfflineSimulated: Bool = false
 
     /// Latest measured commit-to-apply latency in milliseconds across all tabs.
     public var latestCommitLatencyMs: Double?
@@ -287,6 +296,9 @@ public final class ShowcaseController {
     // Typography Remote Font state
     @ObservationIgnored private var customFontURLText: String = ""
 
+    // Lifecycle & PWA state
+    @ObservationIgnored private var lifecycleCounterValue: Int = 0
+
     // Device Native (Accept-negotiated) state
     @ObservationIgnored private let deviceNativeStateBox = DeviceNativeStateBox()
     @ObservationIgnored private var lastRenderedDeviceNativeProfile: FyreClientProfile?
@@ -334,8 +346,17 @@ public final class ShowcaseController {
             throw SimulatedShowcaseViewError()
         }
 
+        let bundledLifecycleTemplates = (try? FyreLifecycleTemplateSet(
+            vml: ShowcaseFixtures.bundledLifecycleVML,
+            source: .bundled
+        )) ?? FyreLifecycleTemplateSet()
+
         self.host = localHost
-        self.engine = FyreEngine(host: localHost, registry: registry)
+        self.engine = FyreEngine(
+            host: localHost,
+            registry: registry,
+            bundledLifecycleTemplates: bundledLifecycleTemplates
+        )
 
         if let initialRoute = Self.routeFromLaunchArguments() {
             self.selectedRoute = initialRoute
@@ -390,6 +411,9 @@ public final class ShowcaseController {
 
     /// Updates `selectedRoute` and immediately begins opening its session on demand if needed.
     public func selectRoute(_ route: ShowcaseRoute) {
+        if route != .lifecycleAndPWA && isLifecycleOfflineSimulated {
+            setLifecycleOffline(false)
+        }
         selectedRoute = route
         if sessionsByRoute[route] != nil {
             displayedRoute = route
@@ -402,9 +426,149 @@ public final class ShowcaseController {
 
     /// Synchronizes `displayedRoute` when `selectedRoute` is mutated directly (e.g. bindings/tests).
     public func syncDisplayedRouteIfReady(for route: ShowcaseRoute) {
+        if route != .lifecycleAndPWA && isLifecycleOfflineSimulated {
+            setLifecycleOffline(false)
+        }
         if sessionsByRoute[route] != nil {
             displayedRoute = route
         }
+    }
+
+    // MARK: - Lifecycle & PWA Simulator
+
+    /// Canonical origin key used to scope persisted `<head>` lifecycle templates for `/lifecycle`.
+    public var lifecycleOriginKey: String {
+        FyreLifecycleTemplateStore.originKey(for: ShowcaseRoute.lifecycleAndPWA.url) ?? "fyre://showcase"
+    }
+
+    /// Human-readable label for the highest-priority template tier currently active for `/lifecycle`.
+    public var activeLifecycleTemplateTierLabel: String {
+        _ = engine.lifecycleTemplates.revision
+        switch engine.lifecycleTemplates.template(for: .disconnected, origin: lifecycleOriginKey)?.source {
+        case .liveRemoteHead:
+            return "Remote <head> (Tier 1)"
+        case .cachedRemoteHead:
+            return "Disk Cache (Tier 2)"
+        case .bundled:
+            return "App-Bundled (Tier 3)"
+        case .builtIn, nil:
+            return "Built-in (Tier 4)"
+        }
+    }
+
+    /// Human-readable label for the live connection state of the `/lifecycle` tab session.
+    public var activeLifecycleConnectionStateLabel: String {
+        switch sessionsByRoute[.lifecycleAndPWA]?.connectionState {
+        case .launch:
+            return "Launch"
+        case .connecting:
+            return "Connecting"
+        case .connected:
+            return isLifecycleOfflineSimulated ? "Connected (PWA Offline)" : "Connected"
+        case .disconnected:
+            return "Disconnected"
+        case let .error(failure):
+            return failure.statusCode.map { "HTTP \($0)" } ?? "Error"
+        case nil:
+            return "Starting"
+        }
+    }
+
+    /// Toggles simulated offline mode across both `LocalVMLMockHost` and `FyreReachabilityMonitor`.
+    public func setLifecycleOffline(_ offline: Bool) {
+        isLifecycleOfflineSimulated = offline
+        host.setSimulatedOffline(offline)
+        reachability.statusOverride = offline ? .offline : .connected(interfaceKind: .wifi)
+    }
+
+    /// Simulates a fresh cold install while offline with an empty `<head>` disk cache,
+    /// exercising Tier 3 App-Bundled lifecycle templates with `hasRenderedBody == false`.
+    public func simulateLifecycleFreshOfflineInstall() async {
+        guard await ensureEngineStarted() else { return }
+        guard !Task.isCancelled else { return }
+
+        lifecycleCounterValue = 0
+        liveVMLOverrides.removeValue(forKey: .lifecycleAndPWA)
+
+        if let pendingTask = inFlightSessions.removeValue(forKey: .lifecycleAndPWA) {
+            pendingTask.cancel()
+            _ = await pendingTask.value
+        }
+
+        if let existing = sessionsByRoute.removeValue(forKey: .lifecycleAndPWA) {
+            elementIndexByTab.removeValue(forKey: existing.id)
+            await engine.closeTab(existing)
+        }
+
+        clearLifecycleHeadCache()
+        setLifecycleOffline(true)
+
+        guard !Task.isCancelled, engine.isStarted else { return }
+
+        do {
+            let session = try await engine.openTab(url: ShowcaseRoute.lifecycleAndPWA.url)
+            if Task.isCancelled || !engine.isStarted {
+                await engine.closeTab(session)
+                return
+            }
+
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+            while session.lastNavigationFailure == nil
+                    && (session.connectionState == .launch || session.connectionState == .connecting)
+                    && !session.hasRenderedBody
+                    && ContinuousClock.now < deadline
+            {
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+
+            sessionsByRoute[.lifecycleAndPWA] = session
+            displayedRoute = .lifecycleAndPWA
+            startupError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            let message = error.localizedDescription
+            Self.logger.error("Failed to simulate cold offline install: \(message, privacy: .public)")
+            startupError = message
+        }
+    }
+
+    /// Injects an explicit `FyreConnectionState` transition on the `/lifecycle` session.
+    public func simulateLifecycleConnectionState(_ state: FyreConnectionState) {
+        guard let session = sessionsByRoute[.lifecycleAndPWA] else { return }
+        host.simulateConnectionState(tabID: session.id, state: state)
+    }
+
+    /// Navigates the `/lifecycle` session to the mock HTTP 503 route to demonstrate the error template.
+    public func triggerLifecycleHTTPError() {
+        guard let session = sessionsByRoute[.lifecycleAndPWA] else { return }
+        if isLifecycleOfflineSimulated {
+            session.clearNavigationError()
+            setLifecycleOffline(false)
+        }
+        session.navigate(to: ShowcaseFixtures.lifecycleError503URL)
+    }
+
+    /// Restores online connectivity and transitions `/lifecycle` back to `.connected`
+    /// (preserving in-page body state if already rendered, or navigating to `/lifecycle` from cold start).
+    public func restoreLifecycleConnected() async {
+        setLifecycleOffline(false)
+        if let session = sessionsByRoute[.lifecycleAndPWA] {
+            if session.hasRenderedBody {
+                host.simulateConnectionState(tabID: session.id, state: .connected)
+                session.clearNavigationError()
+            } else {
+                session.navigate(to: ShowcaseRoute.lifecycleAndPWA.url)
+            }
+        } else {
+            await ensureStartedAndOpen(.lifecycleAndPWA)
+        }
+    }
+
+    /// Clears live and on-disk `<head>` lifecycle templates for the showcase origin,
+    /// falling back immediately to Tier 3 App-Bundled templates.
+    public func clearLifecycleHeadCache() {
+        engine.lifecycleTemplates.clearCachedTemplates(forOrigin: lifecycleOriginKey)
     }
 
     /// Returns the live VML source displayed by the VML Source Inspector for `route`.
@@ -578,6 +742,9 @@ public final class ShowcaseController {
     }
 
     public func ensureSession(for route: ShowcaseRoute) async {
+        if route != .lifecycleAndPWA && isLifecycleOfflineSimulated {
+            setLifecycleOffline(false)
+        }
         if sessionsByRoute[route] != nil {
             if selectedRoute == route || displayedRoute == nil {
                 displayedRoute = route
@@ -681,6 +848,8 @@ public final class ShowcaseController {
             customFontURLText = ""
             engine.fontRegistry.unregisterAll()
             engine.fontRegistry.clearDiskCache()
+        case .lifecycleAndPWA:
+            lifecycleCounterValue = 0
         case .forms, .layoutAndGrids, .resiliencyLab:
             break
         }
@@ -725,6 +894,12 @@ public final class ShowcaseController {
                 pending.cancel()
             }
 
+            self.isLifecycleOfflineSimulated = false
+            self.lifecycleCounterValue = 0
+            self.host.setSimulatedOffline(false)
+            self.reachability.statusOverride = nil
+            self.reachability.stop()
+
             self.hasRegisteredHostHandlers = false
             self.elementIndexByTab.removeAll()
             self.pendingDialogTabs.removeAll()
@@ -733,6 +908,12 @@ public final class ShowcaseController {
             self.displayedRoute = nil
 
             await self.engine.shutdown()
+            self.isLifecycleOfflineSimulated = false
+            self.lifecycleCounterValue = 0
+            self.host.setSimulatedOffline(false)
+            self.reachability.statusOverride = nil
+            self.reachability.stop()
+
             self.hasRegisteredHostHandlers = false
             self.shutdownTask = nil
         }
@@ -1504,6 +1685,16 @@ public final class ShowcaseController {
             guard !cardID.isEmpty else { break }
             deviceNativeStateBox.mutate { $0.tvSelectedCardID = cardID }
             await reloadDeviceNativeTab(tabID: tabID, session: session)
+
+        // MARK: Screen — Lifecycle & PWA
+        case "btn-lifecycle-increment":
+            lifecycleCounterValue += 1
+            await updateText(
+                elementID: "lifecycle-counter-value",
+                text: "\(lifecycleCounterValue)",
+                tabID: tabID,
+                session: session
+            )
 
         default:
             break

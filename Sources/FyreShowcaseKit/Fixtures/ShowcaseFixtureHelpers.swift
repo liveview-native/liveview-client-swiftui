@@ -14,11 +14,17 @@ public enum ShowcaseFixtures {
     public static let detail2Path = "/detail/2"
     public static let navigationSheetPath = "/navigation/sheet"
     public static let missingRoutePath = "/missing-404"
+    public static let lifecycleCachedPath = "/lifecycle/cached"
+    public static let lifecycleUncachedPath = "/lifecycle/uncached"
+    public static let lifecycleError503Path = "/lifecycle/error-503"
 
     public static var detail1URL: URL { previewURL(path: detail1Path) }
     public static var detail2URL: URL { previewURL(path: detail2Path) }
     public static var navigationSheetURL: URL { previewURL(path: navigationSheetPath) }
     public static var missingRouteURL: URL { previewURL(path: missingRoutePath) }
+    public static var lifecycleCachedURL: URL { previewURL(path: lifecycleCachedPath) }
+    public static var lifecycleUncachedURL: URL { previewURL(path: lifecycleUncachedPath) }
+    public static var lifecycleError503URL: URL { previewURL(path: lifecycleError503Path) }
 
     public static func previewURL(path: String) -> URL {
         var components = URLComponents()
@@ -174,6 +180,36 @@ public enum ShowcaseFixtures {
         #endif
     }
 
+    public static var activeLifecycleAndPWAVML: String {
+        #if os(watchOS)
+        return watchLifecycleAndPWAVML
+        #elseif os(tvOS)
+        return tvLifecycleAndPWAVML
+        #else
+        return lifecycleAndPWAVML
+        #endif
+    }
+
+    public static var activeLifecycleCachedVML: String {
+        #if os(watchOS)
+        return watchLifecycleCachedVML
+        #elseif os(tvOS)
+        return tvLifecycleCachedVML
+        #else
+        return lifecycleCachedVML
+        #endif
+    }
+
+    public static var activeLifecycleUncachedVML: String {
+        #if os(watchOS)
+        return watchLifecycleUncachedVML
+        #elseif os(tvOS)
+        return tvLifecycleUncachedVML
+        #else
+        return lifecycleUncachedVML
+        #endif
+    }
+
     public static var activeResiliencyLabCleanVML: String {
         activeResiliencyLabVML(scenario: "clean")
     }
@@ -218,6 +254,15 @@ public enum ShowcaseFixtures {
         host.registerRoute(detail1Path, vml: activeDetail1VML)
         host.registerRoute(detail2Path, vml: activeDetail2VML)
         host.registerRoute(navigationSheetPath, vml: activeNavigationSheetVML)
+        host.registerRoute(ShowcaseRoute.lifecycleAndPWA.rawValue, vml: activeLifecycleAndPWAVML)
+        host.registerOfflineCachedRoute(lifecycleCachedPath, vml: activeLifecycleCachedVML)
+        host.registerRoute(lifecycleUncachedPath, vml: activeLifecycleUncachedVML)
+        host.registerFailingRoute(
+            lifecycleError503Path,
+            statusCode: 503,
+            message: "Upstream database temporarily unavailable (simulated HTTP 503).",
+            isOffline: false
+        )
         host.registerRoute(ShowcaseRoute.resiliencyLab.rawValue, vml: activeResiliencyLabCleanVML)
         host.registerRoute(ShowcaseRoute.benchmark.rawValue, vml: activeBenchmarkVML)
     }
@@ -265,6 +310,12 @@ public enum ShowcaseFixtures {
             return activeDetail2VML
         case navigationSheetPath:
             return activeNavigationSheetVML
+        case ShowcaseRoute.lifecycleAndPWA.rawValue:
+            return activeLifecycleAndPWAVML
+        case lifecycleCachedPath:
+            return activeLifecycleCachedVML
+        case lifecycleUncachedPath:
+            return activeLifecycleUncachedVML
         case ShowcaseRoute.resiliencyLab.rawValue:
             return activeResiliencyLabCleanVML
         case ShowcaseRoute.benchmark.rawValue:
@@ -293,6 +344,9 @@ public enum ShowcaseFixtures {
             ("navigationSheet", navigationSheetVML),
             ("resiliencyLabClean", resiliencyLabCleanVML),
             ("benchmark", benchmarkVML),
+            ("lifecycleAndPWA", lifecycleAndPWAVML),
+            ("lifecycleCached", lifecycleCachedVML),
+            ("lifecycleUncached", lifecycleUncachedVML),
         ]
     }
 

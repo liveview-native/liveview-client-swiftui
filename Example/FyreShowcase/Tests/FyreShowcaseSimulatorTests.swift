@@ -26,6 +26,7 @@ private enum SimulatorTestSupport {
 
     static let containerChildTags: Set<String> = [
         "Tab", "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu", "SharePreview",
+        "vml", "head", "body", "Style",
     ]
 
     static func withWarningDiagnostics<T: Sendable>(

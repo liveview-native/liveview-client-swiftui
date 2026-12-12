@@ -1302,6 +1302,9 @@ extension ShowcaseFixtures {
             ("watch-navigationSheet", watchNavigationSheetVML),
             ("watch-resiliencyLabClean", watchResiliencyLabCleanVML),
             ("watch-benchmark", watchBenchmarkVML),
+            ("watch-lifecycleAndPWA", watchLifecycleAndPWAVML),
+            ("watch-lifecycleCached", watchLifecycleCachedVML),
+            ("watch-lifecycleUncached", watchLifecycleUncachedVML),
         ]
     }
 

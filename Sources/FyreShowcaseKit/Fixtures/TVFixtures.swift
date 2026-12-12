@@ -22,6 +22,9 @@ extension ShowcaseFixtures {
             ("tvNavigationSheet", tvNavigationSheetVML),
             ("tvResiliencyLabClean", tvResiliencyLabCleanVML),
             ("tvBenchmark", tvBenchmarkVML),
+            ("tvLifecycleAndPWA", tvLifecycleAndPWAVML),
+            ("tvLifecycleCached", tvLifecycleCachedVML),
+            ("tvLifecycleUncached", tvLifecycleUncachedVML),
         ]
     }
 

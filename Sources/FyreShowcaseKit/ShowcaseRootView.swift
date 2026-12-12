@@ -53,7 +53,7 @@ public struct ShowcaseRootView: View {
     #endif
     #if os(watchOS)
     @State private var watchPath: [ShowcaseRoute]
-    @State private var showWatchNavigationDemo: Bool
+    @State private var watchModalRoute: ShowcaseRoute?
     #endif
 
     #if os(iOS)
@@ -75,14 +75,18 @@ public struct ShowcaseRootView: View {
         #if os(watchOS)
         let presentation = Self.initialWatchPresentation(for: controller)
         _watchPath = State(initialValue: presentation.path)
-        _showWatchNavigationDemo = State(initialValue: presentation.showNavigationModal)
+        _watchModalRoute = State(initialValue: presentation.modalRoute)
         #endif
     }
 
     #if os(watchOS)
+    private static func usesWatchFullScreenModal(_ route: ShowcaseRoute) -> Bool {
+        route == .navigation || route == .lifecycleAndPWA
+    }
+
     private static func initialWatchPresentation(
         for controller: ShowcaseController
-    ) -> (path: [ShowcaseRoute], showNavigationModal: Bool) {
+    ) -> (path: [ShowcaseRoute], modalRoute: ShowcaseRoute?) {
         let initialRoute: ShowcaseRoute?
         if controller.selectedRoute != .counter {
             initialRoute = controller.selectedRoute
@@ -93,12 +97,12 @@ public struct ShowcaseRootView: View {
         }
 
         switch initialRoute {
-        case .navigation:
-            return ([], true)
+        case let route? where usesWatchFullScreenModal(route):
+            return ([], route)
         case let route?:
-            return ([route], false)
+            return ([route], nil)
         case nil:
-            return ([], false)
+            return ([], nil)
         }
     }
     #endif
@@ -148,7 +152,7 @@ public struct ShowcaseRootView: View {
             }
             #endif
             #if os(watchOS)
-            if !watchPath.isEmpty || showWatchNavigationDemo {
+            if !watchPath.isEmpty || watchModalRoute != nil {
                 await controller.ensureStartedAndOpenActive()
             } else {
                 await controller.ensureStarted()
@@ -709,31 +713,41 @@ public struct ShowcaseRootView: View {
 
             Divider()
 
-            ZStack(alignment: .topTrailing) {
-                if let session {
-                    FyreView(session: session)
-                        .id(session.id)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = controller.startupError {
-                    ContentUnavailableView(
-                        "Showcase Engine Error",
-                        systemImage: "exclamationmark.triangle",
-                        description: Text(error)
-                    )
-                } else {
-                    DelayedLoadingPlaceholder(label: "Loading \(route.title)…", isTV: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+            VStack(spacing: 0) {
+                ZStack(alignment: .topTrailing) {
+                    if let session {
+                        FyreView(session: session, reachability: controller.reachability)
+                            .id(session.id)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if let error = controller.startupError {
+                        ContentUnavailableView(
+                            "Showcase Engine Error",
+                            systemImage: "exclamationmark.triangle",
+                            description: Text(error)
+                        )
+                    } else {
+                        DelayedLoadingPlaceholder(label: "Loading \(route.title)…", isTV: true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
 
-                if let session {
-                    TVTelemetryPill(route: statusRoute, session: session, controller: controller)
-                        .padding(.top, 16)
-                        .padding(.trailing, 24)
-                        .allowsHitTesting(false)
+                    if let session {
+                        TVTelemetryPill(route: statusRoute, session: session, controller: controller)
+                            .padding(.top, 16)
+                            .padding(.trailing, 24)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .focusSection()
+
+                if route == .lifecycleAndPWA {
+                    Divider()
+
+                    ShowcaseLifecycleSimulatorBar(controller: controller)
+                        .focusSection()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .focusSection()
 
             // Side-panel VML inspector avoids outer .sheet collisions with VML .sheet presentations.
             if controller.showVMLInspector {
@@ -763,10 +777,10 @@ public struct ShowcaseRootView: View {
                 ForEach(ShowcaseSection.allCases) { section in
                     Section(section.rawValue) {
                         ForEach(section.routes) { item in
-                            if item == .navigation {
+                            if Self.usesWatchFullScreenModal(item) {
                                 Button {
-                                    controller.selectedRoute = .navigation
-                                    showWatchNavigationDemo = true
+                                    controller.selectedRoute = item
+                                    watchModalRoute = item
                                 } label: {
                                     watchCatalogRow(for: item)
                                 }
@@ -787,29 +801,37 @@ public struct ShowcaseRootView: View {
         .onChange(of: watchPath) { _, newPath in
             if let topRoute = newPath.last, controller.selectedRoute != topRoute {
                 controller.selectedRoute = topRoute
+            } else if newPath.isEmpty && controller.isLifecycleOfflineSimulated {
+                controller.setLifecycleOffline(false)
             }
         }
         .onChange(of: controller.selectedRoute) { _, newRoute in
-            if newRoute == .navigation {
+            if Self.usesWatchFullScreenModal(newRoute) {
                 if !watchPath.isEmpty {
                     watchPath.removeAll()
                 }
-                if !showWatchNavigationDemo {
-                    showWatchNavigationDemo = true
+                if watchModalRoute != newRoute {
+                    watchModalRoute = newRoute
                 }
             } else {
-                if showWatchNavigationDemo {
-                    showWatchNavigationDemo = false
+                if watchModalRoute != nil {
+                    watchModalRoute = nil
                 }
                 if watchPath.last != newRoute {
                     watchPath = [newRoute]
                 }
             }
         }
-        .fullScreenCover(isPresented: $showWatchNavigationDemo) {
+        .onChange(of: watchModalRoute) { _, newModalRoute in
+            if newModalRoute != .lifecycleAndPWA && controller.isLifecycleOfflineSimulated {
+                controller.setLifecycleOffline(false)
+            }
+        }
+        .fullScreenCover(item: $watchModalRoute) { modalRoute in
             WatchNavigationModalDemoView(
+                route: modalRoute,
                 controller: controller,
-                onDismiss: { showWatchNavigationDemo = false }
+                onDismiss: { watchModalRoute = nil }
             )
         }
     }
@@ -980,6 +1002,12 @@ private struct ShowcaseRouteDetailView: View {
                 .background(Color(nsColor: .windowBackgroundColor))
                 #endif
 
+            if route == .lifecycleAndPWA {
+                Divider()
+
+                ShowcaseLifecycleSimulatorBar(controller: controller)
+            }
+
             Divider()
 
             LiveStatusBar(
@@ -1051,7 +1079,7 @@ private struct ShowcaseRouteDetailView: View {
     @ViewBuilder
     private func contentArea(session: FyreTabSession?) -> some View {
         if let session {
-            FyreView(session: session)
+            FyreView(session: session, reachability: controller.reachability)
                 .id(session.id)
         } else if let error = controller.startupError {
             ContentUnavailableView(
@@ -1416,18 +1444,25 @@ private struct WatchDemoDetailView: View {
     var body: some View {
         let session = controller.sessionsByRoute[route]
 
-        Group {
-            if let session {
-                FyreView(session: session)
-                    .id(session.id)
-            } else if let error = controller.startupError {
-                ContentUnavailableView(
-                    "Error",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(error)
-                )
-            } else {
-                DelayedLoadingPlaceholder(label: "", isTV: false)
+        VStack(spacing: 0) {
+            Group {
+                if let session {
+                    FyreView(session: session, reachability: controller.reachability)
+                        .id(session.id)
+                } else if let error = controller.startupError {
+                    ContentUnavailableView(
+                        "Error",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text(error)
+                    )
+                } else {
+                    DelayedLoadingPlaceholder(label: "", isTV: false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if route == .lifecycleAndPWA {
+                ShowcaseLifecycleSimulatorBar(controller: controller)
             }
         }
         .navigationTitle(route.watchTitle)
@@ -1454,16 +1489,17 @@ private struct WatchDemoDetailView: View {
     }
 }
 
-/// Hosts `/navigation` (which owns its own VML `<NavigationStack>`) inside a
+/// Hosts VML routes that own their own `<NavigationStack>` (`/navigation`, `/lifecycle`) inside a
 /// full-screen cover so watchOS never nests a `NavigationStack` inside another,
 /// with a dedicated top bar so the close button never overlaps bottom VML controls.
 @MainActor
 private struct WatchNavigationModalDemoView: View {
+    let route: ShowcaseRoute
     let controller: ShowcaseController
     let onDismiss: () -> Void
 
     var body: some View {
-        let session = controller.sessionsByRoute[.navigation]
+        let session = controller.sessionsByRoute[route]
 
         VStack(spacing: 0) {
             HStack {
@@ -1475,9 +1511,21 @@ private struct WatchNavigationModalDemoView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .accessibilityLabel("Close Navigation Demo")
+                .accessibilityLabel("Close \(route.watchTitle) Demo")
 
                 Spacer()
+
+                Button {
+                    controller.selectedRoute = route
+                    controller.reloadActiveRoute()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .disabled(session == nil)
+                .accessibilityLabel("Reload \(route.watchTitle) Demo")
             }
             .padding(.horizontal, 8)
             .padding(.top, 2)
@@ -1485,7 +1533,7 @@ private struct WatchNavigationModalDemoView: View {
 
             Group {
                 if let session {
-                    FyreView(session: session)
+                    FyreView(session: session, reachability: controller.reachability)
                         .id(session.id)
                 } else if let error = controller.startupError {
                     ContentUnavailableView(
@@ -1498,14 +1546,404 @@ private struct WatchNavigationModalDemoView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if route == .lifecycleAndPWA {
+                ShowcaseLifecycleSimulatorBar(controller: controller)
+            }
         }
-        .task {
-            if controller.selectedRoute != .navigation {
-                controller.selectedRoute = .navigation
+        .task(id: route) {
+            if controller.selectedRoute != route {
+                controller.selectedRoute = route
             }
-            if controller.sessionsByRoute[.navigation] == nil {
-                await controller.ensureStartedAndOpen(.navigation)
+            if controller.sessionsByRoute[route] == nil {
+                await controller.ensureStartedAndOpen(route)
             }
+        }
+    }
+}
+#endif
+
+// MARK: - Lifecycle & PWA Simulator Bar (All 5 Apple Platforms)
+
+/// Platform-adapted control bar mounted outside `FyreView` for `/lifecycle` so users can
+/// simulate offline mode, cold installs, connection states, HTTP 503 errors, and `<head>`
+/// cache invalidation even while full-screen `replace` lifecycle templates are active.
+@MainActor
+private struct ShowcaseLifecycleSimulatorBar: View {
+    let controller: ShowcaseController
+
+    #if os(watchOS)
+    @State private var showSimulatorSheet: Bool = false
+    #endif
+
+    private var hasLifecycleSession: Bool {
+        controller.sessionsByRoute[.lifecycleAndPWA] != nil
+    }
+
+    var body: some View {
+        #if os(watchOS)
+        watchBar
+        #elseif os(tvOS)
+        tvBar
+        #else
+        desktopAndTouchBar
+        #endif
+    }
+
+    #if os(macOS) || os(iOS) || os(visionOS)
+    private var desktopAndTouchBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(controller.isLifecycleOfflineSimulated ? Color.orange : Color.green)
+                                .frame(width: 7, height: 7)
+                            Text(controller.isLifecycleOfflineSimulated ? "Offline" : "Online")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(controller.isLifecycleOfflineSimulated ? .orange : .green)
+                        }
+
+                        Text("•")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+
+                        Text(controller.activeLifecycleConnectionStateLabel)
+                            .font(.caption.weight(.medium).monospaced())
+                            .foregroundStyle(.primary)
+
+                        Text("•")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+
+                        Text(controller.activeLifecycleTemplateTierLabel)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(.quinary, in: Capsule())
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    Text("Offline")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Toggle(
+                        "Simulate Offline",
+                        isOn: Binding(
+                            get: { controller.isLifecycleOfflineSimulated },
+                            set: { controller.setLifecycleOffline($0) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    #if os(macOS)
+                    .controlSize(.mini)
+                    #else
+                    .controlSize(.small)
+                    #endif
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button {
+                        Task {
+                            await controller.simulateLifecycleFreshOfflineInstall()
+                        }
+                    } label: {
+                        Label("Cold Offline", systemImage: "icloud.slash")
+                    }
+                    .tint(.orange)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(.launch)
+                    } label: {
+                        Label("Launch", systemImage: "sparkles")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(.connecting)
+                    } label: {
+                        Label("Connecting", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(
+                            .disconnected(reason: "Simulated disconnect from Lifecycle Simulator")
+                        )
+                    } label: {
+                        Label("Disconnected", systemImage: "wifi.slash")
+                    }
+                    .tint(.orange)
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.triggerLifecycleHTTPError()
+                    } label: {
+                        Label("HTTP 503", systemImage: "exclamationmark.triangle")
+                    }
+                    .tint(.red)
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        Task {
+                            await controller.restoreLifecycleConnected()
+                        }
+                    } label: {
+                        Label("Connected", systemImage: "checkmark.circle")
+                    }
+                    .tint(.green)
+
+                    Button {
+                        controller.clearLifecycleHeadCache()
+                    } label: {
+                        Label("Clear Cache", systemImage: "trash")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.bar)
+    }
+    #endif
+
+    #if os(tvOS)
+    private var tvBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(controller.isLifecycleOfflineSimulated ? Color.orange : Color.green)
+                        .frame(width: 11, height: 11)
+                    Text(controller.isLifecycleOfflineSimulated ? "Offline" : "Online")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(controller.isLifecycleOfflineSimulated ? .orange : .green)
+                }
+
+                Text("•")
+                    .foregroundStyle(.tertiary)
+
+                Text(controller.activeLifecycleConnectionStateLabel)
+                    .font(.callout.weight(.medium).monospaced())
+
+                Text("•")
+                    .foregroundStyle(.tertiary)
+
+                Text(controller.activeLifecycleTemplateTierLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                    .background(.quinary, in: Capsule())
+
+                Spacer(minLength: 12)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    Button {
+                        Task {
+                            await controller.simulateLifecycleFreshOfflineInstall()
+                        }
+                    } label: {
+                        Label("Cold Offline", systemImage: "icloud.slash")
+                    }
+
+                    Button {
+                        controller.setLifecycleOffline(!controller.isLifecycleOfflineSimulated)
+                    } label: {
+                        Label(
+                            controller.isLifecycleOfflineSimulated ? "Go Online" : "Go Offline",
+                            systemImage: controller.isLifecycleOfflineSimulated ? "wifi" : "wifi.slash"
+                        )
+                    }
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(.launch)
+                    } label: {
+                        Label("Launch", systemImage: "sparkles")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(.connecting)
+                    } label: {
+                        Label("Connecting", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(
+                            .disconnected(reason: "Simulated disconnect from Apple TV")
+                        )
+                    } label: {
+                        Label("Disconnected", systemImage: "wifi.exclamationmark")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.triggerLifecycleHTTPError()
+                    } label: {
+                        Label("503 Error", systemImage: "exclamationmark.triangle")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        Task {
+                            await controller.restoreLifecycleConnected()
+                        }
+                    } label: {
+                        Label("Connected", systemImage: "checkmark.circle")
+                    }
+
+                    Button {
+                        controller.clearLifecycleHeadCache()
+                    } label: {
+                        Label("Clear Cache", systemImage: "trash")
+                    }
+                }
+                .padding(.vertical, 14)
+                .padding(.horizontal, 6)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 12)
+        .background(.ultraThinMaterial)
+    }
+    #endif
+
+    #if os(watchOS)
+    private var watchBar: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(controller.isLifecycleOfflineSimulated ? Color.orange : Color.green)
+                .frame(width: 6, height: 6)
+
+            Text(controller.activeLifecycleConnectionStateLabel)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+
+            Spacer(minLength: 4)
+
+            Button("Simulate") {
+                showSimulatorSheet = true
+            }
+            .font(.caption2.weight(.semibold))
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .sheet(isPresented: $showSimulatorSheet) {
+            WatchLifecycleSimulatorSheet(controller: controller)
+        }
+    }
+    #endif
+}
+
+#if os(watchOS)
+@MainActor
+private struct WatchLifecycleSimulatorSheet: View {
+    let controller: ShowcaseController
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var hasLifecycleSession: Bool {
+        controller.sessionsByRoute[.lifecycleAndPWA] != nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Status") {
+                    LabeledContent("Network", value: controller.isLifecycleOfflineSimulated ? "Offline" : "Online")
+                    LabeledContent("State", value: controller.activeLifecycleConnectionStateLabel)
+                    LabeledContent("Tier", value: controller.activeLifecycleTemplateTierLabel)
+                }
+
+                Section("Simulate") {
+                    Toggle(
+                        "Offline",
+                        isOn: Binding(
+                            get: { controller.isLifecycleOfflineSimulated },
+                            set: { controller.setLifecycleOffline($0) }
+                        )
+                    )
+
+                    Button {
+                        dismiss()
+                        Task {
+                            await controller.simulateLifecycleFreshOfflineInstall()
+                        }
+                    } label: {
+                        Label("Cold Install (Offline)", systemImage: "icloud.slash")
+                    }
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(.launch)
+                        dismiss()
+                    } label: {
+                        Label("Launch", systemImage: "sparkles")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(.connecting)
+                        dismiss()
+                    } label: {
+                        Label("Connecting", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.simulateLifecycleConnectionState(
+                            .disconnected(reason: "Simulated disconnect on Apple Watch")
+                        )
+                        dismiss()
+                    } label: {
+                        Label("Disconnected", systemImage: "wifi.slash")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        controller.triggerLifecycleHTTPError()
+                        dismiss()
+                    } label: {
+                        Label("HTTP 503", systemImage: "exclamationmark.triangle")
+                    }
+                    .disabled(!hasLifecycleSession)
+
+                    Button {
+                        dismiss()
+                        Task {
+                            await controller.restoreLifecycleConnected()
+                        }
+                    } label: {
+                        Label("Connected", systemImage: "checkmark.circle")
+                    }
+
+                    Button {
+                        controller.clearLifecycleHeadCache()
+                        dismiss()
+                    } label: {
+                        Label("Clear <head> Cache", systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle("Simulate")
         }
     }
 }

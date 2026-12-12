@@ -30,6 +30,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
     case animations = "/animations"
     case imagesAndSymbols = "/media"
     case navigation = "/navigation"
+    case lifecycleAndPWA = "/lifecycle"
     case resiliencyLab = "/resiliency"
     case benchmark = "/benchmark"
 
@@ -45,7 +46,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return .layoutAndCollections
         case .graphicsAndEffects, .animations, .imagesAndSymbols:
             return .drawingAndMedia
-        case .navigation, .resiliencyLab, .benchmark:
+        case .navigation, .lifecycleAndPWA, .resiliencyLab, .benchmark:
             return .navigationAndRuntime
         }
     }
@@ -76,6 +77,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "Images & SF Symbols"
         case .navigation:
             return "Navigation & Sheets"
+        case .lifecycleAndPWA:
+            return "Lifecycle & PWA"
         case .resiliencyLab:
             return "Resiliency & Diagnostics"
         case .benchmark:
@@ -109,6 +112,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "SF Symbol modes, live variableValue & AsyncImage"
         case .navigation:
             return "NavigationStack push/pop, sheets, TabView & dialogs"
+        case .lifecycleAndPWA:
+            return "VML <head> templates, offline cache & error recovery"
         case .resiliencyLab:
             return "Inject bad tags, modifiers, NaN & throws safely"
         case .benchmark:
@@ -152,6 +157,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "photo.on.rectangle.angled"
         case .navigation:
             return "rectangle.stack"
+        case .lifecycleAndPWA:
+            return "antenna.radiowaves.left.and.right"
         case .resiliencyLab:
             return "shield.checkered"
         case .benchmark:
@@ -173,6 +180,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .animations: return .indigo
         case .imagesAndSymbols: return .orange
         case .navigation: return .teal
+        case .lifecycleAndPWA: return .purple
         case .resiliencyLab: return .red
         case .benchmark: return .yellow
         }
@@ -193,6 +201,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .animations: return "Motion"
         case .imagesAndSymbols: return "SF Symbols"
         case .navigation: return "Navigation"
+        case .lifecycleAndPWA: return "Lifecycle"
         case .resiliencyLab: return "Resiliency"
         case .benchmark: return "Benchmark"
         }

@@ -14,13 +14,17 @@ import FyreShowcaseKit
 @MainActor
 struct ShowcaseFixturesTests {
 
-    /// Declarative child directives consumed directly by parent container views
-    /// rather than rendered standalone through `FyreElementRegistry`.
+    /// Declarative child directives and document-envelope tags consumed directly by parent
+    /// container views or `NodeView` rather than rendered standalone through `FyreElementRegistry`.
     private static let containerChildTags: Set<String> = [
         "Tab",
         "TableColumn",
         "TableRow",
         "template",
+        "vml",
+        "head",
+        "body",
+        "Style",
     ]
 
     /// Shape tags that apply context-specific `RuntimeShapeModifier`s via `applyToShape`.
@@ -39,7 +43,7 @@ struct ShowcaseFixturesTests {
         let validateOnCurrentPlatform: Bool
     }
 
-    @Test("All 45 clean showcase VML documents (iOS/macOS, watchOS, tvOS) parse strictly with registered tags, zero unresolved modifiers, and zero FYRE-MOD-003 ordering violations")
+    @Test("All clean showcase VML documents (iOS/macOS, watchOS, tvOS) parse strictly with registered tags, zero unresolved modifiers, and zero FYRE-MOD-003 ordering violations")
     func allCleanShowcaseDocumentsParseWithZeroModifierIssues() async throws {
         try await TestGlobalStateGate.withDiagnosticsIsolation {
             let registry = FyreElementRegistry.standard()
@@ -192,7 +196,7 @@ struct ShowcaseFixturesTests {
         }
     }
 
-    @Test("All 12 showcase screens open, render in live hosting container, and emit zero diagnostics")
+    @Test("All showcase screens open, render in live hosting container, and emit zero diagnostics")
     func allShowcaseScreensRenderCleanly() async throws {
         try await TestGlobalStateGate.withMainHostWindowIsolation {
             try await TestGlobalStateGate.withDiagnosticsIsolation {
@@ -808,6 +812,115 @@ struct ShowcaseFixturesTests {
                 await controller.shutdown()
             }
         }
+    }
+
+    @Test("Lifecycle & PWA showcase exercises Tier 1 remote <head>, offline PWA cache, HTTP 503, Tier 3 cold offline install, and auto-online restore")
+    func lifecycleAndPWAShowcaseFlowWorksEndToEnd() async throws {
+        let controller = ShowcaseController()
+        defer {
+            controller.clearLifecycleHeadCache()
+        }
+
+        // 1. Open .lifecycleAndPWA online -> extracts live <head> templates (Tier 1)
+        controller.selectRoute(.lifecycleAndPWA)
+        await controller.ensureStartedAndOpen(.lifecycleAndPWA)
+
+        let session = try #require(controller.sessionsByRoute[.lifecycleAndPWA])
+        try await waitUntil {
+            session.hasRenderedBody
+                && session.connectionState == .connected
+                && controller.activeLifecycleTemplateTierLabel == "Remote <head> (Tier 1)"
+        }
+        #expect(controller.activeLifecycleTemplateTierLabel == "Remote <head> (Tier 1)")
+        #expect(controller.activeLifecycleConnectionStateLabel == "Connected")
+
+        // 2. Interactive counter increments via btn-lifecycle-increment
+        let root = try #require(controller.host.currentRoot(for: session.id))
+        let incBtn = try #require(ShowcaseFixtures.findElement(withElementID: "btn-lifecycle-increment", in: root))
+        session.activate(incBtn.id)
+        try await waitUntil {
+            session.store.root.flatMap { Self.findText(elementID: "lifecycle-counter-value", in: $0) } == "1"
+        }
+
+        // 3. Toggle offline -> /lifecycle/cached stays .connected (PWA cache hit),
+        //    /lifecycle/uncached transitions to .disconnected while preserving hasRenderedBody == true
+        controller.setLifecycleOffline(true)
+        #expect(controller.isLifecycleOfflineSimulated == true)
+        #expect(controller.reachability.isConnected == false)
+        #expect(controller.activeLifecycleConnectionStateLabel == "Connected (PWA Offline)")
+
+        let cachedURL = ShowcaseFixtures.previewURL(path: ShowcaseFixtures.lifecycleCachedPath)
+        session.navigate(to: cachedURL)
+        try await waitUntil {
+            session.navigation.path.last?.url.path == ShowcaseFixtures.lifecycleCachedPath
+                || session.navigation.rootEntry?.url.path == ShowcaseFixtures.lifecycleCachedPath
+        }
+        #expect(session.connectionState == .connected)
+        #expect(session.hasRenderedBody == true)
+
+        let uncachedURL = ShowcaseFixtures.previewURL(path: ShowcaseFixtures.lifecycleUncachedPath)
+        session.navigate(to: uncachedURL)
+        try await waitUntil {
+            if case .disconnected = session.connectionState {
+                return true
+            }
+            return false
+        }
+        #expect(session.hasRenderedBody == true)
+        #expect(controller.activeLifecycleConnectionStateLabel == "Disconnected")
+
+        // 4. triggerLifecycleHTTPError() transitions to .error with statusCode == 503
+        controller.triggerLifecycleHTTPError()
+        try await waitUntil {
+            if case let .error(failure) = session.connectionState {
+                return failure.statusCode == 503
+            }
+            return false
+        }
+        if case let .error(failure) = session.connectionState {
+            #expect(failure.statusCode == 503)
+        } else {
+            Issue.record("Expected .error with statusCode 503, got \(session.connectionState)")
+        }
+        #expect(controller.activeLifecycleConnectionStateLabel == "HTTP 503")
+
+        // 5. restoreLifecycleConnected() recovers .connected while preserving rendered body
+        await controller.restoreLifecycleConnected()
+        try await waitUntil {
+            session.connectionState == .connected && session.lastNavigationFailure == nil
+        }
+        #expect(controller.isLifecycleOfflineSimulated == false)
+        #expect(session.hasRenderedBody == true)
+
+        // 6. simulateLifecycleFreshOfflineInstall() clears cache, opens offline, resolves Tier 3 App-Bundled
+        await controller.simulateLifecycleFreshOfflineInstall()
+        let freshSession = try #require(controller.sessionsByRoute[.lifecycleAndPWA])
+        #expect(freshSession.id != session.id)
+        #expect(controller.isLifecycleOfflineSimulated == true)
+        #expect(freshSession.hasRenderedBody == false)
+        try await waitUntil {
+            freshSession.lastNavigationFailure != nil && freshSession.connectionState != .launch
+        }
+        if case .disconnected = freshSession.connectionState {
+            // Expected offline cold-start disconnected state.
+        } else {
+            Issue.record("Expected cold offline install to enter .disconnected, got \(freshSession.connectionState)")
+        }
+        #expect(controller.activeLifecycleTemplateTierLabel == "App-Bundled (Tier 3)")
+
+        // 7. Switching away to .counter automatically restores online mode
+        controller.selectRoute(.counter)
+        #expect(controller.selectedRoute == .counter)
+        #expect(controller.isLifecycleOfflineSimulated == false)
+        #expect(controller.host.isSimulatedOffline == false)
+        #expect(controller.reachability.isConnected == true)
+        try await waitUntil {
+            controller.sessionsByRoute[.counter]?.store.root != nil
+        }
+
+        controller.clearLifecycleHeadCache()
+        await controller.engine.lifecycleTemplates.flushPersistence()
+        await controller.shutdown()
     }
 
     // MARK: - Helpers
