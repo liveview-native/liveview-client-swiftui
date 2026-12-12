@@ -734,7 +734,15 @@ private struct FyreRootDocumentView: View {
         case .reload:
             session.reload()
         case .back:
-            session.goBack()
+            if session.hasRenderedBody,
+               session.lastNavigationFailure != nil
+                || session.lastNavigationError != nil
+                || session.connectionState != .connected
+            {
+                session.clearNavigationError()
+            } else {
+                session.goBack()
+            }
         }
     }
 
