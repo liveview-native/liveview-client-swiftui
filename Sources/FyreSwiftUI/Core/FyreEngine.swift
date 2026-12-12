@@ -218,6 +218,13 @@ public final class FyreEngine {
                 throw CancellationError()
             }
 
+            await self.host.setDialectCapabilities(self.registry.makeDialectCapabilities())
+
+            try Task.checkCancellation()
+            guard self.shutdownEpoch == epoch else {
+                throw CancellationError()
+            }
+
             #if DEBUG
             if let options = self.devToolsOptions, options.enabled {
                 do {

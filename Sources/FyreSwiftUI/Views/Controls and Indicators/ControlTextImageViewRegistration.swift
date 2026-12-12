@@ -330,12 +330,14 @@ struct FyreUnwrappedElementModifier: ViewModifier {
     }
 
     private var modifierCollection: ModifierCollection {
-        guard let style = node.style, !style.isEmpty else {
+        guard node.hasEffectiveStyle else {
             return .empty
         }
-        let parsed = activeModifierParser?.parse(style, resolvingAttributesOf: node)
-            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-        FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
+        let parsed = activeModifierParser?.parse(for: node)
+            ?? ModifierParser.parseStatic(for: node)
+        if parsed.hasIssues {
+            FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: node, session: activeSession)
+        }
         return parsed.allAsViewModifiers
     }
 

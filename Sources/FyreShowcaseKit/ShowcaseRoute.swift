@@ -21,6 +21,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
     case counter = "/counter"
     case deviceNative = "/device-native"
     case typography = "/typography"
+    case vssStylesheets = "/vss"
     case buttonsAndMenus = "/buttons"
     case forms = "/forms"
     case indicators = "/indicators"
@@ -38,7 +39,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
 
     public var section: ShowcaseSection {
         switch self {
-        case .counter, .deviceNative, .typography:
+        case .counter, .deviceNative, .typography, .vssStylesheets:
             return .gettingStarted
         case .buttonsAndMenus, .forms, .indicators:
             return .controlsAndInput
@@ -59,6 +60,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "Device Native"
         case .typography:
             return "Typography & Text"
+        case .vssStylesheets:
+            return "View Style Sheets (VSS)"
         case .buttonsAndMenus:
             return "Buttons, Menus & Links"
         case .forms:
@@ -94,6 +97,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             return "RFC 9110 Accept: text/swiftui+vml negotiation & device views"
         case .typography:
             return "Type scale, weights, designs, Markdown & formatters"
+        case .vssStylesheets:
+            return "@layer, @media, @supports, & nesting, var() & attr()"
         case .buttonsAndMenus:
             return "Styles, roles, sizes, ControlGroup, Menu & ShareLink"
         case .forms:
@@ -139,6 +144,8 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
             #endif
         case .typography:
             return "textformat"
+        case .vssStylesheets:
+            return "paintbrush.pointed"
         case .buttonsAndMenus:
             return "cursorarrow.click.2"
         case .forms:
@@ -171,6 +178,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .counter: return .blue
         case .deviceNative: return .mint
         case .typography: return .purple
+        case .vssStylesheets: return .indigo
         case .buttonsAndMenus: return .cyan
         case .forms: return .indigo
         case .indicators: return .green
@@ -192,6 +200,7 @@ public enum ShowcaseRoute: String, CaseIterable, Identifiable, Hashable, Sendabl
         case .counter: return "Counter"
         case .deviceNative: return "Device Native"
         case .typography: return "Typography"
+        case .vssStylesheets: return "VSS Styles"
         case .buttonsAndMenus: return "Buttons"
         case .forms: return "Forms"
         case .indicators: return "Indicators"

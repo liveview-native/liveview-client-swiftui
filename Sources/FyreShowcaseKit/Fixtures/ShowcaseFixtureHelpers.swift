@@ -56,6 +56,16 @@ public enum ShowcaseFixtures {
         #endif
     }
 
+    public static var activeVSSStylesheetsVML: String {
+        #if os(watchOS)
+        return watchVSSStylesheetsVML
+        #elseif os(tvOS)
+        return tvVSSStylesheetsVML
+        #else
+        return vssStylesheetsVML
+        #endif
+    }
+
     public static var activeButtonsAndMenusVML: String {
         #if os(watchOS)
         return watchButtonsAndMenusVML
@@ -237,11 +247,33 @@ public enum ShowcaseFixtures {
     /// Registers all showcase routes (including the RFC 9110 `Accept`-negotiated
     /// `/device-native` dynamic route and sub-routes) on a shared `LocalVMLMockHost`.
     public static func registerAllRoutes(on host: LocalVMLMockHost) {
+        host.registerStylesheet(
+            vssTokensStylesheetPath,
+            vss: vssTokensStylesheet,
+            contentType: "text/vss"
+        )
+        host.registerOfflineCachedStylesheet(
+            vssTokensStylesheetPath,
+            vss: vssTokensStylesheet,
+            contentType: "text/vss"
+        )
+        host.registerStylesheet(
+            vssShowcaseStylesheetPath,
+            vss: vssShowcaseStylesheet,
+            contentType: "text/swiftui+vss"
+        )
+        host.registerOfflineCachedStylesheet(
+            vssShowcaseStylesheetPath,
+            vss: vssShowcaseStylesheet,
+            contentType: "text/swiftui+vss"
+        )
+
         host.registerRoute(ShowcaseRoute.counter.rawValue, vml: activeCounterVML)
         host.registerDynamicRoute(ShowcaseRoute.deviceNative.rawValue) { _, acceptHeader, parsed in
             deviceNativeVML(acceptHeader: acceptHeader, parsed: parsed)
         }
         host.registerRoute(ShowcaseRoute.typography.rawValue, vml: activeTypographyVML)
+        host.registerRoute(ShowcaseRoute.vssStylesheets.rawValue, vml: activeVSSStylesheetsVML)
         host.registerRoute(ShowcaseRoute.buttonsAndMenus.rawValue, vml: activeButtonsAndMenusVML)
         host.registerRoute(ShowcaseRoute.forms.rawValue, vml: activeFormsVML)
         host.registerRoute(ShowcaseRoute.indicators.rawValue, vml: activeIndicatorsVML)
@@ -286,6 +318,8 @@ public enum ShowcaseFixtures {
             return deviceNativeVML(acceptHeader: header, parsed: parsed)
         case ShowcaseRoute.typography.rawValue:
             return activeTypographyVML
+        case ShowcaseRoute.vssStylesheets.rawValue:
+            return activeVSSStylesheetsVML
         case ShowcaseRoute.buttonsAndMenus.rawValue:
             return activeButtonsAndMenusVML
         case ShowcaseRoute.forms.rawValue:
@@ -330,6 +364,7 @@ public enum ShowcaseFixtures {
         [
             ("counter", counterVML),
             ("typography", typographyVML),
+            ("vssStylesheets", vssStylesheetsVML),
             ("buttonsAndMenus", buttonsAndMenusVML),
             ("forms", formsVML),
             ("indicators", indicatorsVML),

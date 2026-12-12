@@ -126,6 +126,7 @@ extension AnimationModifier: RuntimeViewModifier {
 /// for 1-arg `.animation(_:)`. Avoids copying or retaining `node.attributes` (preserving CoW).
 private struct NodeAnimationToken: Equatable {
     let style: String?
+    let resolvedStyleStatements: [String]?
     let textValue: String
     let controlState: FyreControlState
     let interactionStates: FyreInteractionStates
@@ -136,6 +137,7 @@ private struct NodeAnimationToken: Equatable {
     @MainActor
     init(node: FyreNode) {
         self.style = node.style
+        self.resolvedStyleStatements = node.resolvedStyleStatements
         self.textValue = node.textValue
         self.controlState = node.controlState
         self.interactionStates = node.interactionStates

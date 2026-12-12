@@ -52,14 +52,20 @@ struct ShapeView: View {
 
     @ViewBuilder
     private func render<S: SwiftUI.Shape>(_ shape: S) -> some View {
-        if let style = node.style, !style.isEmpty {
-            let parsed = activeModifierParser?.parse(style, resolvingAttributesOf: node)
-                ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-            let _ = FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
-            parsed.applyToShape(shape)
+        if node.hasEffectiveStyle {
+            parseAndReportStyle().applyToShape(shape)
         } else {
             shape
         }
+    }
+
+    private func parseAndReportStyle() -> ParsedModifierCollection {
+        let parsed = activeModifierParser?.parse(for: node)
+            ?? ModifierParser.parseStatic(for: node)
+        if parsed.hasIssues {
+            FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: node, session: activeSession)
+        }
+        return parsed
     }
 }
 

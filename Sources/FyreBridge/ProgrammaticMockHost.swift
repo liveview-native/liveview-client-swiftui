@@ -214,6 +214,8 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         var preferencesHistory: [FyreUserPreferences] = []
         var clientProfileHistory: [FyreClientProfile] = []
         var recordedReachabilityStates: [FyreReachabilityState] = []
+        var dialectCapabilities: FyreDialectCapabilities?
+        var dialectCapabilitiesUpdateCount: Int = 0
         var memoryPressureEvents: [FyreMemoryPressureLevel] = []
         var flushStorageCount: Int = 0
         var registeredCapabilities: [String: any FyreCapabilityProvider] = [:]
@@ -513,6 +515,17 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
         withExtendedLifetime(evicted) {}
     }
 
+    public func setDialectCapabilities(_ capabilities: FyreDialectCapabilities) async {
+        let evicted: FyreDialectCapabilities? = state.withLock { state in
+            guard !state.isShutdown else { return nil }
+            let previous = state.dialectCapabilities
+            state.dialectCapabilities = capabilities
+            state.dialectCapabilitiesUpdateCount += 1
+            return previous
+        }
+        withExtendedLifetime(evicted) {}
+    }
+
     // MARK: - Recorded State Inspection
 
     public var isStarted: Bool {
@@ -565,6 +578,14 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
 
     public var recordedReachabilityStates: [FyreReachabilityState] {
         state.withLock { $0.recordedReachabilityStates }
+    }
+
+    public var dialectCapabilities: FyreDialectCapabilities? {
+        state.withLock { $0.dialectCapabilities }
+    }
+
+    public var dialectCapabilitiesUpdateCount: Int {
+        state.withLock { $0.dialectCapabilitiesUpdateCount }
     }
 
     public var memoryPressureEvents: [FyreMemoryPressureLevel] {
@@ -734,6 +755,7 @@ public final class ProgrammaticMockHost: FyreEngineHost, Sendable {
             state.preferencesHistory.removeAll()
             state.clientProfileHistory.removeAll()
             state.recordedReachabilityStates.removeAll()
+            state.dialectCapabilitiesUpdateCount = 0
             state.memoryPressureEvents.removeAll()
             state.flushStorageCount = 0
         }

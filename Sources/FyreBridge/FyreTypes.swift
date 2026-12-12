@@ -92,6 +92,9 @@ public struct FyreSubtreeNode: Sendable, Equatable {
     public let attributes: [String: String]
     public let controlState: FyreControlState
     public let interactionStates: FyreInteractionStates
+    /// Pre-split, `var()`/`attr()`-resolved VSS modifier statements emitted by the engine
+    /// (VSS 1.0 §12.1), or `nil` when styles were not pre-resolved by the engine.
+    public let resolvedStyleStatements: [String]?
     private let childrenBox: ChildrenBox?
 
     public var children: [FyreSubtreeNode] {
@@ -106,6 +109,7 @@ public struct FyreSubtreeNode: Sendable, Equatable {
         attributes: [String: String] = [:],
         controlState: FyreControlState = .none,
         interactionStates: FyreInteractionStates = [],
+        resolvedStyleStatements: [String]? = nil,
         children: [FyreSubtreeNode] = []
     ) {
         self.id = id
@@ -115,6 +119,7 @@ public struct FyreSubtreeNode: Sendable, Equatable {
         self.attributes = attributes
         self.controlState = controlState
         self.interactionStates = interactionStates
+        self.resolvedStyleStatements = resolvedStyleStatements
         self.childrenBox = children.isEmpty ? nil : ChildrenBox(children)
     }
 
@@ -128,7 +133,8 @@ public struct FyreSubtreeNode: Sendable, Equatable {
                   a.textValue == b.textValue,
                   a.attributes == b.attributes,
                   a.controlState == b.controlState,
-                  a.interactionStates == b.interactionStates
+                  a.interactionStates == b.interactionStates,
+                  a.resolvedStyleStatements == b.resolvedStyleStatements
             else {
                 return false
             }
@@ -179,6 +185,10 @@ public enum RenderOp: Sendable, Equatable {
     case setInteractionStates(nodeID: FyreNodeID, states: FyreInteractionStates)
     case scrollTo(nodeID: FyreNodeID, x: Double, y: Double, animated: Bool = false)
     case scrollIntoView(nodeID: FyreNodeID, anchor: FyreScrollAnchor = .center, animated: Bool = false)
+    /// Sets pre-split, `var()`/`attr()`-resolved VSS modifier statements on `nodeID` (VSS 1.0 §12.1).
+    case setResolvedStyles(nodeID: FyreNodeID, statements: [String]?)
+    /// Sets resolved VSS modifier statements on `nodeID` by indexing into ``RenderCommit/styleTable``.
+    case setInternedStyles(nodeID: FyreNodeID, indices: [Int])
 }
 
 /// Ordered, atomic batch of ``RenderOp`` mutations emitted for a tab.
@@ -187,17 +197,21 @@ public struct RenderCommit: Sendable, Equatable {
     public let sequence: UInt64
     public let timestampNanoseconds: UInt64
     public let ops: [RenderOp]
+    /// Optional interned VSS modifier statement table referenced by ``RenderOp/setInternedStyles(nodeID:indices:)``.
+    public let styleTable: [String]
 
     public init(
         tabID: FyreTabID,
         sequence: UInt64,
         timestampNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds,
-        ops: [RenderOp]
+        ops: [RenderOp],
+        styleTable: [String] = []
     ) {
         self.tabID = tabID
         self.sequence = sequence
         self.timestampNanoseconds = timestampNanoseconds
         self.ops = ops
+        self.styleTable = styleTable
     }
 }
 
@@ -662,5 +676,34 @@ public struct FyreReachabilityState: Sendable, Equatable, Hashable {
         self.isExpensive = isExpensive
         self.isConstrained = isConstrained
         self.interfaceKind = interfaceKind
+    }
+}
+
+// MARK: - VSS 1.0 Dialect Capabilities (§9.3)
+
+/// Dialect capability manifest published by a native UI renderer to the VSS engine
+/// (e.g., Crane) at session initialization for O(1) local `@supports (...)` evaluation
+/// plus optional memoized signature-level probes (VSS 1.0 §9.3).
+public struct FyreDialectCapabilities: Sendable {
+    /// Active UI dialect identifier (e.g., `"swiftui"`, `"compose"`).
+    public let dialect: String
+    /// Exact case-sensitive set of natively supported element tag names.
+    public let supportedElements: Set<String>
+    /// Exact case-sensitive set of natively supported modifier names.
+    public let supportedModifiers: Set<String>
+    /// Optional signature-level capability probe invoked when `@supports (<modifier-call>)`
+    /// includes arguments (e.g., `tabViewStyle(.sidebarAdaptable)`). Engines MUST memoize results.
+    public let supportsModifierSignature: (@Sendable (String) -> Bool)?
+
+    public init(
+        dialect: String = "swiftui",
+        supportedElements: Set<String> = [],
+        supportedModifiers: Set<String> = [],
+        supportsModifierSignature: (@Sendable (String) -> Bool)? = nil
+    ) {
+        self.dialect = dialect
+        self.supportedElements = supportedElements
+        self.supportedModifiers = supportedModifiers
+        self.supportsModifierSignature = supportsModifierSignature
     }
 }

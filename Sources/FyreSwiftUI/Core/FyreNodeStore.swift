@@ -152,7 +152,7 @@ public final class FyreNodeStore {
                 }
                 detachAndEvictBatch(batchIDs)
             } else {
-                applyOp(commit.ops[index])
+                applyOp(commit.ops[index], styleTable: commit.styleTable)
                 index += 1
             }
         }
@@ -256,7 +256,7 @@ public final class FyreNodeStore {
         case append
     }
 
-    private func applyOp(_ op: RenderOp) {
+    private func applyOp(_ op: RenderOp, styleTable: [String]) {
         switch op {
         case .resetDocument(let rootSubtree):
             // Validate ID uniqueness inside incoming root before tearing down current live state.
@@ -482,6 +482,35 @@ public final class FyreNodeStore {
         case .scrollTo, .scrollIntoView:
             // Handled imperatively by FyreTabSession after all structural commit ops apply.
             break
+
+        case .setResolvedStyles(let nodeID, let statements):
+            guard let node = nodesByID[nodeID] else {
+                Self.logger.debug("setResolvedStyles ignored: missing node \(nodeID)")
+                return
+            }
+            if node.resolvedStyleStatements != statements {
+                node.resolvedStyleStatements = statements
+            }
+
+        case .setInternedStyles(let nodeID, let indices):
+            guard let node = nodesByID[nodeID] else {
+                Self.logger.debug("setInternedStyles ignored: missing node \(nodeID)")
+                return
+            }
+            var resolved: [String] = []
+            resolved.reserveCapacity(indices.count)
+            for idx in indices {
+                if idx >= 0 && idx < styleTable.count {
+                    resolved.append(styleTable[idx])
+                } else {
+                    Self.logger.warning(
+                        "setInternedStyles on node \(nodeID): out-of-bounds styleTable index \(idx) (table size \(styleTable.count)) — skipped"
+                    )
+                }
+            }
+            if node.resolvedStyleStatements != resolved {
+                node.resolvedStyleStatements = resolved
+            }
         }
     }
 

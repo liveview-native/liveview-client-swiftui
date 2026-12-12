@@ -26,7 +26,7 @@ private enum SimulatorTestSupport {
 
     static let containerChildTags: Set<String> = [
         "Tab", "ToolbarItem", "ToolbarItemGroup", "ToolbarTitleMenu", "SharePreview",
-        "vml", "head", "body", "link", "meta", "title",
+        "vml", "head", "body", "link", "meta", "title", "style", "script",
     ]
 
     static func withWarningDiagnostics<T: Sendable>(
@@ -496,7 +496,7 @@ struct FyreShowcaseSimulatorTests {
                 }
                 #expect(hasRenderedBox == true)
 
-                let routesToVisit: [ShowcaseRoute] = [.deviceNative, .animations, .typography, .forms, .collections, .navigation, .graphicsAndEffects, .imagesAndSymbols]
+                let routesToVisit: [ShowcaseRoute] = [.deviceNative, .animations, .typography, .vssStylesheets, .forms, .collections, .navigation, .graphicsAndEffects, .imagesAndSymbols]
                 for route in routesToVisit {
                     controller.selectedRoute = route
                     let opened = await SimulatorTestSupport.waitUntil {

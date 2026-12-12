@@ -123,12 +123,14 @@ struct AsyncImage: View {
     }
 
     private func parseStyleOnce() -> ParsedModifierCollection? {
-        guard let style = node.style, !style.isEmpty else {
+        guard node.hasEffectiveStyle else {
             return nil
         }
-        let parsed = activeModifierParser?.parse(style, resolvingAttributesOf: node)
-            ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-        FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
+        let parsed = activeModifierParser?.parse(for: node)
+            ?? ModifierParser.parseStatic(for: node)
+        if parsed.hasIssues {
+            FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: node, session: activeSession)
+        }
         return parsed
     }
 
@@ -136,52 +138,13 @@ struct AsyncImage: View {
         from parsed: ParsedModifierCollection?
     ) -> (imageModifiers: [AnyRuntimeImageModifier], viewModifiers: ModifierCollection) {
         guard let parsed else {
-            return ([], ModifierCollection())
+            return ([], .empty)
         }
-        var imageMods: [AnyRuntimeImageModifier] = []
-        var viewMods: [AnyRuntimeViewModifier] = []
-        var barrierReached = false
-
-        for modifier in parsed.modifiers {
-            if barrierReached {
-                if let viewMod = modifier.viewModifier {
-                    viewMods.append(viewMod)
-                } else if modifier.imageModifier != nil {
-                    FyreDiagnostics.emit(
-                        severity: .warning,
-                        category: .modifier,
-                        code: "FYRE-MOD-003",
-                        message: "Image-only modifier '\(modifier.rawSyntax)' cannot be applied after a View modifier — skipped.",
-                        hint: "Move '.\(modifier.name)(...)' (such as .resizable()) before generic View modifiers like .frame() or .padding().",
-                        node: node,
-                        session: activeSession,
-                        dedupeKey: "mod-image-order:\(node.id):\(modifier.rawSyntax)",
-                        deferSessionRecord: true
-                    )
-                }
-            } else if let imageMod = modifier.imageModifier {
-                imageMods.append(imageMod)
-            } else {
-                barrierReached = true
-                if let viewMod = modifier.viewModifier {
-                    viewMods.append(viewMod)
-                } else if modifier.issue == nil {
-                    FyreDiagnostics.emit(
-                        severity: .warning,
-                        category: .modifier,
-                        code: "FYRE-MOD-003",
-                        message: "Modifier '\(modifier.rawSyntax)' is not supported on <AsyncImage> — skipped.",
-                        hint: "This modifier applies only to another element type (such as Text or Shape).",
-                        node: node,
-                        session: activeSession,
-                        dedupeKey: "mod-image-compat:\(node.id):\(modifier.rawSyntax)",
-                        deferSessionRecord: true
-                    )
-                }
-            }
-        }
-
-        return (imageMods, ModifierCollection(modifiers: viewMods))
+        return parsed.splitImageAndViewModifiers(
+            node: node,
+            session: activeSession,
+            elementName: "<AsyncImage>"
+        )
     }
 
     private func bucketTemplates() -> (empty: [FyreNode], success: [FyreNode], failure: [FyreNode]) {

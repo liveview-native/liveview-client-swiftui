@@ -119,10 +119,12 @@ struct TextView: View {
         let fontRegistry = activeFontRegistry
         let resolved = buildText(using: parser, session: resolvedSession, fontRegistry: fontRegistry)
         let (styledText, viewModifiers, shouldHideForBlockDisplay): (SwiftUI.Text, ModifierCollection, Bool) = {
-            if let style = node.style, !style.isEmpty {
-                let parsed = parser?.parse(style, resolvingAttributesOf: node)
-                    ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-                FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: resolvedSession)
+            if node.hasEffectiveStyle {
+                let parsed = parser?.parse(for: node)
+                    ?? ModifierParser.parseStatic(for: node)
+                if parsed.hasIssues {
+                    FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: node, session: resolvedSession)
+                }
                 return parsed.applyToTextWithFontDisplay(resolved.text, fontRegistry: fontRegistry)
             } else {
                 return (resolved.text, .empty, false)
@@ -191,10 +193,12 @@ struct TextView: View {
         fontRegistry: FyreFontRegistry? = nil
     ) -> ResolvedTextResult {
         let baseResult = buildText(using: parser, session: session, fontRegistry: fontRegistry)
-        if let style = node.style, !style.isEmpty {
-            let parsed = parser?.parse(style, resolvingAttributesOf: node)
-                ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-            FyreDiagnostics.reportModifierIssues(parsed, style: style, on: session.map { _ in node } ?? node, session: session)
+        if node.hasEffectiveStyle {
+            let parsed = parser?.parse(for: node)
+                ?? ModifierParser.parseStatic(for: node)
+            if parsed.hasIssues {
+                FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: session.map { _ in node } ?? node, session: session)
+            }
             let (modifiedText, _) = parsed.applyToText(baseResult.text, fontRegistry: fontRegistry)
             return ResolvedTextResult(
                 text: modifiedText,
@@ -447,10 +451,12 @@ struct TextView: View {
                             externalLinkURLs.insert(resolvedURL)
                         }
                         var linkText = SwiftUI.Text(attributed)
-                        if let linkStyle = child.style, !linkStyle.isEmpty {
-                            let parsed = parser?.parse(linkStyle, resolvingAttributesOf: child)
-                                ?? ModifierParser.parseStatic(linkStyle, resolvingAttributesOf: child)
-                            FyreDiagnostics.reportModifierIssues(parsed, style: linkStyle, on: child, session: session)
+                        if child.hasEffectiveStyle {
+                            let parsed = parser?.parse(for: child)
+                                ?? ModifierParser.parseStatic(for: child)
+                            if parsed.hasIssues {
+                                FyreDiagnostics.reportModifierIssues(parsed, style: child.effectiveStyleDescription, on: child, session: session)
+                            }
                             let (modifiedText, _) = parsed.applyToText(linkText, fontRegistry: fontRegistry)
                             linkText = modifiedText
                         }

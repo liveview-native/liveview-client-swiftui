@@ -1109,6 +1109,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var attributes: [String: String]
         var controlState: FyreControlState
         var interactionStates: FyreInteractionStates
+        var resolvedStyleStatements: [String]?
         var childIDs: [FyreNodeID]
 
         mutating func applyControlState(_ state: FyreControlState) {
@@ -1332,7 +1333,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             return true
         }
 
-        mutating func apply(ops: [RenderOp]) {
+        mutating func apply(ops: [RenderOp], styleTable: [String] = []) {
             for op in ops {
                 switch op {
                 case let .resetDocument(newRoot):
@@ -1357,14 +1358,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     nodes[nodeID]?.applyControlState(controlState)
 
                 case let .setFocus(targetID):
-                    for focusedID in focusedNodeIDs where focusedID != targetID {
-                        nodes[focusedID]?.interactionStates.remove(.focus)
-                    }
-                    focusedNodeIDs.removeAll(keepingCapacity: true)
-                    if let targetID, nodes[targetID] != nil {
-                        nodes[targetID]?.interactionStates.insert(.focus)
-                        focusedNodeIDs.insert(targetID)
-                    }
+                    _ = setFocusTarget(targetID)
 
                 case let .setInteractionStates(nodeID, states):
                     guard nodes[nodeID] != nil else { continue }
@@ -1375,11 +1369,62 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                         focusedNodeIDs.remove(nodeID)
                     }
 
+                case let .setResolvedStyles(nodeID, statements):
+                    nodes[nodeID]?.resolvedStyleStatements = statements
+
+                case let .setInternedStyles(nodeID, indices):
+                    guard nodes[nodeID] != nil else { continue }
+                    var resolved: [String] = []
+                    resolved.reserveCapacity(indices.count)
+                    for idx in indices {
+                        if idx >= 0 && idx < styleTable.count {
+                            resolved.append(styleTable[idx])
+                        }
+                    }
+                    nodes[nodeID]?.resolvedStyleStatements = resolved
+
                 case .scrollTo, .scrollIntoView:
                     // Imperative scroll commands do not alter the structural DOM tree.
                     break
                 }
             }
+        }
+
+        mutating func setHoverState(nodeID: FyreNodeID, isHovering: Bool) -> Bool {
+            guard var node = nodes[nodeID] else { return false }
+            let wasHovering = node.interactionStates.contains(.hover)
+            guard wasHovering != isHovering else { return false }
+            if isHovering {
+                node.interactionStates.insert(.hover)
+            } else {
+                node.interactionStates.remove(.hover)
+            }
+            nodes[nodeID] = node
+            return true
+        }
+
+        mutating func setFocusTarget(_ targetID: FyreNodeID?) -> Bool {
+            let effectiveTarget: FyreNodeID? = targetID.flatMap { nodes[$0] != nil ? $0 : nil }
+            let previousFocused = focusedNodeIDs
+            let nextFocused: Set<FyreNodeID> = effectiveTarget.map { [$0] } ?? []
+            for focusedID in focusedNodeIDs where focusedID != effectiveTarget {
+                nodes[focusedID]?.interactionStates.remove(.focus)
+            }
+            focusedNodeIDs.removeAll(keepingCapacity: true)
+            if let effectiveTarget {
+                nodes[effectiveTarget]?.interactionStates.insert(.focus)
+                focusedNodeIDs.insert(effectiveTarget)
+            }
+            return previousFocused != nextFocused
+        }
+
+        func resolvedStylesSnapshot() -> [FyreNodeID: [String]?] {
+            var snapshot: [FyreNodeID: [String]?] = [:]
+            snapshot.reserveCapacity(nodes.count)
+            for (id, node) in nodes {
+                snapshot[id] = node.resolvedStyleStatements
+            }
+            return snapshot
         }
 
         private mutating func applyInsertSubtree(
@@ -1497,6 +1542,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     attributes: node.attributes,
                     controlState: node.controlState,
                     interactionStates: node.interactionStates,
+                    resolvedStyleStatements: node.resolvedStyleStatements,
                     childIDs: childIDs
                 )
                 for child in node.children.reversed() {
@@ -1567,6 +1613,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                             attributes: entry.attributes,
                             controlState: entry.controlState,
                             interactionStates: entry.interactionStates,
+                            resolvedStyleStatements: entry.resolvedStyleStatements,
                             children: children
                         )
                     )
@@ -1598,8 +1645,24 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var treeVersion: UInt64 = 0
         var isVisible: Bool = true
         var viewport: FyreViewportMetrics = FyreViewportMetrics()
+        var hasExplicitViewport: Bool = false
         var cssEnv: FyreCSSEnv = FyreCSSEnv()
         var lastRequestAcceptHeader: String? = nil
+        var isVSSActive: Bool = false
+        var vssCompiledStylesheets: VSSCompiledStylesheetSet = .empty
+        var vssDocumentURL: URL = LocalVMLMockHost.fallbackURL
+        var vssGeneration: UInt64 = 0
+        var emittedFontFaces: Set<FyreFontFaceDescriptor> = []
+
+        var effectiveViewport: FyreViewportMetrics? {
+            if hasExplicitViewport {
+                return viewport
+            }
+            if viewport.width > 0 || viewport.height > 0 {
+                return viewport
+            }
+            return nil
+        }
 
         mutating func allocateSequence() -> UInt64 {
             let seq = nextSequence == 0 ? 1 : nextSequence
@@ -1627,12 +1690,17 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             }
         }
 
-        mutating func applyEmitOps(tabID: FyreTabID, ops: [RenderOp], nodeIDScan: NodeIDScan) -> RenderCommit {
+        mutating func applyEmitOps(
+            tabID: FyreTabID,
+            ops: [RenderOp],
+            nodeIDScan: NodeIDScan,
+            styleTable: [String] = []
+        ) -> RenderCommit {
             let seq = allocateSequence()
             LocalVMLMockHost.advanceNextNodeID(&nextNodeID, with: nodeIDScan)
-            tree.apply(ops: ops)
+            tree.apply(ops: ops, styleTable: styleTable)
             treeVersion &+= 1
-            return RenderCommit(tabID: tabID, sequence: seq, ops: ops)
+            return RenderCommit(tabID: tabID, sequence: seq, ops: ops, styleTable: styleTable)
         }
 
         mutating func makeResyncCommit(tabID: FyreTabID) -> RenderCommit? {
@@ -1690,7 +1758,10 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             url: URL,
             extractedTitle: String?,
             presentationHint: FyrePresentationHint?,
-            historyMode: HistoryMode
+            historyMode: HistoryMode,
+            isVSSActive: Bool,
+            vssCompiledStylesheets: VSSCompiledStylesheetSet,
+            emittedFontFaces: Set<FyreFontFaceDescriptor>
         ) -> (commit: RenderCommit, navEvent: FyreNavigationEvent, oldTree: MutableTree)? {
             guard canCommit(historyMode: historyMode) else {
                 return nil
@@ -1699,6 +1770,11 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             let oldTree = tree
             tree = builtTree
             treeVersion &+= 1
+            self.isVSSActive = isVSSActive
+            self.vssCompiledStylesheets = vssCompiledStylesheets
+            self.vssDocumentURL = url
+            self.vssGeneration &+= 1
+            self.emittedFontFaces = emittedFontFaces
             let seq = allocateSequence()
 
             let entryIndex: Int
@@ -1810,6 +1886,23 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         let isOffline: Bool
     }
 
+    private struct RegisteredStylesheet: Sendable {
+        let vss: String
+        let contentType: String
+    }
+
+    private struct StylesheetFailureSpec: Sendable {
+        let statusCode: Int?
+        let message: String
+    }
+
+    private enum StylesheetLookup {
+        case loaded(RegisteredStylesheet)
+        case failed(statusCode: Int?, message: String)
+        case offlineMiss
+        case unregistered
+    }
+
     private enum RouteResolution {
         case vml(String)
         case failure(FyreNavigationFailure)
@@ -1828,14 +1921,21 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         var staticOfflineCachedRoutes: [String: String] = [:]
         var dynamicOfflineCachedRoutes: [String: NegotiatedRouteHandler] = [:]
         var failingRoutes: [String: RouteFailureSpec] = [:]
+        var staticStylesheets: [String: RegisteredStylesheet] = [:]
+        var offlineCachedStylesheets: [String: RegisteredStylesheet] = [:]
+        var failingStylesheets: [String: StylesheetFailureSpec] = [:]
         var isSimulatedOffline: Bool = false
         var recordedReachabilityStates: [FyreReachabilityState] = []
         var inputHandlers: [InputHandler] = []
         var dialogResponseHandlers: [DialogResponseHandler] = []
         var clientProfileHandlers: [ClientProfileHandler] = []
         var capabilities: [String: any FyreCapabilityProvider] = [:]
+        var dialectCapabilities: FyreDialectCapabilities? = nil
+        var capabilitiesVersion: UInt64 = 0
+        var supportsCache: VSSSupportsCache = VSSSupportsCache()
         var preferences: FyreUserPreferences = FyreUserPreferences()
         var clientProfile: FyreClientProfile = .currentSystemDefault()
+        var profileVersion: UInt64 = 0
         var dialogResponses: [UInt64: FyreDialogResponse] = [:]
         var memoryPressureEvents: [FyreMemoryPressureLevel] = []
         var flushStorageCount: Int = 0
@@ -1945,6 +2045,60 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
         withExtendedLifetime(evictedHandler) {}
     }
 
+    // MARK: - VSS 1.0 Stylesheet Registration
+
+    /// Registers a static VSS stylesheet for `pathOrURL` (e.g. `"/styles/app.vss"` or a full URL).
+    public func registerStylesheet(
+        _ pathOrURL: String,
+        vss: String,
+        contentType: String = "text/swiftui+vss"
+    ) {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.staticStylesheets[pathOrURL] = RegisteredStylesheet(vss: vss, contentType: contentType)
+            state.failingStylesheets.removeValue(forKey: pathOrURL)
+        }
+    }
+
+    /// Registers an offline-cached VSS stylesheet served even while ``isSimulatedOffline`` is `true`
+    /// (simulating a Crane Service Worker / Cache API offline stylesheet hit).
+    public func registerOfflineCachedStylesheet(
+        _ pathOrURL: String,
+        vss: String,
+        contentType: String = "text/swiftui+vss"
+    ) {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.offlineCachedStylesheets[pathOrURL] = RegisteredStylesheet(vss: vss, contentType: contentType)
+        }
+    }
+
+    /// Registers a deterministic failing VSS stylesheet for `pathOrURL` (e.g. HTTP 404/500).
+    public func registerFailingStylesheet(
+        _ pathOrURL: String,
+        statusCode: Int? = nil,
+        message: String
+    ) {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.staticStylesheets.removeValue(forKey: pathOrURL)
+            state.failingStylesheets[pathOrURL] = StylesheetFailureSpec(
+                statusCode: statusCode,
+                message: message
+            )
+        }
+    }
+
+    /// Unregisters any online, offline-cached, or failing VSS stylesheet for `pathOrURL`.
+    public func unregisterStylesheet(_ pathOrURL: String) {
+        state.withLock { state in
+            guard !state.isShutdown else { return }
+            state.staticStylesheets.removeValue(forKey: pathOrURL)
+            state.offlineCachedStylesheets.removeValue(forKey: pathOrURL)
+            state.failingStylesheets.removeValue(forKey: pathOrURL)
+        }
+    }
+
     /// Toggles simulated network offline mode on this mock host.
     ///
     /// While offline, only routes registered via ``registerOfflineCachedRoute(_:vml:)`` or
@@ -2022,16 +2176,35 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     @discardableResult
     public func emitOps(tabID: FyreTabID, ops: [RenderOp]) -> RenderCommit {
         let nodeIDScan = Self.scanNodeIDs(in: ops)
-        let (commit, shouldDrain) = state.withLock { state -> (RenderCommit, Bool) in
+        let shouldCheckVSS = Self.opsRequireVSSRecompute(ops)
+        let preScannedSubtreeTouchesStylesheet = shouldCheckVSS && Self.opsSubtreesContainStylesheetElement(ops)
+        let preScannedIntroducesInlineVSS = shouldCheckVSS && Self.opsIntroduceInlineVSS(ops)
+        let (commit, shouldDrain, shouldRecomputeVSS, needsRecompile) = state.withLock {
+            state -> (RenderCommit, Bool, Bool, Bool) in
             guard !state.isShutdown,
-                  let commit = state.tabs[tabID]?.applyEmitOps(tabID: tabID, ops: ops, nodeIDScan: nodeIDScan) else {
-                return (RenderCommit(tabID: tabID, sequence: 0, ops: []), false)
+                  var tab = state.tabs[tabID] else {
+                return (RenderCommit(tabID: tabID, sequence: 0, ops: []), false, false, false)
             }
+            let preTouchedStyleOrLink = shouldCheckVSS && (
+                preScannedSubtreeTouchesStylesheet || Self.opsMutateExistingStylesheetNode(ops, in: tab.tree)
+            )
+            let commit = tab.applyEmitOps(tabID: tabID, ops: ops, nodeIDScan: nodeIDScan)
+            let postTouchedStyleOrLink = shouldCheckVSS && !preTouchedStyleOrLink
+                && Self.opsMutateExistingStylesheetNode(ops, in: tab.tree)
+            let touchedStyleOrLink = preTouchedStyleOrLink || postTouchedStyleOrLink
+            if preScannedIntroducesInlineVSS && !tab.isVSSActive {
+                tab.isVSSActive = true
+            }
+            let recompute = shouldCheckVSS && (tab.isVSSActive || touchedStyleOrLink)
+            state.tabs[tabID] = tab
             let drain = Self.enqueueDelivery(.commit(commit), in: &state)
-            return (commit, drain)
+            return (commit, drain, recompute, touchedStyleOrLink)
         }
         if shouldDrain {
             drainDeliveriesLoop()
+        }
+        if shouldRecomputeVSS {
+            recomputeStylesIfNeeded(for: tabID, forceRecompile: needsRecompile)
         }
         return commit
     }
@@ -2192,6 +2365,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             [DialogResponseHandler],
             [ClientProfileHandler],
             [String: any FyreCapabilityProvider],
+            FyreDialectCapabilities?,
             [DeliveryEvent?]
         ) = state.withLock { state in
             state.isStarted = false
@@ -2206,9 +2380,20 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             state.clientProfileHandlers = []
             let oldCapabilities = state.capabilities
             state.capabilities = [:]
+            let oldDialectCapabilities = state.dialectCapabilities
+            state.dialectCapabilities = nil
+            state.supportsCache = VSSSupportsCache()
             state.dialogResponses.removeAll()
             let oldDeliveries = state.pendingDeliveries.removeAllReturningEvicted()
-            return (oldTabs, oldInputHandlers, oldDialogHandlers, oldProfileHandlers, oldCapabilities, oldDeliveries)
+            return (
+                oldTabs,
+                oldInputHandlers,
+                oldDialogHandlers,
+                oldProfileHandlers,
+                oldCapabilities,
+                oldDialectCapabilities,
+                oldDeliveries
+            )
         }
         withExtendedLifetime(evicted) {}
     }
@@ -2438,7 +2623,31 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                 emitOps(tabID: tabID, ops: [.removeAttribute(nodeID: nodeID, name: name)])
             }
 
-        case .activate, .key, .ime, .focus, .hover, .customEvent:
+        case let .hover(nodeID, isHovering):
+            let shouldRecompute = state.withLock { state -> Bool in
+                guard !state.isShutdown, var tab = state.tabs[tabID] else { return false }
+                guard tab.tree.setHoverState(nodeID: nodeID, isHovering: isHovering) else { return false }
+                tab.treeVersion &+= 1
+                state.tabs[tabID] = tab
+                return tab.isVSSActive
+            }
+            if shouldRecompute {
+                recomputeStylesIfNeeded(for: tabID, forceRecompile: false)
+            }
+
+        case let .focus(targetID):
+            let shouldRecompute = state.withLock { state -> Bool in
+                guard !state.isShutdown, var tab = state.tabs[tabID] else { return false }
+                guard tab.tree.setFocusTarget(targetID) else { return false }
+                tab.treeVersion &+= 1
+                state.tabs[tabID] = tab
+                return tab.isVSSActive
+            }
+            if shouldRecompute {
+                recomputeStylesIfNeeded(for: tabID, forceRecompile: false)
+            }
+
+        case .activate, .key, .ime, .customEvent:
             break
         }
 
@@ -2481,9 +2690,16 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func setViewport(tabID: FyreTabID, metrics: FyreViewportMetrics) async {
-        state.withLock { state in
-            guard !state.isShutdown else { return }
-            state.tabs[tabID]?.viewport = metrics
+        let shouldRecompute = state.withLock { state -> Bool in
+            guard !state.isShutdown, var tab = state.tabs[tabID] else { return false }
+            let changed = !tab.hasExplicitViewport || tab.viewport != metrics
+            tab.viewport = metrics
+            tab.hasExplicitViewport = true
+            state.tabs[tabID] = tab
+            return changed && tab.isVSSActive
+        }
+        if shouldRecompute {
+            recomputeStylesIfNeeded(for: tabID, forceRecompile: false)
         }
     }
 
@@ -2502,17 +2718,42 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
     }
 
     public func setClientProfile(_ profile: FyreClientProfile) async {
-        let handlers: [ClientProfileHandler] = state.withLock { state in
+        let (handlers, activeVSSTabIDs): ([ClientProfileHandler], [FyreTabID]) = state.withLock { state in
             guard !state.isShutdown, state.clientProfile != profile else {
-                return []
+                return ([], [])
             }
             state.clientProfile = profile
-            return state.clientProfileHandlers
+            state.profileVersion &+= 1
+            let tabIDs = state.tabs.compactMap { $0.value.isVSSActive ? $0.key : nil }.sorted()
+            return (state.clientProfileHandlers, tabIDs)
+        }
+        for tabID in activeVSSTabIDs {
+            recomputeStylesIfNeeded(for: tabID, forceRecompile: false)
         }
         for handler in handlers {
             let isAlive = state.withLock { !$0.isShutdown }
             guard isAlive else { break }
             handler(self, profile)
+        }
+    }
+
+    public func setDialectCapabilities(_ capabilities: FyreDialectCapabilities) async {
+        let (evicted, activeVSSTabIDs, dialectChanged): (FyreDialectCapabilities?, [FyreTabID], Bool) = state.withLock { state in
+            guard !state.isShutdown else {
+                return (nil, [], false)
+            }
+            let old = state.dialectCapabilities
+            let oldDialect = old?.dialect.lowercased() ?? "swiftui"
+            let newDialect = capabilities.dialect.lowercased()
+            state.dialectCapabilities = capabilities
+            state.capabilitiesVersion &+= 1
+            state.supportsCache = VSSSupportsCache()
+            let tabIDs = state.tabs.compactMap { $0.value.isVSSActive ? $0.key : nil }.sorted()
+            return (old, tabIDs, oldDialect != newDialect)
+        }
+        withExtendedLifetime(evicted) {}
+        for tabID in activeVSSTabIDs {
+            recomputeStylesIfNeeded(for: tabID, forceRecompile: dialectChanged)
         }
     }
 
@@ -2853,9 +3094,17 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
 
         let extractedTitle = Self.extractTitle(from: relativeRoot)
 
-        // Reserve a non-zero ID range atomically (O(1) under lock), then remap and build
-        // the MutableTree completely outside the global Mutex.
-        let reservedBaseID: FyreNodeID? = state.withLock { state in
+        // Reserve a non-zero ID range atomically (O(1) under lock) and snapshot VSS inputs,
+        // then remap, parse/resolve VSS, and build the MutableTree completely outside the global Mutex.
+        let vssSnapshot: (
+            baseID: FyreNodeID,
+            profile: FyreClientProfile,
+            profileVersion: UInt64,
+            viewport: FyreViewportMetrics?,
+            capabilities: FyreDialectCapabilities?,
+            capabilitiesVersion: UInt64,
+            supportsCache: VSSSupportsCache
+        )? = state.withLock { state in
             guard !state.isShutdown,
                   var tab = state.tabs[tabID],
                   tab.canCommit(historyMode: historyMode) else {
@@ -2863,19 +3112,39 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
             }
             let baseID = Self.reserveNodeIDRange(nextNodeID: &tab.nextNodeID, count: relativeCount)
             state.tabs[tabID] = tab
-            return baseID
+            return (
+                baseID,
+                state.clientProfile,
+                state.profileVersion,
+                tab.effectiveViewport,
+                state.dialectCapabilities,
+                state.capabilitiesVersion,
+                state.supportsCache
+            )
         }
-        guard let reservedBaseID else {
+        guard let vssSnapshot else {
             return nil
         }
 
-        let remappedRoot = Self.remapNodeIDs(relativeRoot, offset: reservedBaseID)
+        let remappedUnstyledRoot = Self.remapNodeIDs(relativeRoot, offset: vssSnapshot.baseID)
+        let vssPrepared = prepareVSSForDocument(
+            root: remappedUnstyledRoot,
+            documentURL: url,
+            profile: vssSnapshot.profile,
+            viewport: vssSnapshot.viewport,
+            capabilities: vssSnapshot.capabilities,
+            supportsCache: vssSnapshot.supportsCache
+        )
+        let remappedRoot = vssPrepared.styledRoot
+
         var builtTree = MutableTree()
         guard builtTree.reset(from: remappedRoot) else {
             return nil
         }
 
-        let (commit, shouldDrain, oldTree): (RenderCommit?, Bool, MutableTree?) = state.withLock { state in
+        let emittedFontFaceSet = Set(vssPrepared.activeFontFaces.map(\.descriptor))
+
+        let (commit, shouldDrain, needsPostCommitRecompute, oldTree): (RenderCommit?, Bool, Bool, MutableTree?) = state.withLock { state in
             guard !state.isShutdown,
                   let result = state.tabs[tabID]?.commitPreparedTree(
                     tabID: tabID,
@@ -2885,20 +3154,580 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                     url: url,
                     extractedTitle: extractedTitle,
                     presentationHint: presentationHint,
-                    historyMode: historyMode
+                    historyMode: historyMode,
+                    isVSSActive: vssPrepared.isVSSActive,
+                    vssCompiledStylesheets: vssPrepared.compiled,
+                    emittedFontFaces: emittedFontFaceSet
                   ) else {
-                return (nil, false, nil)
+                return (nil, false, false, nil)
             }
-            let d1 = Self.enqueueDelivery(.commit(result.commit), in: &state)
-            let d2 = Self.enqueueDelivery(.navigation(result.navEvent), in: &state)
-            return (result.commit, d1 || d2, result.oldTree)
+            var drain = false
+            for diag in vssPrepared.diagnostics {
+                let level: FyreConsoleLevel = diag.severity == .warning ? .warning : .info
+                if Self.enqueueDelivery(.console(level: level, message: diag.message), in: &state) {
+                    drain = true
+                }
+            }
+            for fontFace in vssPrepared.activeFontFaces {
+                if Self.enqueueDelivery(.fontFace(fontFace), in: &state) {
+                    drain = true
+                }
+            }
+            if Self.enqueueDelivery(.commit(result.commit), in: &state) {
+                drain = true
+            }
+            if Self.enqueueDelivery(.navigation(result.navEvent), in: &state) {
+                drain = true
+            }
+
+            let environmentShifted = vssPrepared.isVSSActive && (
+                state.profileVersion != vssSnapshot.profileVersion
+                    || state.capabilitiesVersion != vssSnapshot.capabilitiesVersion
+                    || state.tabs[tabID]?.effectiveViewport != vssSnapshot.viewport
+            )
+            return (result.commit, drain, environmentShifted, result.oldTree)
         }
         withExtendedLifetime(oldTree) {}
 
         if shouldDrain {
             drainDeliveriesLoop()
         }
+        if needsPostCommitRecompute {
+            recomputeStylesIfNeeded(for: tabID, forceRecompile: false)
+        }
         return commit
+    }
+
+    // MARK: - VSS 1.0 Document Resolution & Incremental Reactivity
+
+    private struct PreparedDocumentVSS {
+        let isVSSActive: Bool
+        let styledRoot: FyreSubtreeNode
+        let compiled: VSSCompiledStylesheetSet
+        let activeFontFaces: [FyreFontFacePayload]
+        let diagnostics: [VSSDiagnostic]
+    }
+
+    private func lookupStylesheet(for url: URL, rawHref: String?) -> StylesheetLookup {
+        var keys = Self.candidateRouteKeys(for: url)
+        if let rawHref, !rawHref.isEmpty, !keys.contains(rawHref) {
+            keys.append(rawHref)
+        }
+        return state.withLock { state in
+            guard !state.isShutdown else { return .unregistered }
+            if state.isSimulatedOffline {
+                for key in keys {
+                    if let cached = state.offlineCachedStylesheets[key] {
+                        return .loaded(cached)
+                    }
+                }
+                return .offlineMiss
+            }
+            for key in keys {
+                if let failure = state.failingStylesheets[key] {
+                    return .failed(statusCode: failure.statusCode, message: failure.message)
+                }
+                if let sheet = state.staticStylesheets[key] {
+                    return .loaded(sheet)
+                }
+            }
+            for key in keys {
+                if let cached = state.offlineCachedStylesheets[key] {
+                    return .loaded(cached)
+                }
+            }
+            return .unregistered
+        }
+    }
+
+    private func prepareVSSForDocument(
+        root: FyreSubtreeNode,
+        documentURL: URL,
+        profile: FyreClientProfile,
+        viewport: FyreViewportMetrics?,
+        capabilities: FyreDialectCapabilities?,
+        supportsCache: VSSSupportsCache
+    ) -> PreparedDocumentVSS {
+        let activeDialect = capabilities?.dialect.lowercased() ?? "swiftui"
+        let extraction = extractStylesheetSources(
+            from: root,
+            documentURL: documentURL,
+            activeDialect: activeDialect
+        )
+
+        let isVSSActive = extraction.loadedAnyStylesheet || extraction.hasInlineVSSFeature
+        guard isVSSActive else {
+            return PreparedDocumentVSS(
+                isVSSActive: false,
+                styledRoot: root,
+                compiled: .empty,
+                activeFontFaces: [],
+                diagnostics: extraction.diagnostics
+            )
+        }
+
+        let compiled = LocalVSSEngine.compile(
+            sources: extraction.sources,
+            activeDialect: activeDialect
+        ) { [self] importURL in
+            switch self.lookupStylesheet(for: importURL, rawHref: nil) {
+            case let .loaded(sheet):
+                return .loaded(vss: sheet.vss, contentType: sheet.contentType)
+            case let .failed(statusCode, message):
+                let statusDesc = statusCode.map { "HTTP \($0): " } ?? ""
+                return .failed(message: "\(statusDesc)\(message)")
+            case .offlineMiss:
+                return .failed(message: Self.offlineErrorMessage)
+            case .unregistered:
+                return .notFound
+            }
+        }
+
+        let resolution = LocalVSSEngine.resolve(
+            root: root,
+            compiled: compiled,
+            profile: profile,
+            viewport: viewport,
+            capabilities: capabilities,
+            supportsCache: supportsCache
+        )
+
+        let styledRoot = LocalVSSEngine.attachResolvedStyles(
+            root,
+            resolvedByNodeID: resolution.statementsByNodeID
+        )
+
+        var allDiagnostics = extraction.diagnostics
+        allDiagnostics.append(contentsOf: compiled.diagnostics)
+        allDiagnostics.append(contentsOf: resolution.diagnostics)
+
+        return PreparedDocumentVSS(
+            isVSSActive: true,
+            styledRoot: styledRoot,
+            compiled: compiled,
+            activeFontFaces: resolution.activeFontFaces,
+            diagnostics: allDiagnostics
+        )
+    }
+
+    private struct StylesheetExtraction {
+        var sources: [VSSStylesheetSource] = []
+        var loadedAnyStylesheet: Bool = false
+        var hasInlineVSSFeature: Bool = false
+        var diagnostics: [VSSDiagnostic] = []
+    }
+
+    private func extractStylesheetSources(
+        from root: FyreSubtreeNode,
+        documentURL: URL,
+        activeDialect: String
+    ) -> StylesheetExtraction {
+        var result = StylesheetExtraction()
+        let baseURLForRelative: URL? = documentURL.scheme?.lowercased() == "about" ? nil : documentURL
+
+        // Iterative pre-order walk, skipping `<template>` subtrees.
+        var stack: [(node: FyreSubtreeNode, inHead: Bool)] = [(root, false)]
+        while let (node, inHead) = stack.popLast() {
+            if node.kind == .template {
+                continue
+            }
+
+            let lowerTag = node.kind == .element ? node.tagName.lowercased() : ""
+            let nextInHead = inHead || lowerTag == "head"
+
+            if node.kind == .element {
+                if lowerTag == "link" {
+                    let relTokens = (node.attributes["rel"] ?? "")
+                        .lowercased()
+                        .split(whereSeparator: { $0.isWhitespace })
+                    if relTokens.contains("stylesheet") && !relTokens.contains("alternate"),
+                       let rawHref = node.attributes["href"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !rawHref.isEmpty
+                    {
+                        let typeAttr = node.attributes["type"]
+                        if LocalVSSEngine.isContentTypeCompatible(typeAttr, activeDialect: activeDialect) {
+                            if let resolvedURL = LocalVSSParser.resolveAndSanitizeURL(
+                                rawHref,
+                                baseURL: baseURLForRelative,
+                                allowDataScheme: false
+                            ) {
+                                switch lookupStylesheet(for: resolvedURL, rawHref: rawHref) {
+                                case let .loaded(sheet):
+                                    if LocalVSSEngine.isContentTypeCompatible(sheet.contentType, activeDialect: activeDialect) {
+                                        result.sources.append(
+                                            VSSStylesheetSource(
+                                                vss: sheet.vss,
+                                                url: resolvedURL,
+                                                contentType: sheet.contentType
+                                            )
+                                        )
+                                        result.loadedAnyStylesheet = true
+                                    } else {
+                                        result.diagnostics.append(
+                                            VSSDiagnostic(
+                                                severity: .info,
+                                                message: "Skipped VSS stylesheet '\(rawHref)' with foreign dialect Content-Type '\(sheet.contentType)'."
+                                            )
+                                        )
+                                    }
+
+                                case let .failed(statusCode, message):
+                                    let statusDesc = statusCode.map { " (HTTP \($0))" } ?? ""
+                                    result.diagnostics.append(
+                                        VSSDiagnostic(
+                                            severity: .warning,
+                                            message: "Failed to load VSS stylesheet '\(rawHref)'\(statusDesc): \(message)"
+                                        )
+                                    )
+
+                                case .offlineMiss:
+                                    result.diagnostics.append(
+                                        VSSDiagnostic(
+                                            severity: .warning,
+                                            message: "Failed to load VSS stylesheet '\(rawHref)': \(Self.offlineErrorMessage)"
+                                        )
+                                    )
+
+                                case .unregistered:
+                                    // Unregistered online <link rel="stylesheet"> renders cleanly without warnings.
+                                    break
+                                }
+                            } else {
+                                result.diagnostics.append(
+                                    VSSDiagnostic(
+                                        severity: .warning,
+                                        message: "Rejected unsafe or invalid VSS stylesheet href '\(rawHref)'."
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                if lowerTag == "style" {
+                    let typeAttr = node.attributes["type"]
+                    if LocalVSSEngine.isContentTypeCompatible(typeAttr, activeDialect: activeDialect) {
+                        let inlineCSS = node.children
+                            .filter { $0.kind == .text }
+                            .map(\.textValue)
+                            .joined()
+                        result.sources.append(
+                            VSSStylesheetSource(
+                                vss: inlineCSS,
+                                url: baseURLForRelative,
+                                contentType: typeAttr
+                            )
+                        )
+                        result.loadedAnyStylesheet = true
+                    }
+                    continue
+                }
+
+                if !nextInHead,
+                   !result.hasInlineVSSFeature,
+                   let inlineStyle = node.attributes["style"],
+                   Self.containsInlineVSSFeature(inlineStyle)
+                {
+                    result.hasInlineVSSFeature = true
+                }
+            }
+
+            for child in node.children.reversed() {
+                stack.append((child, nextInHead))
+            }
+        }
+
+        return result
+    }
+
+    private func recomputeStylesIfNeeded(for tabID: FyreTabID, forceRecompile: Bool) {
+        enum RecomputeOutcome {
+            case done(shouldDrain: Bool)
+            case stale
+            case unavailable
+        }
+
+        var needsRecompile = forceRecompile
+
+        for _ in 0..<3 {
+            let snapshot: (
+                tree: MutableTree,
+                treeVersion: UInt64,
+                vssGeneration: UInt64,
+                isVSSActive: Bool,
+                compiled: VSSCompiledStylesheetSet,
+                documentURL: URL,
+                profile: FyreClientProfile,
+                viewport: FyreViewportMetrics?,
+                capabilities: FyreDialectCapabilities?,
+                supportsCache: VSSSupportsCache
+            )? = state.withLock { state in
+                guard !state.isShutdown, let tab = state.tabs[tabID] else {
+                    return nil
+                }
+                guard tab.isVSSActive || needsRecompile else {
+                    return nil
+                }
+                return (
+                    tab.tree,
+                    tab.treeVersion,
+                    tab.vssGeneration,
+                    tab.isVSSActive,
+                    tab.vssCompiledStylesheets,
+                    tab.vssDocumentURL,
+                    state.clientProfile,
+                    tab.effectiveViewport,
+                    state.dialectCapabilities,
+                    state.supportsCache
+                )
+            }
+
+            guard let snapshot, let root = snapshot.tree.materialize() else {
+                return
+            }
+
+            // Compute styles completely outside the global host Mutex.
+            let activeDialect = snapshot.capabilities?.dialect.lowercased() ?? "swiftui"
+            var nextCompiled = snapshot.compiled
+            var nextIsVSSActive = snapshot.isVSSActive
+            var extraDiagnostics: [VSSDiagnostic] = []
+
+            if needsRecompile || nextCompiled.activeDialect != activeDialect {
+                let extraction = extractStylesheetSources(
+                    from: root,
+                    documentURL: snapshot.documentURL,
+                    activeDialect: activeDialect
+                )
+                extraDiagnostics.append(contentsOf: extraction.diagnostics)
+                nextIsVSSActive = extraction.loadedAnyStylesheet || extraction.hasInlineVSSFeature
+                if nextIsVSSActive {
+                    nextCompiled = LocalVSSEngine.compile(
+                        sources: extraction.sources,
+                        activeDialect: activeDialect
+                    ) { [self] importURL in
+                        switch self.lookupStylesheet(for: importURL, rawHref: nil) {
+                        case let .loaded(sheet):
+                            return .loaded(vss: sheet.vss, contentType: sheet.contentType)
+                        case let .failed(statusCode, message):
+                            let statusDesc = statusCode.map { "HTTP \($0): " } ?? ""
+                            return .failed(message: "\(statusDesc)\(message)")
+                        case .offlineMiss:
+                            return .failed(message: Self.offlineErrorMessage)
+                        case .unregistered:
+                            return .notFound
+                        }
+                    }
+                    extraDiagnostics.append(contentsOf: nextCompiled.diagnostics)
+                } else {
+                    nextCompiled = .empty
+                }
+            }
+
+            guard nextIsVSSActive else {
+                return
+            }
+
+            let resolution = LocalVSSEngine.resolve(
+                root: root,
+                compiled: nextCompiled,
+                profile: snapshot.profile,
+                viewport: snapshot.viewport,
+                capabilities: snapshot.capabilities,
+                supportsCache: snapshot.supportsCache
+            )
+
+            let previousStyles = snapshot.tree.resolvedStylesSnapshot()
+            let diff = LocalVSSEngine.buildInternedStyleDiff(
+                previous: previousStyles,
+                current: resolution.resolvedStyles
+            )
+
+            let outcome: RecomputeOutcome = state.withLock { state in
+                guard !state.isShutdown, var tab = state.tabs[tabID] else {
+                    return .unavailable
+                }
+                guard tab.treeVersion == snapshot.treeVersion,
+                      tab.vssGeneration == snapshot.vssGeneration
+                else {
+                    return .stale
+                }
+
+                if needsRecompile || tab.vssCompiledStylesheets.activeDialect != activeDialect {
+                    tab.vssCompiledStylesheets = nextCompiled
+                    tab.isVSSActive = nextIsVSSActive
+                    tab.vssGeneration &+= 1
+                }
+
+                var drain = false
+                for diag in extraDiagnostics {
+                    let level: FyreConsoleLevel = diag.severity == .warning ? .warning : .info
+                    if Self.enqueueDelivery(.console(level: level, message: diag.message), in: &state) {
+                        drain = true
+                    }
+                }
+                for diag in resolution.diagnostics {
+                    let level: FyreConsoleLevel = diag.severity == .warning ? .warning : .info
+                    if Self.enqueueDelivery(.console(level: level, message: diag.message), in: &state) {
+                        drain = true
+                    }
+                }
+                for fontFace in resolution.activeFontFaces {
+                    if tab.emittedFontFaces.insert(fontFace.descriptor).inserted {
+                        if Self.enqueueDelivery(.fontFace(fontFace), in: &state) {
+                            drain = true
+                        }
+                    }
+                }
+
+                if !diff.isEmpty {
+                    let seq = tab.allocateSequence()
+                    tab.tree.apply(ops: diff.ops, styleTable: diff.styleTable)
+                    tab.treeVersion &+= 1
+                    let commit = RenderCommit(
+                        tabID: tabID,
+                        sequence: seq,
+                        ops: diff.ops,
+                        styleTable: diff.styleTable
+                    )
+                    if Self.enqueueDelivery(.commit(commit), in: &state) {
+                        drain = true
+                    }
+                }
+
+                state.tabs[tabID] = tab
+                return .done(shouldDrain: drain)
+            }
+
+            switch outcome {
+            case let .done(shouldDrain):
+                if shouldDrain {
+                    drainDeliveriesLoop()
+                }
+                return
+            case .unavailable:
+                return
+            case .stale:
+                needsRecompile = forceRecompile
+                continue
+            }
+        }
+    }
+
+    private static func opsRequireVSSRecompute(_ ops: [RenderOp]) -> Bool {
+        for op in ops {
+            switch op {
+            case .resetDocument, .insertSubtree, .removeNode,
+                 .setAttribute, .removeAttribute, .setText,
+                 .setControlState, .setFocus, .setInteractionStates:
+                return true
+            case .scrollTo, .scrollIntoView, .setResolvedStyles, .setInternedStyles:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func opsSubtreesContainStylesheetElement(_ ops: [RenderOp]) -> Bool {
+        func subtreeContainsStylesheetElement(_ root: FyreSubtreeNode) -> Bool {
+            var stack: [FyreSubtreeNode] = [root]
+            var seenIDs: Set<FyreNodeID> = []
+            while let current = stack.popLast() {
+                guard seenIDs.insert(current.id).inserted else {
+                    // Duplicate-ID DAGs are rejected atomically by MutableTree.
+                    return false
+                }
+                if current.kind == .element {
+                    let lower = current.tagName.lowercased()
+                    if lower == "style" || lower == "link" {
+                        return true
+                    }
+                }
+                for child in current.children {
+                    stack.append(child)
+                }
+            }
+            return false
+        }
+
+        for op in ops {
+            switch op {
+            case let .resetDocument(root):
+                if subtreeContainsStylesheetElement(root) { return true }
+            case let .insertSubtree(_, _, node):
+                if subtreeContainsStylesheetElement(node) { return true }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func opsMutateExistingStylesheetNode(_ ops: [RenderOp], in tree: MutableTree) -> Bool {
+        func isStylesheetNode(_ id: FyreNodeID) -> Bool {
+            guard let node = tree.nodes[id] else { return false }
+            if node.kind == .element {
+                let lower = node.tagName.lowercased()
+                return lower == "style" || lower == "link"
+            }
+            if node.kind == .text, let parentID = node.parentID, let parent = tree.nodes[parentID] {
+                return parent.kind == .element && parent.tagName.lowercased() == "style"
+            }
+            return false
+        }
+
+        for op in ops {
+            switch op {
+            case let .insertSubtree(parentID, _, _):
+                if isStylesheetNode(parentID) { return true }
+            case let .removeNode(nodeID):
+                if isStylesheetNode(nodeID) { return true }
+            case let .setAttribute(nodeID, _, _), let .removeAttribute(nodeID, _), let .setText(nodeID, _):
+                if isStylesheetNode(nodeID) { return true }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func opsIntroduceInlineVSS(_ ops: [RenderOp]) -> Bool {
+        for op in ops {
+            switch op {
+            case let .setAttribute(_, name, value) where name == "style":
+                if containsInlineVSSFeature(value) { return true }
+            case let .insertSubtree(_, _, root), let .resetDocument(root):
+                var stack: [FyreSubtreeNode] = [root]
+                var seenIDs: Set<FyreNodeID> = []
+                while let node = stack.popLast() {
+                    guard seenIDs.insert(node.id).inserted else {
+                        // Duplicate-ID DAGs are rejected atomically by MutableTree.
+                        break
+                    }
+                    if node.kind == .template { continue }
+                    if node.kind == .element, let style = node.attributes["style"], containsInlineVSSFeature(style) {
+                        return true
+                    }
+                    for child in node.children {
+                        stack.append(child)
+                    }
+                }
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
+    private static func containsInlineVSSFeature(_ rawStyle: String) -> Bool {
+        guard !rawStyle.isEmpty else { return false }
+        let lower = rawStyle.lowercased()
+        if lower.contains("var(") || lower.contains("attr(") || rawStyle.contains("--") {
+            return true
+        }
+        // Check for standalone `reset` statement (e.g. `reset;` or `reset` at statement boundary).
+        let parsed = LocalVSSParser.parseInlineStyle(rawStyle)
+        return parsed.statements.contains(.reset)
     }
 
     private static func extractTitle(from root: FyreSubtreeNode) -> String? {
@@ -3047,6 +3876,7 @@ public final class LocalVMLMockHost: FyreEngineHost, Sendable {
                         attributes: node.attributes,
                         controlState: node.controlState,
                         interactionStates: node.interactionStates,
+                        resolvedStyleStatements: node.resolvedStyleStatements,
                         children: remappedChildren
                     )
                 )

@@ -834,5 +834,5 @@ Exact alignment of `liveview-client-swiftui` against VML 2.0:
 | Single-quoted strings, `#hex`/`rgb()`/`hsl()`, `45deg`, `.mix()` inside `style="..."` | **Implemented** | `ModifierSyntaxParser`, `Color`, `Angle` |
 | `<Slider in="0...1">`, `<Gauge in="0...1">`, `<ScrollView axis="...">` | **Implemented** | `FyreNumberParsing.parseNumericRange`, `Slider`, `Gauge`, `ScrollView` |
 | `environment(\.locale, ...)` | **Implemented** | `EnvironmentModifier` (`Locale(identifier:)`, `Locale(...)`, `.current`, `.autoupdatingCurrent`, string shorthand) |
-| External `<link rel="stylesheet" href="..."/>` (VSS) | **Deferred** | Extracted into `session.headStyleURLs`; VSS evaluation follows [VSS 1.0](https://gist.github.com/bcardarella/63441d4d051f586d9b0338a2e32b78c4) |
+| External `<link rel="stylesheet" href="..."/>` & inline `<style>` (VSS 1.0) | **Implemented (Local Harness + Bridge Contract)** | `LocalVSSParser`, `LocalVSSEngine`, `RenderCommit.styleTable`, `FyreDialectCapabilities`, SwiftUI §11 partitioning ([VSS 1.0](https://gist.github.com/bcardarella/63441d4d051f586d9b0338a2e32b78c4)); live engine transport awaits Crane |
 | Live `<script>`, Service Workers, Cache API, CDP/in-process bridge | **Blocked on Crane** | Tracked in `#1585`–`#1589`, `#1592`, `#1593` |

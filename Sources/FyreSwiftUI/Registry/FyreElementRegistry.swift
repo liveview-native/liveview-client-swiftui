@@ -407,7 +407,149 @@ public final class FyreElementRegistry {
         Array(capabilities.values)
     }
 
-    // MARK: - Diagnostics
+    // MARK: - Diagnostics & Dialect Capabilities
+
+    /// Exact case-sensitive set of all registered element tag names.
+    public var registeredElementNames: Set<String> {
+        Set(viewBuilders.keys)
+    }
+
+    /// Exact case-sensitive set of all registered modifier base names across view, text,
+    /// image, and shape modifier domains.
+    public var registeredModifierNames: Set<String> {
+        var names = Set<String>()
+        names.reserveCapacity(
+            viewModifiers.count + textModifiers.count + imageModifiers.count + shapeModifiers.count
+        )
+        names.formUnion(viewModifiers.keys)
+        names.formUnion(textModifiers.keys)
+        names.formUnion(imageModifiers.keys)
+        names.formUnion(shapeModifiers.keys)
+        return names
+    }
+
+    /// Evaluates whether a single modifier call signature (e.g., `"glassEffect()"` or
+    /// `"tabViewStyle(.sidebarAdaptable)"`) is supported by this registry.
+    public func supportsModifierSignature(_ query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let parsed = ModifierSyntaxParser.parseChains(from: trimmed, maxModifiers: 1)
+        guard parsed.issues.isEmpty, !parsed.wasTruncated, parsed.calls.count == 1 else {
+            return false
+        }
+        let call = parsed.calls[0]
+        if call.arguments.isEmpty && hasAnyModifier(named: call.name) {
+            return true
+        }
+        guard ParsedModifier(call, registry: self, logIssues: false).didResolve else {
+            return false
+        }
+        return Self.isModifierSignatureAvailableOnCurrentPlatform(call)
+    }
+
+    /// Builds a sendable ``FyreDialectCapabilities`` manifest reflecting this registry's
+    /// registered elements, modifiers, and a deadlock-free signature probe closure for
+    /// VSS 1.0 `@supports (...)` evaluation (§9.3).
+    public func makeDialectCapabilities() -> FyreDialectCapabilities {
+        let elements = registeredElementNames
+        let modifiers = registeredModifierNames
+        return FyreDialectCapabilities(
+            dialect: "swiftui",
+            supportedElements: elements,
+            supportedModifiers: modifiers,
+            supportsModifierSignature: { [weak self] query in
+                if Thread.isMainThread {
+                    return MainActor.assumeIsolated {
+                        if let self {
+                            return self.supportsModifierSignature(query)
+                        }
+                        return Self.evaluateOffMainModifierSignature(query, supportedModifiers: modifiers)
+                    }
+                }
+                return Self.evaluateOffMainModifierSignature(query, supportedModifiers: modifiers)
+            }
+        )
+    }
+
+    private nonisolated static func evaluateOffMainModifierSignature(
+        _ query: String,
+        supportedModifiers: Set<String>
+    ) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let parsed = ModifierSyntaxParser.parseChains(from: trimmed, maxModifiers: 1)
+        guard parsed.issues.isEmpty, !parsed.wasTruncated, parsed.calls.count == 1 else {
+            return false
+        }
+        let call = parsed.calls[0]
+        guard supportedModifiers.contains(call.name) else {
+            return false
+        }
+        if call.arguments.isEmpty {
+            return true
+        }
+        switch call.name {
+        case "tabViewStyle":
+            guard call.arguments.count == 1,
+                  call.arguments[0].label == nil,
+                  let tabStyle = AnyTabViewStyle(syntax: call.arguments[0].expression)
+            else {
+                return false
+            }
+            return isTabViewStyleAvailableOnCurrentPlatform(tabStyle)
+        case "glassEffect":
+            guard call.arguments.count <= 2 else { return false }
+            var unlabeledCount = 0
+            var seenInLabel = false
+            for arg in call.arguments {
+                if let label = arg.label {
+                    guard label == "in", !seenInLabel else { return false }
+                    seenInLabel = true
+                } else {
+                    guard unlabeledCount == 0 else { return false }
+                    unlabeledCount += 1
+                    guard GlassEffectModifier.Spec(syntax: arg.expression) != nil else {
+                        return false
+                    }
+                }
+            }
+            return true
+        default:
+            return isModifierSignatureAvailableOnCurrentPlatform(call)
+        }
+    }
+
+    private nonisolated static func isModifierSignatureAvailableOnCurrentPlatform(
+        _ call: ModifierCall
+    ) -> Bool {
+        if call.name == "tabViewStyle",
+           call.arguments.count == 1,
+           call.arguments[0].label == nil,
+           let tabStyle = AnyTabViewStyle(syntax: call.arguments[0].expression)
+        {
+            return isTabViewStyleAvailableOnCurrentPlatform(tabStyle)
+        }
+        return true
+    }
+
+    private nonisolated static func isTabViewStyleAvailableOnCurrentPlatform(
+        _ tabStyle: AnyTabViewStyle
+    ) -> Bool {
+        switch tabStyle.style {
+        case .sidebarAdaptable, .tabBarOnly:
+            #if os(watchOS)
+            return false
+            #else
+            if #available(iOS 18.0, macOS 15.0, tvOS 18.0, visionOS 2.0, *) {
+                return true
+            } else {
+                return false
+            }
+            #endif
+        case .automatic, .page, .verticalPage, .grouped:
+            return true
+        }
+    }
 
     /// Total number of registered view tags.
     public var registeredViewCount: Int {

@@ -27,6 +27,8 @@ struct ShowcaseFixturesTests {
         "link",
         "meta",
         "title",
+        "style",
+        "script",
     ]
 
     /// Shape tags that apply context-specific `RuntimeShapeModifier`s via `applyToShape`.
@@ -923,6 +925,167 @@ struct ShowcaseFixturesTests {
         controller.clearLifecycleHeadCache()
         await controller.engine.lifecycleTemplates.flushPersistence()
         await controller.shutdown()
+    }
+
+    @Test("View Style Sheets (VSS) showcase resolves real .vss stylesheets and applies incremental interned updates with zero diagnostics")
+    func vssStylesheetsShowcaseWorksEndToEnd() async throws {
+        try await TestGlobalStateGate.withMainHostWindowIsolation {
+            try await TestGlobalStateGate.withDiagnosticsIsolation {
+                let controller = ShowcaseController()
+                controller.selectRoute(.vssStylesheets)
+                await controller.ensureStartedAndOpen(.vssStylesheets)
+
+                let session = try #require(controller.sessionsByRoute[.vssStylesheets])
+                let initialRoot = try #require(session.store.root)
+                let initialRootID = initialRoot.id
+
+                // Initial VSS resolution populates non-nil resolvedStyleStatements across styled nodes.
+                let liveCard = try #require(Self.findNode(elementID: "vss-live-card", in: initialRoot))
+                let initialCardStyles = try #require(liveCard.resolvedStyleStatements)
+                #expect(initialCardStyles.contains("padding(16)"))
+                #expect(initialCardStyles.contains { $0.contains("cornerRadius: 16") })
+                #expect(initialCardStyles.contains { $0.contains("#4f46e5") })
+
+                let headingNode = try #require(Self.findNode(elementID: "vss-live-heading", in: initialRoot))
+                let headingStyles = try #require(headingNode.resolvedStyleStatements)
+                #expect(headingStyles.contains { $0.contains("VSSEditorial") })
+                #expect(headingStyles.contains { $0.contains("#4f46e5") })
+
+                let inlineBadge = try #require(Self.findNode(elementID: "vss-inline-badge", in: initialRoot))
+                let inlineBadgeStyles = try #require(inlineBadge.resolvedStyleStatements)
+                #expect(inlineBadgeStyles.contains { $0.contains("#4f46e5") && $0.contains(".capsule") })
+
+                let mergedDemo = try #require(Self.findNode(elementID: "vss-merged-demo", in: initialRoot))
+                let mergedStyles = try #require(mergedDemo.resolvedStyleStatements)
+                #expect(mergedStyles.contains("padding(10)"))
+                #expect(mergedStyles.contains("bold()"))
+                #expect(mergedStyles.contains("italic()"))
+
+                let glassCard = try #require(Self.findNode(elementID: "vss-glass-card", in: initialRoot))
+                let glassStyles = try #require(glassCard.resolvedStyleStatements)
+                #expect(glassStyles.contains { $0.contains("glassEffect(") || $0.contains(".regularMaterial") })
+
+                // Initial render emits zero warning/error diagnostics.
+                try await renderSession(session, controller: controller)
+                #expect(
+                    session.debugDiagnostics.isEmpty,
+                    "VSS showcase initial render emitted diagnostics: \(session.debugDiagnostics.map { "[\($0.code ?? $0.category)] \($0.message)" })"
+                )
+
+                let hostRoot = try #require(controller.host.currentRoot(for: session.id))
+                let compactBtn = try #require(ShowcaseFixtures.findElement(withElementID: "vss-toggle-compact", in: hostRoot))
+                let highlightBtn = try #require(ShowcaseFixtures.findElement(withElementID: "vss-toggle-highlight", in: hostRoot))
+                let resetBtn = try #require(ShowcaseFixtures.findElement(withElementID: "vss-toggle-reset", in: hostRoot))
+                let themeBtn = try #require(ShowcaseFixtures.findElement(withElementID: "vss-cycle-theme", in: hostRoot))
+                let padBtn = try #require(ShowcaseFixtures.findElement(withElementID: "vss-cycle-pad", in: hostRoot))
+
+                // 1. Toggle .compact -> padding(8) and cornerRadius: 10
+                session.activate(compactBtn.id)
+                try await waitUntil {
+                    guard let styles = Self.findNode(elementID: "vss-live-card", in: initialRoot)?.resolvedStyleStatements else {
+                        return false
+                    }
+                    return styles.contains("padding(8)") && styles.contains { $0.contains("cornerRadius: 10") }
+                }
+                #expect(session.store.root?.id == initialRootID)
+
+                // 2. Toggle .highlighted -> adds overlay(...)
+                session.activate(highlightBtn.id)
+                try await waitUntil {
+                    Self.findNode(elementID: "vss-live-card", in: initialRoot)?.resolvedStyleStatements?
+                        .contains { $0.hasPrefix("overlay(") } == true
+                }
+                #expect(session.store.root?.id == initialRootID)
+
+                // 3. Toggle .vss-unstyled -> @layer utilities reset; clears lower layers down to ["padding(10)"]
+                session.activate(resetBtn.id)
+                try await waitUntil {
+                    Self.findNode(elementID: "vss-live-card", in: initialRoot)?.resolvedStyleStatements == ["padding(10)"]
+                }
+                #expect(session.store.root?.id == initialRootID)
+
+                // 4. Cycle theme -> .ocean (#0ea5e9) updates card and inherited inline badge token
+                session.activate(themeBtn.id)
+                try await waitUntil {
+                    let cardHasOcean = Self.findNode(elementID: "vss-live-card", in: initialRoot)?.resolvedStyleStatements?
+                        .contains { $0.contains("#0ea5e9") } == true
+                    let badgeHasOcean = Self.findNode(elementID: "vss-inline-badge", in: initialRoot)?.resolvedStyleStatements?
+                        .contains { $0.contains("#0ea5e9") } == true
+                    return cardHasOcean && badgeHasOcean
+                }
+                #expect(session.store.root?.id == initialRootID)
+
+                // 5. Cycle data-pad -> 16 -> 24 -> 10 via live attr() reactivity
+                session.activate(padBtn.id)
+                try await waitUntil {
+                    Self.findNode(elementID: "vss-live-card", in: initialRoot)?.resolvedStyleStatements?
+                        .contains("padding(24)") == true
+                }
+                session.activate(padBtn.id)
+                try await waitUntil {
+                    Self.findNode(elementID: "vss-live-card", in: initialRoot)?.resolvedStyleStatements?
+                        .contains("padding(10)") == true
+                        && Self.findAttribute(elementID: "vss-live-card", attr: "data-pad", in: initialRoot) == "10"
+                }
+                #expect(session.store.root?.id == initialRootID)
+
+                // Post-interaction render also emits zero diagnostics.
+                try await renderSession(session, controller: controller)
+                #expect(
+                    session.debugDiagnostics.isEmpty,
+                    "VSS showcase emitted diagnostics after interactive mutations: \(session.debugDiagnostics.map { "[\($0.code ?? $0.category)] \($0.message)" })"
+                )
+
+                // Verify shared stylesheet compiles with zero VSS diagnostics and adapts tokens for dark, watchOS, and tvOS.
+                let compiled = LocalVSSEngine.compile(
+                    sources: [
+                        VSSStylesheetSource(
+                            vss: ShowcaseFixtures.vssShowcaseStylesheet,
+                            url: URL(string: ShowcaseFixtures.vssShowcaseStylesheetPath),
+                            contentType: "text/swiftui+vss"
+                        ),
+                    ],
+                    activeDialect: "swiftui",
+                    importLoader: { url in
+                        if url.path == ShowcaseFixtures.vssTokensStylesheetPath {
+                            return .loaded(vss: ShowcaseFixtures.vssTokensStylesheet, contentType: "text/vss")
+                        }
+                        return .failed(message: "Unexpected import \(url.absoluteString)")
+                    }
+                )
+                #expect(compiled.diagnostics.isEmpty, "Unexpected VSS compile diagnostics: \(compiled.diagnostics)")
+                #expect(compiled.fontFaces.contains { $0.payload.descriptor.family == "VSSEditorial" })
+
+                var tvNextID: FyreNodeID = 1
+                let tvRoot = try LocalVMLParser.parse(ShowcaseFixtures.tvVSSStylesheetsVML, startingNodeID: &tvNextID)
+                let tvResolution = LocalVSSEngine.resolve(
+                    root: tvRoot,
+                    compiled: compiled,
+                    profile: FyreClientProfile(target: .tvos, osVersion: "18.0", colorScheme: .dark),
+                    capabilities: controller.engine.registry.makeDialectCapabilities()
+                )
+                #expect(tvResolution.diagnostics.isEmpty, "Unexpected tvOS VSS resolution diagnostics: \(tvResolution.diagnostics)")
+                let tvHeading = try #require(ShowcaseFixtures.findElement(withElementID: "vss-live-heading", in: tvRoot))
+                let tvHeadingStyles = try #require(tvResolution.statementsByNodeID[tvHeading.id] ?? nil)
+                #expect(tvHeadingStyles.contains { $0.contains("size: 34") && $0.contains("VSSEditorial") })
+                #expect(tvHeadingStyles.contains { $0.contains("#818cf8") })
+
+                var watchNextID: FyreNodeID = 1
+                let watchRoot = try LocalVMLParser.parse(ShowcaseFixtures.watchVSSStylesheetsVML, startingNodeID: &watchNextID)
+                let watchResolution = LocalVSSEngine.resolve(
+                    root: watchRoot,
+                    compiled: compiled,
+                    profile: FyreClientProfile(target: .watchos, osVersion: "11.0", colorScheme: .dark),
+                    capabilities: controller.engine.registry.makeDialectCapabilities()
+                )
+                #expect(watchResolution.diagnostics.isEmpty, "Unexpected watchOS VSS resolution diagnostics: \(watchResolution.diagnostics)")
+                let watchHeading = try #require(ShowcaseFixtures.findElement(withElementID: "vss-live-heading", in: watchRoot))
+                let watchHeadingStyles = try #require(watchResolution.statementsByNodeID[watchHeading.id] ?? nil)
+                #expect(watchHeadingStyles.contains { $0.contains("size: 17") && $0.contains("VSSEditorial") })
+
+                await controller.shutdown()
+            }
+        }
     }
 
     // MARK: - Helpers

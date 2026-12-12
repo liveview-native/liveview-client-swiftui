@@ -8,6 +8,7 @@ extension ShowcaseFixtures {
         [
             ("tvCounter", tvCounterVML),
             ("tvTypography", tvTypographyVML),
+            ("tvVSSStylesheets", tvVSSStylesheetsVML),
             ("tvButtonsAndMenus", tvButtonsAndMenusVML),
             ("tvForms", tvFormsVML),
             ("tvIndicators", tvIndicatorsVML),

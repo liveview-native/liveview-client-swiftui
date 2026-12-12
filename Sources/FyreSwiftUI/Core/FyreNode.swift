@@ -119,6 +119,27 @@ public final class FyreNode: Identifiable {
     /// so style observers do not invalidate when unrelated attributes change.
     public private(set) var style: String?
 
+    /// Pre-split, `var()`/`attr()`-resolved VSS modifier statements emitted by the engine
+    /// (VSS 1.0 §12.1), or `nil` when styles were not pre-resolved by the engine.
+    public internal(set) var resolvedStyleStatements: [String]?
+
+    /// Whether this node has any effective style statements or inline `style="..."` syntax.
+    public var hasEffectiveStyle: Bool {
+        if let statements = resolvedStyleStatements {
+            return !statements.isEmpty
+        }
+        return style.map { !$0.isEmpty } ?? false
+    }
+
+    /// Human-readable representation of this node's effective style (pre-resolved VSS
+    /// statements joined by `"; "`, or the raw `style` attribute when pre-resolved statements are `nil`).
+    public var effectiveStyleDescription: String {
+        if let statements = resolvedStyleStatements {
+            return statements.joined(separator: "; ")
+        }
+        return style ?? ""
+    }
+
     /// Separately tracked boolean evaluation of the `disabled` attribute.
     public private(set) var isDisabledAttribute: Bool
 
@@ -220,6 +241,7 @@ public final class FyreNode: Identifiable {
         attributes: [String: String] = [:],
         controlState: FyreControlState = .none,
         interactionStates: FyreInteractionStates = [],
+        resolvedStyleStatements: [String]? = nil,
         children: [FyreNode] = [],
         parent: FyreNode? = nil
     ) {
@@ -232,6 +254,7 @@ public final class FyreNode: Identifiable {
         self.templateName = attributes["template"]
         self.explicitID = attributes["id"]
         self.style = attributes["style"]
+        self.resolvedStyleStatements = resolvedStyleStatements
         self.isDisabledAttribute = attributes["disabled"].map { $0 != "false" } ?? false
         self.accessibilitySpec = FyreAccessibilitySpec.parse(from: attributes)
         self.controlState = controlState
@@ -274,6 +297,7 @@ public final class FyreNode: Identifiable {
             attributes: subtree.attributes,
             controlState: subtree.controlState,
             interactionStates: subtree.interactionStates,
+            resolvedStyleStatements: subtree.resolvedStyleStatements,
             children: [],
             parent: parent
         )
@@ -295,6 +319,7 @@ public final class FyreNode: Identifiable {
                         attributes: childSubtree.attributes,
                         controlState: childSubtree.controlState,
                         interactionStates: childSubtree.interactionStates,
+                        resolvedStyleStatements: childSubtree.resolvedStyleStatements,
                         children: [],
                         parent: currentNode
                     )
@@ -622,6 +647,7 @@ public final class FyreNode: Identifiable {
                     attributes: frame.node.attributes,
                     controlState: frame.node.controlState,
                     interactionStates: frame.node.interactionStates,
+                    resolvedStyleStatements: frame.node.resolvedStyleStatements,
                     children: frame.builtChildren
                 )
                 if stack.isEmpty {
@@ -639,6 +665,7 @@ public final class FyreNode: Identifiable {
             attributes: attributes,
             controlState: controlState,
             interactionStates: interactionStates,
+            resolvedStyleStatements: resolvedStyleStatements,
             children: []
         )
     }
@@ -708,6 +735,7 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
     public let attributes: [String: String]
     public let controlState: FyreControlState
     public let interactionStates: FyreInteractionStates
+    public let resolvedStyleStatements: [String]?
     private let childrenBox: ChildrenBox?
 
     public var children: [FyreNodeSnapshot] {
@@ -722,6 +750,7 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
         attributes: [String: String] = [:],
         controlState: FyreControlState = .none,
         interactionStates: FyreInteractionStates = [],
+        resolvedStyleStatements: [String]? = nil,
         children: [FyreNodeSnapshot] = []
     ) {
         self.id = id
@@ -732,6 +761,7 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
         self.attributes = attributes
         self.controlState = controlState
         self.interactionStates = interactionStates
+        self.resolvedStyleStatements = resolvedStyleStatements
         self.childrenBox = children.isEmpty ? nil : ChildrenBox(children)
     }
 
@@ -755,6 +785,7 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
                   a.attributes == b.attributes,
                   a.controlState == b.controlState,
                   a.interactionStates == b.interactionStates,
+                  a.resolvedStyleStatements == b.resolvedStyleStatements,
                   aChildren.count == bChildren.count
             else {
                 return false
@@ -779,6 +810,7 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
             attributes: attributes,
             controlState: controlState,
             interactionStates: interactionStates,
+            resolvedStyleStatements: resolvedStyleStatements,
             children: [],
             parent: nil
         )
@@ -800,6 +832,7 @@ public struct FyreNodeSnapshot: Identifiable, Sendable, Equatable {
                         attributes: childSnapshot.attributes,
                         controlState: childSnapshot.controlState,
                         interactionStates: childSnapshot.interactionStates,
+                        resolvedStyleStatements: childSnapshot.resolvedStyleStatements,
                         children: [],
                         parent: currentNode
                     )

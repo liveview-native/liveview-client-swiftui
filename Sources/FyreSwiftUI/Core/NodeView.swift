@@ -143,23 +143,27 @@ public struct NodeView: View {
         registry: FyreElementRegistry
     ) -> (modifierCollection: ModifierCollection, zOrderBase: Int) {
         let isContextSpecific = registry.isContextSpecificModifierView(node.tagName)
-        guard let style = node.style, !style.isEmpty, let parser = activeModifierParser else {
+        guard node.hasEffectiveStyle, let parser = activeModifierParser else {
             return (.empty, parentZOrder)
         }
 
         if isContextSpecific {
             // Context-specific views (Text, Image, Shape) apply their own modifiers,
-            // so only inspect cached parsed modifiers when `zIndex` appears in `style`.
-            guard style.contains("zIndex") else {
+            // so only inspect cached parsed modifiers when `zIndex` appears in effective styles.
+            let mayContainZIndex = node.resolvedStyleStatements?.contains(where: { $0.contains("zIndex") })
+                ?? (node.style?.contains("zIndex") ?? false)
+            guard mayContainZIndex else {
                 return (.empty, parentZOrder)
             }
-            let parsed = parser.parse(style, resolvingAttributesOf: node)
+            let parsed = parser.parse(for: node)
             let zOffset = Self.explicitZIndex(in: parsed).map(Self.zIndexOffset(from:)) ?? 0
             return (.empty, Self.saturatingAdd(parentZOrder, zOffset))
         }
 
-        let parsed = parser.parse(style, resolvingAttributesOf: node)
-        reportModifierIssuesIfNeeded(parsed, style: style)
+        let parsed = parser.parse(for: node)
+        if parsed.hasIssues {
+            reportModifierIssuesIfNeeded(parsed, style: node.effectiveStyleDescription)
+        }
         let zOffset = Self.explicitZIndex(in: parsed).map(Self.zIndexOffset(from:)) ?? 0
         return (parsed.allAsViewModifiers, Self.saturatingAdd(parentZOrder, zOffset))
     }

@@ -296,6 +296,13 @@ public final class ShowcaseController {
     // Typography Remote Font state
     @ObservationIgnored private var customFontURLText: String = ""
 
+    // View Style Sheets (VSS) state
+    @ObservationIgnored private var vssIsCompact: Bool = false
+    @ObservationIgnored private var vssIsHighlighted: Bool = false
+    @ObservationIgnored private var vssIsUnstyled: Bool = false
+    @ObservationIgnored private var vssThemeIndex: Int = 0
+    @ObservationIgnored private var vssPadIndex: Int = 1 // 0 -> "10", 1 -> "16", 2 -> "24"
+
     // Lifecycle & PWA state
     @ObservationIgnored private var lifecycleCounterValue: Int = 0
 
@@ -848,6 +855,8 @@ public final class ShowcaseController {
             customFontURLText = ""
             engine.fontRegistry.unregisterAll()
             engine.fontRegistry.clearDiskCache()
+        case .vssStylesheets:
+            resetVSSState()
         case .lifecycleAndPWA:
             lifecycleCounterValue = 0
         case .forms, .layoutAndGrids, .resiliencyLab:
@@ -896,6 +905,7 @@ public final class ShowcaseController {
 
             self.isLifecycleOfflineSimulated = false
             self.lifecycleCounterValue = 0
+            self.resetVSSState()
             self.host.setSimulatedOffline(false)
             self.reachability.statusOverride = nil
             self.reachability.stop()
@@ -910,6 +920,7 @@ public final class ShowcaseController {
             await self.engine.shutdown()
             self.isLifecycleOfflineSimulated = false
             self.lifecycleCounterValue = 0
+            self.resetVSSState()
             self.host.setSimulatedOffline(false)
             self.reachability.statusOverride = nil
             self.reachability.stop()
@@ -1696,6 +1707,32 @@ public final class ShowcaseController {
                 session: session
             )
 
+        // MARK: Screen — View Style Sheets (VSS)
+        case "vss-toggle-compact":
+            vssIsUnstyled = false
+            vssIsCompact.toggle()
+            await emitVSSLiveUpdate(tabID: tabID, session: session)
+
+        case "vss-toggle-highlight":
+            vssIsUnstyled = false
+            vssIsHighlighted.toggle()
+            await emitVSSLiveUpdate(tabID: tabID, session: session)
+
+        case "vss-toggle-reset":
+            vssIsUnstyled.toggle()
+            await emitVSSLiveUpdate(tabID: tabID, session: session)
+
+        case "vss-cycle-theme":
+            vssIsUnstyled = false
+            vssThemeIndex = (vssThemeIndex + 1) % Self.vssThemes.count
+            await emitVSSLiveUpdate(tabID: tabID, session: session)
+
+        case "vss-cycle-pad":
+            vssIsUnstyled = false
+            vssIsCompact = false
+            vssPadIndex = (vssPadIndex + 1) % Self.vssPadValues.count
+            await emitVSSLiveUpdate(tabID: tabID, session: session)
+
         default:
             break
         }
@@ -2046,6 +2083,110 @@ public final class ShowcaseController {
         if let statusOp = textUpdateOp(elementID: "font-remote-status", text: status, tabID: tabID, session: session) {
             ops.append(statusOp)
         }
+        guard !ops.isEmpty else { return }
+        _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
+    }
+
+    // MARK: - View Style Sheets (VSS) Atomic RenderOp Helpers
+
+    private static let vssThemes: [(className: String?, label: String, hex: String)] = [
+        (nil, "Default", "#4f46e5"),
+        ("ocean", "Ocean", "#0ea5e9"),
+        ("emerald", "Emerald", "#10b981"),
+        ("amber", "Amber", "#f59e0b"),
+    ]
+
+    private static let vssPadValues: [String] = ["10", "16", "24"]
+
+    private func resetVSSState() {
+        vssIsCompact = false
+        vssIsHighlighted = false
+        vssIsUnstyled = false
+        vssThemeIndex = 0
+        vssPadIndex = 1
+    }
+
+    private func emitVSSLiveUpdate(tabID: FyreTabID, session: FyreTabSession) async {
+        let theme = Self.vssThemes[vssThemeIndex]
+        let padValue = Self.vssPadValues[vssPadIndex]
+
+        var classes: [String] = ["vss-card"]
+        if vssIsCompact { classes.append("compact") }
+        if vssIsHighlighted { classes.append("highlighted") }
+        if let themeClass = theme.className { classes.append(themeClass) }
+        if vssIsUnstyled { classes.append("vss-unstyled") }
+        let classAttr = classes.joined(separator: " ")
+
+        let statusText = "classes: \(classAttr) · theme: \(theme.label.lowercased()) (\(theme.hex)) · data-pad: \(padValue) · compact: \(vssIsCompact ? "on" : "off") · highlight: \(vssIsHighlighted ? "on" : "off") · reset: \(vssIsUnstyled ? "on" : "off")"
+
+        var ops: [RenderOp] = []
+        if let classOp = attributeUpdateOp(
+            elementID: "vss-live-card",
+            name: "class",
+            value: classAttr,
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(classOp)
+        }
+        if let padOp = attributeUpdateOp(
+            elementID: "vss-live-card",
+            name: "data-pad",
+            value: padValue,
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(padOp)
+        }
+        if let statusOp = textUpdateOp(
+            elementID: "vss-live-status",
+            text: statusText,
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(statusOp)
+        }
+        if let compactOp = textUpdateOp(
+            elementID: "vss-toggle-compact-label",
+            text: "Compact: \(vssIsCompact ? "On" : "Off")",
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(compactOp)
+        }
+        if let highlightOp = textUpdateOp(
+            elementID: "vss-toggle-highlight-label",
+            text: "Highlight: \(vssIsHighlighted ? "On" : "Off")",
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(highlightOp)
+        }
+        if let resetOp = textUpdateOp(
+            elementID: "vss-toggle-reset-label",
+            text: "Reset: \(vssIsUnstyled ? "On" : "Off")",
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(resetOp)
+        }
+        if let themeOp = textUpdateOp(
+            elementID: "vss-cycle-theme-label",
+            text: "Theme: \(theme.label)",
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(themeOp)
+        }
+        if let padLabelOp = textUpdateOp(
+            elementID: "vss-cycle-pad-label",
+            text: "data-pad: \(padValue)",
+            tabID: tabID,
+            session: session
+        ) {
+            ops.append(padLabelOp)
+        }
+
         guard !ops.isEmpty else { return }
         _ = await emitAndMeasureOps(ops, tabID: tabID, session: session, signpostBenchmark: false)
     }

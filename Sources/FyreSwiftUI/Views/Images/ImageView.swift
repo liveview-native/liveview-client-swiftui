@@ -79,12 +79,14 @@ struct ImageView: View {
             switch source {
             case let .node(node):
                 let (modifiedImage, viewModifiers): (SwiftUI.Image, ModifierCollection) = {
-                    guard let style = node.style, !style.isEmpty else {
+                    guard node.hasEffectiveStyle else {
                         return (baseImage, .empty)
                     }
-                    let parsed = parser?.parse(style, resolvingAttributesOf: node)
-                        ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-                    FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: activeSession)
+                    let parsed = parser?.parse(for: node)
+                        ?? ModifierParser.parseStatic(for: node)
+                    if parsed.hasIssues {
+                        FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: node, session: activeSession)
+                    }
                     return parsed.applyToImage(baseImage)
                 }()
                 modifiedImage.modifier(viewModifiers)
@@ -101,11 +103,12 @@ struct ImageView: View {
 
     func imageContent(using parser: ModifierParser?, session: FyreTabSession? = nil) -> SwiftUI.Image? {
         guard var result = resolvedImage(using: parser) else { return nil }
-        if case let .node(node) = source,
-           let style = node.style, !style.isEmpty {
-            let parsed = parser?.parse(style, resolvingAttributesOf: node)
-                ?? ModifierParser.parseStatic(style, resolvingAttributesOf: node)
-            FyreDiagnostics.reportModifierIssues(parsed, style: style, on: node, session: session)
+        if case let .node(node) = source, node.hasEffectiveStyle {
+            let parsed = parser?.parse(for: node)
+                ?? ModifierParser.parseStatic(for: node)
+            if parsed.hasIssues {
+                FyreDiagnostics.reportModifierIssues(parsed, style: node.effectiveStyleDescription, on: node, session: session)
+            }
             let (modifiedImage, _) = parsed.applyToImage(result)
             result = modifiedImage
         }

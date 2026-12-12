@@ -1289,6 +1289,7 @@ extension ShowcaseFixtures {
         [
             ("watch-counter", watchCounterVML),
             ("watch-typography", watchTypographyVML),
+            ("watch-vssStylesheets", watchVSSStylesheetsVML),
             ("watch-buttonsAndMenus", watchButtonsAndMenusVML),
             ("watch-forms", watchFormsVML),
             ("watch-indicators", watchIndicatorsVML),
