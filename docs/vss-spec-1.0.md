@@ -29,7 +29,7 @@ Because the outer layer is 100% framework-agnostic, a single browser engine (Cra
 5. [Selectors & Case Sensitivity](#5-selectors--case-sensitivity)
 6. [Rule Bodies: Tokens vs. Native Modifier Statements](#6-rule-bodies-tokens-vs-native-modifier-statements)
 7. [Cascade, Ordering & Composition Semantics](#7-cascade-ordering--composition-semantics)
-8. [Custom Properties (`--*`) & `var()` Substitution](#8-custom-properties---and-var-substitution)
+8. [Custom Properties (`--*`), `var()`, and `attr()` Substitution](#8-custom-properties---var-and-attr-substitution)
 9. [At-Rules (`@layer`, `@media`, `@supports`, `@font-face`, `@import`)](#9-at-rules-layer-media-supports-font-face-import)
 10. [CSS Nesting (`&`)](#10-css-nesting-)
 11. [Dialect Post-Processing Contracts](#11-dialect-post-processing-contracts)
@@ -69,6 +69,20 @@ While CSS's *property vocabulary* is HTML-specific, CSS's **stylesheet architect
 4. **Zero Translation Tax:** Modifier calls inside VSS rule blocks use the exact same dialect grammar as inline `style="..."` attributes in the host markup language (e.g., VML 2.0).
 5. **No Invented Web Paths:** Fetching, CORS, HTTP caching, Service Workers, `matchMedia`, pseudo-class state, and DevTools inspection flow through the browser engine's standard mechanisms.
 
+### 1.4 Responsibility Boundary (VSS Engine vs. Native Dialect Renderer)
+
+Everything not specific to a UI toolkit is owned by the browser engine (Crane); the native client owns only its own modifier syntax, execution, and platform capability answers:
+
+| Layer | Owner |
+|---|---|
+| `<link rel="stylesheet">`, `<style>`, `@import`, CORS, HTTP/PWA cache, `Content-Type` dialect filtering | **VSS Engine (Crane)** |
+| Outer lexing, `@layer`, `@media`, `@font-face`, CSS Nesting (`&`), brace disambiguation | **VSS Engine (Crane)** |
+| Selector indexing, case-sensitive DOM matching, interactive pseudo-classes, incremental invalidation | **VSS Engine (Crane)** |
+| Cascade sorting, `reset;`, `--*` inheritance, `var()` & `attr()` expansion, inline `style="..."` folding | **VSS Engine (Crane)** |
+| Emitting pre-split / interned per-node modifier statements in `RenderCommit` + DevTools `CSS` domain | **VSS Engine (Crane)** |
+| Parsing & applying dialect modifier statements + dialect ordering rules (e.g., SwiftUI `Text`/`Shape` partitioning) | **Native Dialect Renderer** |
+| Publishing capability manifest & answering signature-level `@supports (...)` probes (memoized in engine) | **Native Dialect Renderer** |
+
 ---
 
 ## 2. Conformance & Security
@@ -79,8 +93,8 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHOULD`, `SHOULD NOT`, and `MAY` 
 
 ### 2.2 Conformance Classes
 
-- **VSS Engine (e.g., Crane):** Implements Sections 3–10 and 12–14: fetching, caching, parsing the outer VSS syntax, selector matching, `@layer`/`@media`/`@supports`/`@font-face`/`@import`, `--var()` inheritance & substitution, and producing a per-node ordered modifier sequence.
-- **Dialect Renderer (e.g., SwiftUI client, Jetpack Compose client):** Parses and applies the resolved dialect modifier statements for its target UI framework, answers `@supports (...)` capability queries, and enforces any dialect post-processing rules (Section 11).
+- **VSS Engine (e.g., Crane):** Implements Sections 3–10 and 12–14: fetching, caching, parsing the outer VSS syntax, selector matching, `@layer`/`@media`/`@supports`/`@font-face`/`@import`, `--var()` inheritance & substitution, `attr()` DOM attribute substitution, inline `style="..."` folding, and producing a per-node ordered list of resolved modifier statements.
+- **Dialect Renderer (e.g., SwiftUI client, Jetpack Compose client):** Parses and applies the resolved dialect modifier statements for its target UI framework, supplies its capability manifest / answers `@supports (...)` probes, and enforces any dialect post-processing rules (Section 11).
 
 ### 2.3 Security & Resource Bounds
 
@@ -219,7 +233,9 @@ The VSS Core parser does **not** need to understand SwiftUI or Jetpack Compose a
 
 - When inside a rule block and the next non-whitespace token is `--<ident>` followed by `:`, Core parses a **Custom Property Declaration** up to the balanced top-level `;` or `}`.
 - When the next token is the standalone keyword `reset` followed by `;` or `}`, Core emits a **Reset Directive**.
-- When scanning forward to the next balanced top-level `;` or `{` or `}`, if `{` is encountered first, Core parses a **Nested Rule**; otherwise Core captures the balanced token sequence up to `;` (or `}`) as an opaque **Dialect Modifier Statement** (recording any `var(...)` call spans inside it for Phase 3 substitution!).
+- When scanning forward to the next balanced top-level `;` or `{` or `}`, if `{` is encountered first, Core parses a **Nested Rule**; otherwise Core captures the balanced token sequence up to `;` (or `}`) as an opaque **Dialect Modifier Statement** (recording any `var(...)` and `attr(...)` call spans inside it for Phase 2 substitution!).
+
+**Brace Disambiguation Rule (`{ ... }`):** At statement level inside a rule body, `{` unconditionally opens a **Nested Rule** or nested at-rule block. Any dialect expression containing curly braces `{ ... }` (such as a dictionary literal or inline closure) MUST appear inside balanced parentheses `(...)` or brackets `[...]`; bare trailing-block syntax (e.g., `drawBehind { ... }`) is non-conforming inside VSS rule bodies so VSS Core never requires dialect-specific lookahead to distinguish a nested selector from a modifier call.
 
 This design means **any new SwiftUI OS 27 modifier, Compose 2.0 modifier, or custom app modifier works in VSS with zero changes to Crane's VSS parser**.
 
@@ -241,7 +257,7 @@ For each renderable element `E` in the DOM, the VSS engine computes its styles i
    2. **`@layer` order** (earlier declared layers < later declared layers < unlayered author rules)
    3. **Specificity** `(A, B, C)`
    4. **Source order** (earlier stylesheet/rule < later stylesheet/rule)
-   5. **Inline custom properties** (if supported via element `style` or dedicated `tokens` attribute)
+   5. **Inline custom properties** (`--*` declarations inside the element's inline `style="..."` attribute, if present)
 3. Apply declarations in ascending order; **last declaration for the same `--name` wins**.
 
 #### Phase 2 — Modifier Statements (Ordered Functional Composition)
@@ -250,13 +266,13 @@ For each renderable element `E` in the DOM, the VSS engine computes its styles i
    1. `@layer` order (earlier layers first → later layers → unlayered rules)
    2. Specificity `(A, B, C)` (lower specificity first → higher specificity)
    3. Source order (earlier rule first → later rule)
-   4. **Inline `style="..."` attribute on the element** (always applied **last**, after all VSS rules)
+   4. **Inline `style="..."` attribute on the element** (always evaluated **last**, after all VSS rules)
 2. Initialize an empty ordered list `M = []`.
 3. For each matching rule in ascending cascade order:
    - For each statement in the rule in top-to-bottom source order:
      - If `reset;`: set `M = []` (clears prior accumulated modifiers from lower-cascade rules; does NOT clear `--*` custom properties).
-     - Otherwise: perform `var(...)` substitution (Section 8) on the statement and **append** the resulting modifier call(s) to `M`.
-4. Finally, append any parsed modifier calls from the element's inline `style="..."` attribute to `M`.
+     - Otherwise: perform `var(...)` and `attr(...)` substitution (Section 8) on the statement and **append** the resulting resolved modifier statement to `M`.
+4. **Unified Inline `style="..."` Folding:** Process the element's inline `style="..."` attribute through the exact same Phase 2 pipeline (`reset;` handling, `var(...)` + `attr(...)` substitution, and statement splitting) and append its resolved modifier statements to `M` — **even when the document loads zero `<link rel="stylesheet">` or `<style>` blocks**. The native dialect renderer receives one unified resolved list `M` per node and MUST NOT have to merge external stylesheets with raw inline `style="..."` attributes separately.
 
 ### 7.2 Why Append + Tokens Beats Implicit Deduplication
 
@@ -308,12 +324,12 @@ When a rule intentionally wants to discard modifiers from earlier layers or base
 
 ---
 
-## 8. Custom Properties (`--*`) & `var()` Substitution
+## 8. Custom Properties (`--*`), `var()`, and `attr()` Substitution
 
 ### 8.1 Declaration & Naming
 
 - Custom property names MUST begin with `--` followed by one or more XML/CSS identifier characters (`--accent`, `--spacing-md`, `--cardRadius`). Names are **case-sensitive**.
-- Custom property values are arbitrary balanced token sequences (numbers, dimensions like `16.dp`, colors like `#2563eb`, dialect enums like `.ultraThinMaterial`, strings, or expressions referencing other `var()`s).
+- Custom property values are arbitrary balanced token sequences (numbers, dimensions like `16.dp`, colors like `#2563eb`, dialect enums like `.ultraThinMaterial`, strings, or expressions referencing other `var()`s or `attr()`s).
 
 ### 8.2 `var()` Syntax & Resolution
 
@@ -322,12 +338,41 @@ var( --custom-property-name )
 var( --custom-property-name , <fallback-tokens> )
 ```
 
-- Substitution occurs at **computed-value time** during Phase 2, before the modifier statement is handed to the dialect parser.
+- Substitution occurs at **computed-value time** during Phase 2 inside the VSS engine (Crane), before the modifier statement is handed to the dialect renderer.
 - If `--name` is defined on the element (or inherited from an ancestor) and is valid (not cyclic): substitute its resolved token sequence.
 - If `--name` is undefined (or cyclic):
-  - If `<fallback-tokens>` is provided, substitute `<fallback-tokens>` (recursively resolving any nested `var()` inside the fallback).
+  - If `<fallback-tokens>` is provided, substitute `<fallback-tokens>` (recursively resolving any nested `var()` / `attr()` inside the fallback).
   - If no fallback is provided, the **containing modifier statement is marked invalid and skipped** (logging a diagnostic warning), while all other valid modifier statements in the rule still apply.
 - **Cycle & Expansion Protection:** Engines MUST detect cyclic references (`--a: var(--b); --b: var(--a);`) and enforce a maximum substitution depth (RECOMMENDED: 32) and maximum expanded byte length per statement (RECOMMENDED: 4,096 bytes).
+
+### 8.3 `attr()` DOM Attribute Substitution (VSS Core)
+
+Following CSS Values and Units Level 5, VSS Core (Crane) resolves `attr(...)` expressions alongside `var(...)` against the matched element's live DOM attributes before delivering modifier statements to the native dialect renderer:
+
+```text
+attr( <attr-name> )
+attr( <attr-name> type(<type-token>) )
+attr( <attr-name> [ type(<type-token>) ]? , <fallback-tokens> )
+```
+
+Example:
+
+```css
+.badge {
+  padding(attr(data-pad type(<number>), 8));
+  background(attr(data-tint type(<color>), var(--brand-primary)));
+}
+```
+
+Resolution rules:
+
+1. **Exact Case Lookup:** `<attr-name>` matches the element's live DOM attribute using exact case-sensitive lookup (consistent with VML 2.0).
+2. **Type Serialization:**
+   - Default (omitted `type(...)`) or `type(<string>)`: substitutes a properly escaped quoted string literal (`"..."`).
+   - `type(<number>)` / `type(<integer>)`: validates a finite numeric/integer attribute value and substitutes the raw numeric literal.
+   - `type(<color>)` / `type(<angle>)` / `type(<url>)` / `type(<ident>)` / `type(*)`: validates/substitutes the token sequence for the target dialect.
+3. **Missing or Invalid Attribute:** Substitutes `<fallback-tokens>` if provided (recursively resolving `var()`/`attr()` inside the fallback); otherwise marks only the containing modifier statement invalid and logs a diagnostic warning.
+4. **Automatic Reactivity:** Because VSS Core owns `attr()` expansion, mutating any attribute referenced by `attr(...)` on element `E` MUST automatically mark `E` dirty for incremental style recomputation without requiring the native renderer to parse `attr()` syntax or track attribute dependencies.
 
 ---
 
@@ -407,6 +452,8 @@ Evaluation rules:
 - `@supports (element(<ElementName>))`: Returns `true` iff `<ElementName>` is registered and supported on the current platform & OS version.
 - Supports `not (...)`, `(...) and (...)`, and `(...) or (...)` combinators.
 - Unknown or unparseable `@supports` conditions evaluate to `false` (never crash!).
+
+**Capability Manifest & Memoization Contract:** To avoid synchronous bridge/FFI overhead during stylesheet parsing, the native dialect renderer SHOULD publish a flat capability manifest (supported element names and modifier names) to the VSS engine at session initialization for O(1) local lookup. For argument-specific signature probes (such as `@supports (tabViewStyle(.sidebarAdaptable))`), the VSS engine MAY query the dialect renderer's capability oracle and MUST memoize the boolean result per `(dialect, OS profile, normalized query)` for the lifetime of the session.
 
 ### 9.4 `@font-face` (Web Fonts)
 
@@ -488,11 +535,13 @@ In a Crane-backed runtime:
 
 1. **Parsing & Indexing:** Crane parses each loaded `.vss` sheet into an indexed rule set (keyed by rightmost ID, class, tag, or universal selector) plus `@media` / `@supports` guards.
 2. **Change Reactivity:** Re-computation triggers incrementally only for affected subtrees when:
-   - DOM structure, `class`, `id`, or attributes mutate,
+   - DOM structure, `class`, `id`, inline `style`, or any attribute referenced by a selector or `attr(...)` mutates,
    - Interactive pseudo-classes (`:hover`, `:active`, `:focus`, `:disabled`, `:checked`) change,
    - Environment / `@media` inputs (color scheme, viewport size, orientation, dynamic type, spatial mode) change, or
    - A `<link rel="stylesheet">` or inline `<style>` element is added, removed, or reloaded.
-3. **Commit Delivery:** For each node whose resolved modifier chain `M` changed, Crane transmits the resolved ordered modifier sequence in the atomic `RenderCommit` alongside DOM mutations. Nodes without changes incur zero renderer re-parsing.
+3. **Pre-Split Statement Delivery & Interning:** For each node whose resolved modifier list `M` changed, Crane SHOULD transmit `M` in the atomic `RenderCommit` as an **ordered list of pre-split individual modifier statements** (e.g., `["padding(16)", "background(#ffffff)"]`), rather than concatenating all matched rules into a single opaque string. Engines MAY intern unique statement strings into a session- or commit-scoped string table and transmit compact integer statement IDs per node.
+   - **Why:** In large virtualized lists (`List`, `LazyVStack`, `LazyColumn`), hundreds of sibling rows resolve to identical modifier statements. Statement-level delivery lets native renderers cache parsed modifier structs in O(1) per unique statement string/ID, preserves exact statement boundaries for single-statement error recovery, and avoids redundant re-tokenization on the native side.
+   - Nodes whose resolved `M` is unchanged incur zero commit payload and zero renderer re-parsing.
 
 ### 12.2 DevTools Integration
 
@@ -508,7 +557,7 @@ Following CSS's forward-compatible parsing principle ("ignore what you don't und
 
 1. **Invalid selector in a selector list:** Skip the invalid selector (or rule block up to matching `}`), emit a warning diagnostic, and continue parsing subsequent rules.
 2. **Invalid or unsupported modifier statement:** Skip only that modifier statement (up to `;` or `}`), emit a diagnostic (`FYRE-MOD-001` / `FYRE-MOD-002` / `FYRE-MOD-004`), and apply all remaining valid modifier statements in the rule.
-3. **Unresolved `var(--missing)` without fallback:** Skip only the affected modifier statement and log a warning.
+3. **Unresolved `var(--missing)` or missing/invalid `attr(...)` without fallback:** Skip only the affected modifier statement and log a warning.
 4. **Unknown `@at-rule`:** Skip cleanly to the matching `;` or `{ ... }` block without aborting the stylesheet.
 5. **Failed external `.vss` fetch (404/500/offline miss):** Log a network/style warning; the VML document MUST still render with its remaining loaded stylesheets and inline `style="..."` attributes.
 
@@ -551,15 +600,20 @@ ResetStmt       = "reset" , WS? , ( ";" | &("}") ) ;
 NestedAtRule    = ( MediaRule | SupportsRule | LayerRule ) ;   (* Inside rules, bodies allow RuleBody *)
 NestedRule      = NestedSelectorList , WS? , "{" , RuleBody , "}" ;
 
-(* Opaque to VSS Core; balanced tokens handed to the Dialect Parser after var() substitution *)
+(* Opaque to VSS Core; balanced tokens handed to the Dialect Renderer after var()/attr() substitution.
+   Curly braces { ... } are permitted inside (...) or [...], never bare at statement level. *)
 ModifierStmt    = ModifierToken , { ModifierToken } , ( ";" | &("}") ) ;
 ModifierToken   = VarFunc
+                | AttrFunc
                 | "(" , { BalancedToken } , ")"
                 | "[" , { BalancedToken } , "]"
                 | String
                 | AnyTokenExceptSemicolonOrBrace ;
 
 VarFunc         = "var(" , WS? , "--" , IDENT , [ WS? , "," , WS? , BalancedValue ] , WS? , ")" ;
+AttrFunc        = "attr(" , WS? , IDENT , [ WS , "type(" , WS? , AttrType , WS? , ")" ] ,
+                  [ WS? , "," , WS? , BalancedValue ] , WS? , ")" ;
+AttrType        = "<string>" | "<number>" | "<integer>" | "<color>" | "<angle>" | "<url>" | "<ident>" | "*" ;
 
 SupportsCond    = "not" , WS , SupportsInParens
                 | SupportsInParens , { WS , ( "and" | "or" ) , WS , SupportsInParens } ;
