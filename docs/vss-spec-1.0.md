@@ -110,22 +110,21 @@ Servers SHOULD serve `.vss` files with `charset=utf-8` (e.g., `Content-Type: tex
 
 ### 3.2 Document Attachment
 
-A host VML document MAY load VSS stylesheets via any of three standard forms in `<head>`:
+A host VML document loads external VSS stylesheets using the standard HTML/web `<link>` element (and MAY embed inline VSS using `<style>`):
 
 ```xml
 <head>
-  <!-- 1. Standard web stylesheet link (RECOMMENDED for web tooling & preload parity) -->
+  <!-- External VSS stylesheet (standard web <link> element) -->
   <link rel="stylesheet" type="text/swiftui+vss" href="/styles/app.vss"/>
 
-  <!-- 2. VML shorthand element -->
-  <Style url="/styles/app.vss"/>
-
-  <!-- 3. Inline VSS stylesheet -->
-  <Style>
+  <!-- Inline VSS stylesheet -->
+  <style type="text/swiftui+vss">
     .hero { font(.largeTitle); bold(); }
-  </Style>
+  </style>
 </head>
 ```
+
+> **Note:** VML 1.0's proprietary `<Style url="..."/>` element is dropped in favor of standard `<link rel="stylesheet" href="..."/>` and `<style>` so Crane, Service Workers, `<link rel="preload" as="style">`, and web framework asset helpers work natively with zero custom elements.
 
 **Dialect Mismatch Rule:** If an external stylesheet declares a specific `Content-Type: text/<dialectA>+vss` that does not match the active renderer's dialect `<dialectB>` (and is not generic `text/vss`), the engine MUST skip applying its modifier rules (emitting an informational diagnostic) rather than feeding foreign modifiers into the wrong UI framework.
 
@@ -492,7 +491,7 @@ In a Crane-backed runtime:
    - DOM structure, `class`, `id`, or attributes mutate,
    - Interactive pseudo-classes (`:hover`, `:active`, `:focus`, `:disabled`, `:checked`) change,
    - Environment / `@media` inputs (color scheme, viewport size, orientation, dynamic type, spatial mode) change, or
-   - A `<Style>` / `<link rel="stylesheet">` is added, removed, or reloaded.
+   - A `<link rel="stylesheet">` or inline `<style>` element is added, removed, or reloaded.
 3. **Commit Delivery:** For each node whose resolved modifier chain `M` changed, Crane transmits the resolved ordered modifier sequence in the atomic `RenderCommit` alongside DOM mutations. Nodes without changes incur zero renderer re-parsing.
 
 ### 12.2 DevTools Integration

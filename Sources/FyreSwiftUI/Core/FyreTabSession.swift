@@ -128,7 +128,7 @@ public final class FyreTabSession: Identifiable {
     /// Whether the current document root contains a committed renderable `<body>` (or bare VML view tree).
     public private(set) var hasRenderedBody: Bool = false
 
-    /// External `<Style url="...">` (VSS) stylesheet URLs parsed from `<head>`, in document order.
+    /// External `<link rel="stylesheet" href="...">` (VSS) stylesheet URLs parsed from `<head>`, in document order.
     public private(set) var headStyleURLs: [String] = []
 
     /// Whether at least one `NavigationStack` destination view is currently mounted for this session.
@@ -559,7 +559,7 @@ public final class FyreTabSession: Identifiable {
                         let unseen = headResult.styleURLs.filter { loggedHeadStyleURLs.insert($0).inserted }
                         if !unseen.isEmpty {
                             FyreLoggers.dom.info(
-                                "Parsed external <Style> (VSS) reference(s) from <head>: \(unseen.joined(separator: ", "), privacy: .public)"
+                                "Parsed external <link rel=\"stylesheet\"> (VSS) reference(s) from <head>: \(unseen.joined(separator: ", "), privacy: .public)"
                             )
                         }
                     }
@@ -620,7 +620,7 @@ public final class FyreTabSession: Identifiable {
                     }
                 case "body":
                     return true
-                case "head", "Style", "script", "style":
+                case "head", "link", "meta", "title", "script", "style":
                     continue
                 default:
                     return true

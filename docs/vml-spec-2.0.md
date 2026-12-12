@@ -50,7 +50,7 @@ Unlike VML 1.0 — which modeled VML as a static, snapshot-only serialization of
 |---|---|---|
 | **Scope & Architecture** | Static-only SwiftUI serialization (§1.3 excluded scripts, events, bindings, state). | Two-layer live-DOM specification: **Part I (VML Core for Crane)** + **Part II (Dialect Profile)** supporting live JS frameworks and PWAs. |
 | **Media Type (§3.2)** | `application/swiftui+vml; target=ios\|macos\|visionos` | `text/swiftui+vml` (RFC 6839 `+vml`, legacy alias `application/swiftui+vml` accepted) with 6 targets (`ios`, `ipados`, `macos`, `tvos`, `watchos`, `visionos`) and full RFC 9110 environment parameters. |
-| **Document Grammar (§3, §13.3)** | Conflicted between SGML and XML; forbade `<script>`, `<link>`, `<meta>`, `<FontFace>`. | Strict XML 1.0 element/attribute rules + single safe subset-free `<!doctype ...>` preamble; permits `<script>`, `<link>`, `<meta>`, `<FontFace>`, `<Style>`, and lifecycle templates in `<head>`. |
+| **Document Grammar (§3, §13.3)** | Conflicted between SGML and XML; used proprietary `<Style url="..."/>` and forbade `<script>`, `<link>`, `<meta>`, `<FontFace>`. | Strict XML 1.0 element/attribute rules + single safe subset-free `<!doctype ...>` preamble; drops `<Style>` in favor of standard `<link rel="stylesheet">` / `<style>`, and permits `<script>`, `<link>`, `<meta>`, `<FontFace>`, and lifecycle templates in `<head>`. |
 | **Lifecycle & Offline (§3.3)** | Listed 4 template names with no cold-start, override, PWA, or offline button rules. | Formal **4-tier cascade** (Live `<head>` → Persisted `<head>` → App-Bundled → Built-in), PWA Service Worker boundary, `presentation="automatic\|overlay\|replace"`, local `<Button action="retry\|reload\|back">`, and `<Text context="errorMessage\|statusCode\|failedURL">`. |
 | **Modifier Separators (§6.2, §10, §14)** | Contradicted itself (`;` in §6.2/§13.2 vs. `,` in §7.7/§10/§14). Rejected harmless spaces. | Canonical **dot-chaining** (`.font(.title).bold()`) or **semicolons** (`font(.title); bold()`). Top-level commas `,` are non-conforming. Whitespace around punctuation is permissive. |
 | **Bindings & Slots (§7, §8)** | Only `attr(...)` and `:slotName`. | Distinguishes **two-way native bindings** (`$attrName`), **one-way attribute reads** (`attr(name [type(<t>)][, fallback])`), and **named template slots** (`:slotName` canonical; bare identifier accepted for compatibility). |
@@ -93,7 +93,7 @@ Native Client Renderer (Part II: SwiftUI / Jetpack Compose Dialect)
 
 1. **No Invented Engine Paths:** Scripting, networking, cookies, Service Workers, caching, history traversal, `navigator.onLine`, `matchMedia`, and DOM events MUST flow through standard web-engine mechanisms. VML replaces **HTML/CSS rendering**, not the web platform.
 2. **Exact Case Preservation:** Unlike HTML (which ASCII-lowercases tag and attribute names), a VML DOM MUST preserve exact case for every element tag name (`<VStack>`, `<NavigationStack>`, `<LazyColumn>`) and attribute name (`systemName`, `isOn`, `cornerRadius`).
-3. **Engine-Neutral Core, Dialect-Specific Vocabulary:** Crane's VML parser MUST NOT hardcode SwiftUI or Compose tag lists. It parses any well-formed VML element, distinguishes `<vml>`, `<head>`, `<body>`, `<script>`, `<link>`, `<meta>`, `<Style>`, and `<FontFace>`, and delegates view/modifier semantics to the native renderer.
+3. **Engine-Neutral Core, Dialect-Specific Vocabulary:** Crane's VML parser MUST NOT hardcode SwiftUI or Compose tag lists. It parses any well-formed VML element, distinguishes `<vml>`, `<head>`, `<body>`, `<script>`, `<style>`, `<link>`, `<meta>`, and `<FontFace>`, and delegates view/modifier semantics to the native renderer.
 4. **JavaScript / DOM as Single Source of Truth:** Native form controls and interactive bindings reflect DOM state and dispatch standard DOM events on user interaction. Native clients MAY maintain transient editing buffers (such as IME composition or text cursor position) while reconciling against authoritative DOM commits.
 5. **Browser-Grade Resiliency:** A malformed modifier, unknown tag, invalid numeric attribute, or unsupported OS feature MUST NEVER crash the native application. Clients MUST degrade gracefully and emit structured diagnostics.
 
@@ -150,7 +150,7 @@ A conforming VML client:
     <meta name="viewport" content="width=device-width, initial-scale=1"/>
     <link rel="manifest" href="/manifest.webmanifest"/>
     <link rel="preload" href="/profile" as="document"/>
-    <Style url="/styles/app.vss"/>
+    <link rel="stylesheet" type="text/swiftui+vss" href="/styles/app.vss"/>
     <FontFace
       family="BrandDisplay"
       src="/fonts/BrandDisplay.ttf"
@@ -266,8 +266,8 @@ When runtime-mutable properties change (rotation, Dark Mode toggle, Dynamic Type
 |---|---|
 | `<title>...</title>` | Document title (used for window titles, history entries, state restoration). |
 | `<meta name="..." content="..."/>` | Standard document metadata (charset, viewport, theme-color, CSRF token). |
-| `<link rel="..." href="..."/>` | Standard web links: `rel="manifest"` (PWA Web App Manifest), `rel="preload"` (route/asset prefetching), `rel="icon"`. |
-| `<Style url="/path/to/styles.vss"/>` | External View Style Sheet (VSS) reference (governed by the separate VSS specification). |
+| `<link rel="..." href="..."/>` | Standard web links: `rel="stylesheet"` (external View Style Sheet governed by the [VSS 1.0 Specification](https://gist.github.com/bcardarella/63441d4d051f586d9b0338a2e32b78c4)), `rel="manifest"` (PWA Web App Manifest), `rel="preload"` (route/asset prefetching), `rel="icon"`. |
+| `<style type="text/<dialect>+vss">...</style>` | Inline View Style Sheet (VSS) block (replaces VML 1.0's dropped `<Style>` element). |
 | `<FontFace family="..." src="..." weight="..." fontStyle="..." display="..."/>` | Declarative remote web font face (CSS Fonts Level 4 weight/style matching; `.ttf`/`.otf`/`.ttc` directly or WOFF/WOFF2 decoded by Crane). |
 | `<script ...>` | Classic or ES module JavaScript (`src`, `type="module"`, `defer`, `async`, or inline script body). |
 | **Lifecycle Template Element** | Any direct child element of `<head>` carrying `template="launch" \| "connecting" \| "disconnected" \| "error"`. |
@@ -834,5 +834,5 @@ Exact alignment of `liveview-client-swiftui` against VML 2.0:
 | Single-quoted strings, `#hex`/`rgb()`/`hsl()`, `45deg`, `.mix()` inside `style="..."` | **Implemented** | `ModifierSyntaxParser`, `Color`, `Angle` |
 | `<Slider in="0...1">`, `<Gauge in="0...1">`, `<ScrollView axis="...">` | **Implemented** | `FyreNumberParsing.parseNumericRange`, `Slider`, `Gauge`, `ScrollView` |
 | `environment(\.locale, ...)` | **Implemented** | `EnvironmentModifier` (`Locale(identifier:)`, `Locale(...)`, `.current`, `.autoupdatingCurrent`, string shorthand) |
-| External `<Style url="..."/>` (VSS) | **Deferred** | Extracted into `session.headStyleURLs`; awaits VSS specification |
+| External `<link rel="stylesheet" href="..."/>` (VSS) | **Deferred** | Extracted into `session.headStyleURLs`; VSS evaluation follows [VSS 1.0](https://gist.github.com/bcardarella/63441d4d051f586d9b0338a2e32b78c4) |
 | Live `<script>`, Service Workers, Cache API, CDP/in-process bridge | **Blocked on Crane** | Tracked in `#1585`–`#1589`, `#1592`, `#1593` |

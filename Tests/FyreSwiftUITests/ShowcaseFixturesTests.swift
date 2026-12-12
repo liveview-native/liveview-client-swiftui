@@ -24,7 +24,9 @@ struct ShowcaseFixturesTests {
         "vml",
         "head",
         "body",
-        "Style",
+        "link",
+        "meta",
+        "title",
     ]
 
     /// Shape tags that apply context-specific `RuntimeShapeModifier`s via `applyToShape`.

@@ -477,9 +477,9 @@ struct LifecycleTemplatesTests {
         }
     }
 
-    // MARK: - 2. First Online Connect Overrides Bundled Templates & Extracts <FontFace> + <Style url>
+    // MARK: - 2. First Online Connect Overrides Bundled Templates & Extracts <FontFace> + <link rel="stylesheet">
 
-    @Test("2. First online connect overrides bundled templates (Tier 1 live remote head), extracts FontFace/Style, and never renders head inline")
+    @Test("2. First online connect overrides bundled templates (Tier 1 live remote head), extracts FontFace/link stylesheet, and never renders head inline")
     @MainActor
     func firstOnlineConnectOverridesBundledHeadTemplatesExtractsFontFaceAndStyleURLs() async throws {
         try await TestGlobalStateGate.withMainHostWindowIsolation {
@@ -517,7 +517,11 @@ struct LifecycleTemplatesTests {
             <!doctype swiftui+vml>
             <vml>
               <head>
-                <Style url="/styles/main.vss"/>
+                <link rel="stylesheet" type="text/swiftui+vss" href="/styles/main.vss"/>
+                <link rel="stylesheet" type="text/vss" href="/styles/tokens.vss"/>
+                <link rel="stylesheet" type="text/compose+vss" href="/styles/android-only.vss"/>
+                <link rel="alternate stylesheet" href="/styles/alt.vss"/>
+                <link rel="manifest" href="/manifest.webmanifest"/>
                 <FontFace family="HeadFont" src="https://cdn.example.com/head.ttf"/>
                 <VStack template="launch"><Text>Remote Launch Splash</Text></VStack>
                 <VStack template="disconnected" presentation="overlay"><Text>Remote Offline Overlay</Text></VStack>
@@ -545,14 +549,14 @@ struct LifecycleTemplatesTests {
             #expect(loaded == true)
             #expect(session.hasRenderedBody == true)
             #expect(session.connectionState == .connected)
-            #expect(session.headStyleURLs == ["/styles/main.vss"])
+            #expect(session.headStyleURLs == ["/styles/main.vss", "/styles/tokens.vss"])
             #expect(session.activeOrigin == origin)
 
-            // Verify structured <head> extraction for <Style>, <FontFace>, and lifecycle templates.
+            // Verify structured <head> extraction for <link rel="stylesheet">, <FontFace>, and lifecycle templates.
             let root = try #require(session.store.root)
             let extracted = FyreLifecycleTemplateSet.extractHead(from: root, baseURL: homeURL)
             #expect(extracted.hasHeadElement == true)
-            #expect(extracted.styleURLs == ["/styles/main.vss"])
+            #expect(extracted.styleURLs == ["/styles/main.vss", "/styles/tokens.vss"])
             #expect(extracted.fontFaces.count == 1)
             #expect(extracted.fontFaces.first?.family == "HeadFont")
             #expect(extracted.fontFaces.first?.sourceURL == fontURL)

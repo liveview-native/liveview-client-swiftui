@@ -203,8 +203,8 @@ public struct FyreLifecycleTemplateSet: Sendable, Equatable {
         return try FyreLifecycleTemplateSet(vml: vml, source: .bundled)
     }
 
-    /// Strictly extracts VML §3.3.1 `<head>` lifecycle templates, `<FontFace>` descriptors,
-    /// and `<Style url="..."/>` references from a live ``FyreNode`` document root.
+    /// Strictly extracts VML `<head>` lifecycle templates, `<FontFace>` descriptors,
+    /// and `<link rel="stylesheet" href="..."/>` references from a live ``FyreNode`` document root.
     ///
     /// Lifecycle templates are extracted **exclusively** from direct element children of `<head>`
     /// (located at the document root or directly under `<vml>`). Elements carrying `template="..."`
@@ -234,11 +234,17 @@ public struct FyreLifecycleTemplateSet: Sendable, Equatable {
                     fontFaces.append(descriptor)
                 }
                 continue
-            case "Style":
-                if let rawURL = child.attributeValue(for: "url")?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !rawURL.isEmpty
+            case "link":
+                let relTokens = (child.attributeValue(for: "rel") ?? "")
+                    .lowercased()
+                    .split(whereSeparator: \.isWhitespace)
+                if relTokens.contains("stylesheet"),
+                   !relTokens.contains("alternate"),
+                   isCompatibleStylesheetType(child.attributeValue(for: "type")),
+                   let rawHref = child.attributeValue(for: "href")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rawHref.isEmpty
                 {
-                    styleURLs.append(rawURL)
+                    styleURLs.append(rawHref)
                 }
                 continue
             default:
@@ -305,6 +311,24 @@ public struct FyreLifecycleTemplateSet: Sendable, Equatable {
     }
 
     // MARK: - Helpers
+
+    private static func isCompatibleStylesheetType(_ raw: String?) -> Bool {
+        guard let raw else { return true }
+        let mediaType = raw
+            .split(separator: ";", maxSplits: 1)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
+        if mediaType.isEmpty {
+            return true
+        }
+        switch mediaType {
+        case "text/swiftui+vss", "application/swiftui+vss", "text/vss", "text/css":
+            return true
+        default:
+            return false
+        }
+    }
 
     private static func parsePresentation(_ raw: String?) -> FyreLifecyclePresentation {
         guard let token = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
