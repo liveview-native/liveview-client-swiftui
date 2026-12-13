@@ -1,12 +1,13 @@
 {
-  "images" : [
+  "images": [
     {
-      "idiom" : "vision",
-      "scale" : "2x"
+      "filename": "VisionMiddle.png",
+      "idiom": "vision",
+      "scale": "2x"
     }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
+  "info": {
+    "author": "xcode",
+    "version": 1
   }
 }

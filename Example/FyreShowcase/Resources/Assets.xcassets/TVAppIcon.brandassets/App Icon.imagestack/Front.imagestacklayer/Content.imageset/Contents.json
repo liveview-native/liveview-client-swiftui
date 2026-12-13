@@ -1,16 +1,18 @@
 {
-  "images" : [
+  "images": [
     {
-      "idiom" : "tv",
-      "scale" : "1x"
+      "filename": "TVAppIcon-Front@1x.png",
+      "idiom": "tv",
+      "scale": "1x"
     },
     {
-      "idiom" : "tv",
-      "scale" : "2x"
+      "filename": "TVAppIcon-Front@2x.png",
+      "idiom": "tv",
+      "scale": "2x"
     }
   ],
-  "info" : {
-    "author" : "xcode",
-    "version" : 1
+  "info": {
+    "author": "xcode",
+    "version": 1
   }
 }

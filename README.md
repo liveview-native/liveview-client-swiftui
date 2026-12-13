@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fyre-project/fyre-brand/main/svg/fyre-lockup-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/fyre-project/fyre-brand/main/svg/fyre-lockup-light.svg" />
+    <img alt="fyre" src="https://raw.githubusercontent.com/fyre-project/fyre-brand/main/svg/fyre-lockup-dark.svg" height="64" />
+  </picture>
+</p>
+
 # FyreSwiftUI
 
 A zero-dependency Swift 6 multiplatform SwiftUI runtime that renders native Apple UIs from live VML (View Markup Language) trees and atomic `RenderOp` diffs across **iOS 18+, macOS 15+, tvOS 18+, watchOS 11+, and visionOS 2+**.
