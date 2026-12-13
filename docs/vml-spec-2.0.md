@@ -2,7 +2,7 @@
 
 **Version:** 2.0 (Draft)  
 **Status:** Proposed Authoritative Specification (supersedes VML 1.0 of 2025-09-05)  
-**Media Types:** `text/<dialect>+vml` (SwiftUI dialect: `text/swiftui+vml`; Jetpack Compose dialect: `text/compose+vml`)  
+**Media Types:** `text/<dialect>+vml` (SwiftUI dialect: `text/swiftui+vml`; Jetpack dialect: `text/jetpack+vml`)  
 **Namespace URI:** `https://fyre.dev/vml`
 
 ---
@@ -39,7 +39,7 @@ Unlike VML 1.0 — which modeled VML as a static, snapshot-only serialization of
   - [14. Platform & OS-Version Degradation Rules](#14-platform--os-version-degradation-rules)
   - [15. Custom Extensions & Error Recovery](#15-custom-extensions--error-recovery)
   - [16. Complete Examples](#16-complete-examples)
-- [Appendix A: Companion Dialect Profile — Jetpack Compose (`text/compose+vml`)](#appendix-a-companion-dialect-profile--jetpack-compose-textcomposevml)
+- [Appendix A: Companion Dialect Profile — Jetpack (`text/jetpack+vml`)](#appendix-a-companion-dialect-profile--jetpack-textjetpackvml)
 - [Appendix B: Current `FyreSwiftUI` Conformance Matrix](#appendix-b-current-fyreswiftui-conformance-matrix)
 
 ---
@@ -110,7 +110,7 @@ The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHOULD`, `SHOULD NOT`, and `MAY` 
 A conforming full VML 2.0 document:
 
 - MUST be UTF-8 encoded.
-- SHOULD begin with a safe VML doctype preamble (`<!doctype swiftui+vml>`, `<!doctype compose+vml>`, or `<!doctype vml>`).
+- SHOULD begin with a safe VML doctype preamble (`<!doctype swiftui+vml>`, `<!doctype jetpack+vml>`, or `<!doctype vml>`).
 - MUST have a single root `<vml>` element containing an optional `<head>` followed by `<body>` (Section 3.1).
 - MUST follow XML 1.0 well-formedness rules for element nesting, self-closing tags, quoted attribute values (`"..."` or `'...'`), and entity encoding.
 - MUST NOT contain XML DTD internal/external subsets (`[...]`, `SYSTEM`, `PUBLIC`), `<!ENTITY>`, `<!ATTLIST>`, `<!ELEMENT>`, or `<!NOTATION>` declarations.
@@ -209,8 +209,8 @@ Because native toolkits distinguish presence flags from explicit boolean default
 VML uses the RFC 6839 `+vml` structured syntax suffix under the `text/` top-level type for human-readable declarative markup:
 
 - **Request `Accept` header (SwiftUI):** `text/swiftui+vml; target=...; ...`
-- **Request `Accept` header (Compose):** `text/compose+vml; target=...; ...`
-- **Response `Content-Type` header:** `text/swiftui+vml; charset=utf-8` (or `text/compose+vml; charset=utf-8`)
+- **Request `Accept` header (Jetpack):** `text/jetpack+vml; target=...; ...`
+- **Response `Content-Type` header:** `text/swiftui+vml; charset=utf-8` (or `text/jetpack+vml; charset=utf-8`)
 - **Legacy compatibility:** Servers and parsers SHOULD accept `application/swiftui+vml` (from VML 1.0) as an alias for `text/swiftui+vml`.
 
 ### 4.2 Standard `Accept` Client Profile Parameters
@@ -802,12 +802,12 @@ Native apps MAY register custom views (`<ProfileCard>`, `<MapView>`, `<Chart>`) 
 
 ---
 
-# Appendix A: Companion Dialect Profile — Jetpack Compose (`text/compose+vml`)
+# Appendix A: Companion Dialect Profile — Jetpack (`text/jetpack+vml`)
 
-Because Part I (VML Core) is dialect-agnostic, Crane parses Jetpack Compose VML identically to SwiftUI VML:
+Because Part I (VML Core) is dialect-agnostic, Crane parses Jetpack VML (rendered exclusively via Jetpack Compose) identically to SwiftUI VML:
 
-- **Media Type:** `text/compose+vml; target=android|wearos|androidtv; os=...; color-scheme=...; locale=...`
-- **Doctype:** `<!doctype compose+vml>`
+- **Media Type:** `text/jetpack+vml; target=android|tablet|foldable|wearos|androidtv|xr; os=...; color-scheme=...; locale=...`
+- **Doctype:** `<!doctype jetpack+vml>`
 - **Elements:** Exact PascalCase Compose composable names (`<Column>`, `<Row>`, `<Box>`, `<Text>`, `<Button>`, `<OutlinedTextField>`, `<LazyColumn>`, `<Scaffold>`, `<ModalBottomSheet>`).
 - **`style` Attribute:** Compose `Modifier` chain syntax (e.g., `style="fillMaxWidth().padding(16.dp).clip(RoundedCornerShape(12.dp))"`), parsed by the Jetpack client.
 - **Shared Core Contracts:** Identical `<vml>`/`<head>`/`<body>` envelope, `<script>`, `<FontFace>`, `<link rel="manifest">`, 4-tier `<head>` lifecycle templates (`launch`, `connecting`, `disconnected`, `error`, `presentation="overlay|replace"`, `action="retry|reload|back"`, `context="errorMessage|statusCode"`), DOM events, WAI-ARIA attributes, and PWA Service Worker boundary.

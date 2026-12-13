@@ -2,7 +2,7 @@
 
 **Version:** 1.0 (Draft)  
 **Status:** Proposed Authoritative Specification  
-**Media Types:** `text/<dialect>+vss` (e.g., `text/swiftui+vss`, `text/compose+vss`; generic `text/vss`)  
+**Media Types:** `text/<dialect>+vss` (e.g., `text/swiftui+vss`, `text/jetpack+vss`; generic `text/vss`)  
 **Companion Specification:** View Markup Language (VML) 2.0
 
 ---
@@ -116,7 +116,7 @@ VSS uses the `+vss` structured syntax suffix under `text/`:
 | Media Type | Meaning |
 |---|---|
 | `text/swiftui+vss` | VSS stylesheet containing SwiftUI modifier statements |
-| `text/compose+vss` | VSS stylesheet containing Jetpack Compose `Modifier` statements |
+| `text/jetpack+vss` | VSS stylesheet containing Jetpack Compose `Modifier` statements |
 | `text/<dialect>+vss` | VSS stylesheet for any registered native UI dialect `<dialect>` |
 | `text/vss` | Generic VSS stylesheet (dialect-agnostic token sheet such as `@font-face` + `:root { --* }`, or dialect inferred from the requesting document) |
 
@@ -744,12 +744,12 @@ Because `@font-face`, `@layer`, `@media`, and `--custom-properties` belong to **
 
 ---
 
-### 15.3 Jetpack Compose Dialect Stylesheet (`compose.vss` — `text/compose+vss`)
+### 15.3 Jetpack Dialect Stylesheet (`jetpack.vss` — `text/jetpack+vss`)
 
 The **exact same VSS Core engine**, `@layer`, `@media`, `:hover`/`:disabled`, and imported `tokens.vss`, paired with Jetpack Compose's native `Modifier` calls:
 
 ```css
-/* Content-Type: text/compose+vss */
+/* Content-Type: text/jetpack+vss */
 @import url("./tokens.vss") layer(tokens);
 @layer tokens, base, components, utilities;
 

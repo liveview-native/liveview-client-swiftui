@@ -519,7 +519,7 @@ struct LifecycleTemplatesTests {
               <head>
                 <link rel="stylesheet" type="text/swiftui+vss" href="/styles/main.vss"/>
                 <link rel="stylesheet" type="text/vss" href="/styles/tokens.vss"/>
-                <link rel="stylesheet" type="text/compose+vss" href="/styles/android-only.vss"/>
+                <link rel="stylesheet" type="text/jetpack+vss" href="/styles/android-only.vss"/>
                 <link rel="alternate stylesheet" href="/styles/alt.vss"/>
                 <link rel="manifest" href="/manifest.webmanifest"/>
                 <FontFace family="HeadFont" src="https://cdn.example.com/head.ttf"/>

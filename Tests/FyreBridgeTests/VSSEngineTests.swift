@@ -1625,7 +1625,7 @@ struct VSSEngineTests {
         let delegate = VSSRecordingDelegate()
         host.delegate = delegate
 
-        host.registerStylesheet("/styles/compose.vss", vss: #".t { fillMaxWidth(); }"#, contentType: "text/compose+vss")
+        host.registerStylesheet("/styles/jetpack.vss", vss: #".t { fillMaxWidth(); }"#, contentType: "text/jetpack+vss")
         host.registerStylesheet("/styles/swiftui.vss", vss: #".t { padding(12); }"#, contentType: "text/swiftui+vss; charset=utf-8")
         host.registerStylesheet("/styles/tokens.vss", vss: #":root { --op: 0.85; }"#, contentType: "text/vss")
         host.registerStylesheet("/styles/untyped.vss", vss: #".t { opacity(var(--op)); }"#, contentType: "text/swiftui+vss")
@@ -1635,13 +1635,13 @@ struct VSSEngineTests {
         let vml = """
         <vml>
           <head>
-            <link rel="stylesheet" type="text/compose+vss" href="/styles/compose.vss"/>
+            <link rel="stylesheet" type="text/jetpack+vss" href="/styles/jetpack.vss"/>
             <link rel="stylesheet" type="text/vss" href="/styles/tokens.vss"/>
             <link rel="stylesheet" type="text/swiftui+vss" href="/styles/swiftui.vss"/>
             <link rel="stylesheet" href="/styles/untyped.vss"/>
             <link rel="alternate stylesheet" type="text/swiftui+vss" href="/styles/alt.vss"/>
             <link rel="manifest" href="/manifest.webmanifest"/>
-            <style type="text/compose+vss">.t { composeOnly(); }</style>
+            <style type="text/jetpack+vss">.t { jetpackOnly(); }</style>
             <style type="text/swiftui+vss">.t { bold(); }</style>
           </head>
           <body>
